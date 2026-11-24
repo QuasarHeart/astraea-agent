@@ -1,0 +1,72 @@
+"""需求、标准、仓库与经验登记测试。"""
+
+from __future__ import annotations
+
+import json
+
+from astraea_agent.state import TaskContract, TaskState
+
+
+def _state() -> TaskState:
+    return TaskState(
+        session="s",
+        workdir="/app",
+        instruction="原始任务",
+        contract=TaskContract(goal="原始任务"),
+    )
+
+
+def test_apply_update_populates_registries() -> None:
+    state = _state()
+    state.apply_update(
+        {
+            "requirements": [
+                {
+                    "title": "安全",
+                    "statement": "所有构件满足承载力要求",
+                    "source": "/app/spec.pdf",
+                    "revision": "R2",
+                    "status": "active",
+                    "acceptance_test": "承载力校核通过",
+                }
+            ],
+            "standards": [
+                {
+                    "code": "GB 50017",
+                    "title": "钢结构设计标准",
+                    "edition": "2017",
+                    "clause": "5.1",
+                    "source": "/app/spec.pdf",
+                }
+            ],
+            "lessons": [
+                {
+                    "trigger": "PDF 文本为空",
+                    "failure": "直接提取失败",
+                    "root_cause": "扫描件",
+                    "fix": "使用 OCR",
+                    "validation": "提取到页码文本",
+                    "scope": "current_task",
+                }
+            ],
+        }
+    )
+    assert len(state.requirements) == 1
+    assert len(state.standards) == 1
+    assert len(state.lessons) == 1
+    summary = json.loads(state.prompt_summary())
+    assert summary["requirements"][0]["revision"] == "R2"
+    assert summary["standards"][0]["code"] == "GB 50017"
+
+
+def test_verification_summary_excludes_parent_decisions_and_lessons() -> None:
+    state = _state()
+    state.decisions.append("父 Agent 的决策")
+    state.add_lesson("触发", "失败", "原因", "修复", "验证", "当前任务")
+    state.add_requirement("标题", "要求", "/app/spec.md")
+    state.add_standard("CODE", "标准", "2024", "1.0", "/app/spec.md")
+    summary = state.verification_summary()
+    assert "父 Agent 的决策" not in summary
+    assert "触发" not in summary
+    assert "要求" in summary
+    assert "CODE" in summary

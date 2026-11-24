@@ -6,9 +6,17 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from ..contracts import TaskEnvelope
+from .registries import (
+    Confidence,
+    Lesson,
+    RepositoryEntry,
+    Requirement,
+    RequirementStatus,
+    StandardReference,
+)
 
 ConstraintStatus = Literal["unknown", "satisfied", "violated", "inferred"]
 EvidenceKind = Literal["instruction", "file", "derived", "model_assertion"]
@@ -69,6 +77,11 @@ class TaskState:
     workdir: str
     instruction: str
     contract: TaskContract
+    requirements: dict[str, Requirement] = field(default_factory=dict)
+    standards: dict[str, StandardReference] = field(default_factory=dict)
+    repository: dict[str, RepositoryEntry] = field(default_factory=dict)
+    lessons: list[Lesson] = field(default_factory=list)
+    brief_path: str = ""
     constraints: dict[str, Constraint] = field(default_factory=dict)
     evidence: dict[str, Evidence] = field(default_factory=dict)
     plan: list[PlanStep] = field(default_factory=list)
@@ -142,6 +155,87 @@ class TaskState:
         self.deliveries[path] = item
         return item
 
+    def add_requirement(
+        self,
+        title: str,
+        statement: str,
+        source: str,
+        revision: str = "",
+        status: str = "unknown",
+        supersedes: str = "",
+        hard_constraint: bool = True,
+        acceptance_test: str = "",
+        confidence: str = "explicit",
+    ) -> Requirement:
+        if status not in {"active", "draft", "superseded", "rejected", "unknown"}:
+            status = "unknown"
+        if confidence not in {"explicit", "inferred", "unknown"}:
+            confidence = "unknown"
+        item = Requirement(
+            id=f"r{len(self.requirements) + 1}",
+            title=title,
+            statement=statement,
+            source=source,
+            revision=revision,
+            status=cast(RequirementStatus, status),
+            supersedes=supersedes,
+            hard_constraint=hard_constraint,
+            acceptance_test=acceptance_test,
+            confidence=cast(Confidence, confidence),
+        )
+        self.requirements[item.id] = item
+        return item
+
+    def add_standard(
+        self,
+        code: str,
+        title: str,
+        edition: str,
+        clause: str,
+        source: str,
+        applicability: str = "",
+        status: str = "unknown",
+    ) -> StandardReference:
+        if status not in {"active", "draft", "superseded", "rejected", "unknown"}:
+            status = "unknown"
+        item = StandardReference(
+            id=f"std{len(self.standards) + 1}",
+            code=code,
+            title=title,
+            edition=edition,
+            clause=clause,
+            source=source,
+            applicability=applicability,
+            status=cast(RequirementStatus, status),
+        )
+        self.standards[item.id] = item
+        return item
+
+    def add_lesson(
+        self,
+        trigger: str,
+        failure: str,
+        root_cause: str,
+        fix: str,
+        validation: str,
+        scope: str,
+        confidence: str = "inferred",
+    ) -> Lesson:
+        if confidence not in {"explicit", "inferred", "unknown"}:
+            confidence = "unknown"
+        item = Lesson(
+            id=f"l{len(self.lessons) + 1}",
+            trigger=trigger,
+            failure=failure,
+            root_cause=root_cause,
+            fix=fix,
+            validation=validation,
+            scope=scope,
+            confidence=cast(Confidence, confidence),
+        )
+        self.lessons.append(item)
+        return item
+
     def apply_update(self, update: dict[str, Any]) -> None:
         """应用模型通过 update_task_state 提交的结构化更新。"""
 
@@ -210,6 +304,53 @@ class TaskState:
                     continue
                 self.mark_delivery(str(item["path"]), note=str(item.get("note", "")))
 
+        requirements = update.get("requirements")
+        if isinstance(requirements, list):
+            for item in requirements:
+                if not isinstance(item, dict) or not item.get("statement"):
+                    continue
+                self.add_requirement(
+                    title=str(item.get("title", item["statement"])),
+                    statement=str(item["statement"]),
+                    source=str(item.get("source", "model")),
+                    revision=str(item.get("revision", "")),
+                    status=str(item.get("status", "unknown")),
+                    supersedes=str(item.get("supersedes", "")),
+                    hard_constraint=bool(item.get("hard_constraint", True)),
+                    acceptance_test=str(item.get("acceptance_test", "")),
+                    confidence=str(item.get("confidence", "explicit")),
+                )
+
+        standards = update.get("standards")
+        if isinstance(standards, list):
+            for item in standards:
+                if not isinstance(item, dict) or not item.get("code"):
+                    continue
+                self.add_standard(
+                    code=str(item["code"]),
+                    title=str(item.get("title", "")),
+                    edition=str(item.get("edition", "")),
+                    clause=str(item.get("clause", "")),
+                    source=str(item.get("source", "model")),
+                    applicability=str(item.get("applicability", "")),
+                    status=str(item.get("status", "unknown")),
+                )
+
+        lessons = update.get("lessons")
+        if isinstance(lessons, list):
+            for item in lessons:
+                if not isinstance(item, dict) or not item.get("fix"):
+                    continue
+                self.add_lesson(
+                    trigger=str(item.get("trigger", "")),
+                    failure=str(item.get("failure", "")),
+                    root_cause=str(item.get("root_cause", "")),
+                    fix=str(item["fix"]),
+                    validation=str(item.get("validation", "")),
+                    scope=str(item.get("scope", "current_task")),
+                    confidence=str(item.get("confidence", "inferred")),
+                )
+
     def prompt_summary(self) -> str:
         payload = {
             "contract": {
@@ -219,6 +360,46 @@ class TaskState:
                 "assumptions": self.contract.assumptions,
                 "acceptance_criteria": self.contract.acceptance_criteria,
             },
+            "requirements": [
+                {
+                    "id": item.id,
+                    "title": item.title,
+                    "statement": item.statement,
+                    "source": item.source,
+                    "revision": item.revision,
+                    "status": item.status,
+                    "hard_constraint": item.hard_constraint,
+                    "acceptance_test": item.acceptance_test,
+                }
+                for item in self.requirements.values()
+            ],
+            "standards": [
+                {
+                    "id": item.id,
+                    "code": item.code,
+                    "edition": item.edition,
+                    "clause": item.clause,
+                    "source": item.source,
+                    "applicability": item.applicability,
+                }
+                for item in self.standards.values()
+            ],
+            "repository": {
+                "entries": len(self.repository),
+                "version_candidates": [
+                    entry.path for entry in self.repository.values() if entry.version_signals
+                ][:50],
+            },
+            "lessons": [
+                {
+                    "id": item.id,
+                    "trigger": item.trigger,
+                    "fix": item.fix,
+                    "validation": item.validation,
+                    "scope": item.scope,
+                }
+                for item in self.lessons[-8:]
+            ],
             "constraints": [
                 {"id": item.id, "text": item.text, "status": item.status, "note": item.note}
                 for item in self.constraints.values()
@@ -236,6 +417,49 @@ class TaskState:
             "deliveries": [
                 {"path": item.path, "status": item.status, "size": item.size, "note": item.note}
                 for item in self.deliveries.values()
+            ],
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
+    def verification_summary(self) -> str:
+        """生成不包含父 Agent 自我评价和决策链的干净验证输入。"""
+
+        payload = {
+            "task": {
+                "session": self.session,
+                "instruction": self.instruction,
+                "workdir": self.workdir,
+            },
+            "deliverables": [
+                {"path": item.path, "status": item.status, "size": item.size}
+                for item in self.deliveries.values()
+            ],
+            "requirements": [
+                {
+                    "id": item.id,
+                    "statement": item.statement,
+                    "source": item.source,
+                    "revision": item.revision,
+                    "hard_constraint": item.hard_constraint,
+                    "acceptance_test": item.acceptance_test,
+                }
+                for item in self.requirements.values()
+                if item.status != "superseded"
+            ],
+            "standards": [
+                {
+                    "code": item.code,
+                    "edition": item.edition,
+                    "clause": item.clause,
+                    "source": item.source,
+                    "applicability": item.applicability,
+                }
+                for item in self.standards.values()
+                if item.status != "superseded"
+            ],
+            "evidence": [
+                {"id": item.id, "source": item.source, "summary": item.summary}
+                for item in self.evidence.values()
             ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)

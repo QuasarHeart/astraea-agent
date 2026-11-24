@@ -16,6 +16,7 @@ from ..ple import PLETransport, TaskCancelled
 from ..runtime import Budget, BudgetExceeded, Phase, TaskKernel
 from ..security import RemotePathPolicy
 from ..state import TaskState
+from ..state.brief import TaskBriefStore
 from ..tools import ToolContext, ToolExecutor
 from ..tools.catalog import build_registry
 from .loop_helpers import append_assistant_turn, append_tool_result
@@ -57,6 +58,7 @@ class AgentRunner:
         )
         self.model_calls = 0
         self.tool_calls = 0
+        self.brief_store: TaskBriefStore | None = None
 
     async def _report_usage(self, turn: Any) -> None:
         try:
@@ -74,8 +76,8 @@ class AgentRunner:
         result = await self.executor.execute(
             ToolCall(
                 id="survey",
-                name="inspect_workspace",
-                arguments={"path": ".", "max_entries": 200},
+                name="survey_repository",
+                arguments={"path": ".", "max_depth": 4, "max_entries": 1000},
             ),
             self.tool_context,
         )
@@ -88,8 +90,8 @@ class AgentRunner:
                         "id": "survey",
                         "type": "function",
                         "function": {
-                            "name": "inspect_workspace",
-                            "arguments": '{"path": ".", "max_entries": 200}',
+                            "name": "survey_repository",
+                            "arguments": '{"path": ".", "max_depth": 4, "max_entries": 1000}',
                         },
                     }
                 ],
@@ -103,6 +105,8 @@ class AgentRunner:
             content=result.content,
             metadata={"ok": result.ok},
         )
+        if self.brief_store is not None:
+            self.brief_store.sync()
         if self.envelope.mcp_servers:
             try:
                 await self.mcp.initialize(self.envelope.mcp_servers)
@@ -205,6 +209,7 @@ class AgentRunner:
 
     async def run(self) -> str:
         self.observer.emit("task.started", session=self.state.session, workdir=self.state.workdir)
+        self.brief_store = TaskBriefStore(self.state)
         try:
             await self._survey()
             self.kernel.transition(Phase.CONTRACT)
@@ -219,6 +224,8 @@ class AgentRunner:
                 self.kernel.transition(Phase.VERIFY)
                 self.state.verifier_summary = "预算不足，跳过独立验证"
             await self._package()
+            if self.brief_store is not None:
+                self.brief_store.sync()
             self.kernel.transition(Phase.FINALIZE)
             summary = self._final_summary(execution_summary)
             self.state.final_summary = summary
@@ -235,3 +242,6 @@ class AgentRunner:
                 except Exception:
                     pass
             return self._fallback_summary("时间或调用预算耗尽")
+        finally:
+            if self.brief_store is not None:
+                self.brief_store.cleanup()

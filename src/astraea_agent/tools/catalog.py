@@ -11,6 +11,7 @@ from .mcp_tools import (
     mcp_search,
 )
 from .registry import ToolDefinition, ToolRegistry
+from .survey import SURVEY_SCHEMA, survey_repository
 from .workspace import (
     COMMAND_SCHEMA,
     INSPECT_SCHEMA,
@@ -27,6 +28,15 @@ from .workspace import (
 
 def build_registry() -> ToolRegistry:
     registry = ToolRegistry()
+    registry.register(
+        ToolDefinition(
+            "survey_repository",
+            "生成仓库文件清单、类型分类和版本线索",
+            SURVEY_SCHEMA,
+            survey_repository,
+            "read",
+        )
+    )
     registry.register(
         ToolDefinition(
             "inspect_workspace",

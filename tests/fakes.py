@@ -144,7 +144,15 @@ class FakeTransport:
         if kind == "exec":
             command = payload.get("command", "")
             if command.startswith("find "):
-                return {"exit_code": 0, "output": "f /app/input.txt 18 bytes\n", "truncated": False}
+                return {
+                    "exit_code": 0,
+                    "output": (
+                        "d\t/app\t0\t1700000000.0\n"
+                        "f\t/app/input.txt\t18\t1700000000.0\n"
+                        "f\t/app/README_REV2.md\t120\t1700000001.0\n"
+                    ),
+                    "truncated": False,
+                }
             if command.startswith("realpath -m"):
                 return {
                     "exit_code": 0,

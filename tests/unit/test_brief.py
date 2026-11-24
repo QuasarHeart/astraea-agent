@@ -1,0 +1,31 @@
+"""任务 Markdown 投影与清理测试。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from astraea_agent.state import TaskContract, TaskState
+from astraea_agent.state.brief import TaskBriefStore
+
+
+def test_task_brief_store_writes_and_cleans() -> None:
+    state = TaskState(
+        session="brief-test-session",
+        workdir="/app",
+        instruction="请生成报告",
+        contract=TaskContract(goal="请生成报告"),
+    )
+    state.add_requirement("报告", "包含计算结果", "/app/task.txt")
+    store = TaskBriefStore(state)
+    try:
+        store.sync()
+        root = Path(store.root)
+        assert (root / "task_brief.md").is_file()
+        assert (root / "requirements.md").is_file()
+        assert (root / "standards.md").is_file()
+        assert (root / "evidence_index.md").is_file()
+        assert (root / "playbook.md").is_file()
+        assert "请生成报告" in (root / "task_brief.md").read_text(encoding="utf-8")
+    finally:
+        store.cleanup()
+    assert not store.root.exists()
