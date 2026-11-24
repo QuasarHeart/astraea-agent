@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from astraea_agent.agent import AgentRunner
@@ -30,10 +32,41 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
                                 "hard_constraints": ["报告必须包含计算结果"],
                                 "assumptions": ["输入数据有效"],
                             },
-                            "constraints": [
-                                {"text": "报告必须包含计算结果", "source": "instruction"}
+                            "requirements": [
+                                {
+                                    "title": "报告内容",
+                                    "statement": "报告必须包含计算结果",
+                                    "source": "/app/task.txt",
+                                    "revision": "R1",
+                                    "status": "active",
+                                    "acceptance_test": "文件包含计算结果",
+                                }
                             ],
-                            "plan": [{"title": "生成报告", "verification": "检查文件存在"}],
+                            "standards": [
+                                {
+                                    "code": "ENG-STD",
+                                    "title": "工程报告标准",
+                                    "edition": "2024",
+                                    "clause": "1.0",
+                                    "source": "/app/spec.md",
+                                }
+                            ],
+                        }
+                    },
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="plan-1",
+                    name="update_task_state",
+                    arguments={
+                        "update": {
+                            "plan": [
+                                {"title": "生成报告", "verification": "检查文件存在"}
+                            ]
                         }
                     },
                 )
@@ -57,7 +90,7 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
         ModelTurn(text="独立验证通过：报告存在且包含计算结果。", finish_reason="stop"),
     ]
     client = ScriptedModelClient(turns)
-    settings = Settings(verification_enabled=True)
+    settings = Settings(verification_enabled=True, max_repair_rounds=0)
     observer = Observer()
     gateway = ModelGateway(settings, ModelProfile(), observer, client)
     envelope = TaskEnvelope(
@@ -75,7 +108,9 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert transport.files["/app/report.md"].decode().startswith("# 工程报告")
     assert runner.state.deliveries["/app/report.md"].status == "verified"
     assert "独立验证通过" in summary
-    assert len(client.calls) == 4
+    assert len(client.calls) == 5
+    verifier_messages = json.dumps(client.calls[-1]["messages"], ensure_ascii=False)
+    assert "已生成工程报告并完成文件检查" not in verifier_messages
 
     call_ids = {
         call["id"]

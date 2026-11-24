@@ -471,6 +471,10 @@ class TaskState:
                 }
                 for item in self.calculations.values()
             ],
+            "evidence": [
+                {"id": item.id, "source": item.source, "summary": item.summary}
+                for item in list(self.evidence.values())[-20:]
+            ],
             "lessons": [
                 {
                     "id": item.id,

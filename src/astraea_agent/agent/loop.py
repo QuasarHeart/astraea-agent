@@ -19,7 +19,9 @@ from ..state import TaskState
 from ..state.brief import TaskBriefStore
 from ..tools import ToolContext, ToolExecutor
 from ..tools.catalog import build_registry
+from ..verification import DeterministicVerifier, ValidationIssue, format_issues
 from .loop_helpers import append_assistant_turn, append_tool_result
+from .planning import PlanningAgent
 from .verifier import Verifier
 
 
@@ -59,6 +61,7 @@ class AgentRunner:
         self.model_calls = 0
         self.tool_calls = 0
         self.brief_store: TaskBriefStore | None = None
+        self.last_issues: list[ValidationIssue] = []
 
     async def _report_usage(self, turn: Any) -> None:
         try:
@@ -140,10 +143,13 @@ class AgentRunner:
                 self.tool_calls += 1
                 result = await self.executor.execute(call, self.tool_context)
                 append_tool_result(self.state.archive, result)
+                if call.name == "record_lesson" and self.brief_store is not None:
+                    self.brief_store.sync()
         return last_text or "已达到调用预算，停止扩展并整理已有成果"
 
-    async def _verify(self, execution_summary: str) -> None:
+    async def _verify(self) -> None:
         self.kernel.transition(Phase.VERIFY)
+        self.last_issues = DeterministicVerifier().run(self.state)
         verifier = Verifier(
             self.state,
             self.gateway,
@@ -152,7 +158,32 @@ class AgentRunner:
             self.settings,
             self.observer,
         )
-        self.state.verifier_summary = await verifier.run(execution_summary)
+        model_report = await verifier.run(self.last_issues)
+        self.state.verifier_summary = (
+            f"## 确定性检查\n{format_issues(self.last_issues)}\n\n"
+            f"## 独立模型验证\n{model_report}"
+        )
+
+    def _needs_repair(self) -> bool:
+        if any(issue.severity == "error" for issue in self.last_issues):
+            return True
+        report = self.state.verifier_summary.lower()
+        return any(marker in report for marker in ("violated", "未满足", "不通过", "failed"))
+
+    async def _repair(self) -> str:
+        self.kernel.transition(Phase.REPAIR)
+        self.state.archive.append(
+            {
+                "role": "user",
+                "content": (
+                    "请修复以下验证问题，保留已满足的硬约束：\n"
+                    f"{format_issues(self.last_issues)}\n\n"
+                    f"验证报告：\n{self.state.verifier_summary}"
+                ),
+            }
+        )
+        self.kernel.transition(Phase.EXECUTE)
+        return await self._execute_loop()
 
     async def _package(self) -> None:
         if self.kernel.phase != Phase.PACKAGE:
@@ -213,13 +244,33 @@ class AgentRunner:
         try:
             await self._survey()
             self.kernel.transition(Phase.CONTRACT)
+            planner = PlanningAgent(
+                self.state,
+                self.gateway,
+                self.registry,
+                self.tool_context,
+                self.settings,
+                self.observer,
+                self._report_usage,
+            )
+            await planner.build_contract()
+            if self.brief_store is not None:
+                self.brief_store.sync()
             self.kernel.transition(Phase.PLAN)
+            await planner.build_plan()
+            if self.brief_store is not None:
+                self.brief_store.sync()
             self.kernel.transition(Phase.EXECUTE)
             execution_summary = await self._execute_loop()
             remaining = self.budget.soft_remaining_sec
             can_verify = remaining is None or remaining > 30
             if self.settings.verification_enabled and can_verify:
-                await self._verify(execution_summary)
+                await self._verify()
+                for _ in range(self.settings.max_repair_rounds):
+                    if not self._needs_repair():
+                        break
+                    execution_summary = await self._repair()
+                    await self._verify()
             else:
                 self.kernel.transition(Phase.VERIFY)
                 self.state.verifier_summary = "预算不足，跳过独立验证"

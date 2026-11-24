@@ -10,6 +10,7 @@ from .mcp_tools import (
     mcp_describe,
     mcp_search,
 )
+from .playbook import RECORD_LESSON_SCHEMA, record_lesson
 from .registry import ToolDefinition, ToolRegistry
 from .survey import SURVEY_SCHEMA, survey_repository
 from .workspace import (
@@ -79,6 +80,15 @@ def build_registry() -> ToolRegistry:
             "更新任务契约、约束、证据、计划、决策和交付清单",
             STATE_SCHEMA,
             update_task_state,
+            "state",
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "record_lesson",
+            "记录任务内踩坑、根因、修复方法和验证方式",
+            RECORD_LESSON_SCHEMA,
+            record_lesson,
             "state",
         )
     )

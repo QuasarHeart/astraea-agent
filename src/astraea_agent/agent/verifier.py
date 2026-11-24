@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+from dataclasses import replace
+
 from ..config import Settings
 from ..context import ContextBuilder, load_prompt
 from ..models import ModelGateway
@@ -9,6 +12,7 @@ from ..observability import Observer
 from ..runtime import BudgetExceeded
 from ..state import TaskState
 from ..tools import ToolContext, ToolDefinition, ToolExecutor, ToolRegistry
+from ..verification import ValidationIssue, format_issues
 from .loop_helpers import append_assistant_turn, append_tool_result
 
 
@@ -24,7 +28,7 @@ class Verifier:
     ) -> None:
         self.state = state
         self.gateway = gateway
-        self.context = context
+        self.context = replace(context, state=copy.deepcopy(state))
         self.settings = settings
         self.observer = observer
         self.registry = ToolRegistry()
@@ -36,7 +40,7 @@ class Verifier:
         self.executor = ToolExecutor(self.registry, settings, observer)
         self.prompt = load_prompt("verification")
 
-    async def run(self, execution_summary: str) -> str:
+    async def run(self, issues: list[ValidationIssue]) -> str:
         if not self.settings.verification_enabled:
             return "验证未启用"
         self.context.budget.ensure_soft_active()
@@ -48,9 +52,8 @@ class Verifier:
             {
                 "role": "user",
                 "content": (
-                    f"{self.prompt}\n\n原始任务：\n{self.state.instruction}\n\n"
-                    f"当前任务状态：\n{self.state.prompt_summary()}\n\n"
-                    f"执行摘要：\n{execution_summary}"
+                    f"{self.prompt}\n\n干净验证输入：\n{self.state.verification_summary()}\n\n"
+                    f"确定性检查：\n{format_issues(issues)}"
                 ),
             },
         ]
