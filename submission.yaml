@@ -1,5 +1,5 @@
 name: astraea-agent
-model_api: openai-compatible/gpt-4.1-mini
+model_api: openai-compatible/z-ai/glm-5.3-flash
 model_base_url: https://llm.example.org/v1
 install: >-
   uv venv --python 3.12 /opt/harness/venv
