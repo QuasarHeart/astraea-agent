@@ -60,6 +60,14 @@ async def test_write_empty_file_and_append() -> None:
 
 
 @pytest.mark.asyncio
+async def test_append_preserves_existing_content() -> None:
+    ctx = _context()
+    ctx.transport.files["/app/existing.txt"] = b"original\n"
+    await write_file({"path": "existing.txt", "content": "appended\n", "append": True}, ctx)
+    assert ctx.transport.files["/app/existing.txt"] == b"original\nappended\n"
+
+
+@pytest.mark.asyncio
 async def test_write_file_returns_unit_metadata() -> None:
     ctx = _context()
     _, metadata = await write_file(

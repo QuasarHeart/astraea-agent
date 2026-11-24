@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
 from ..config import Settings
 from ..context import ContextBuilder, load_prompt
+from ..contracts import ModelTurn
 from ..models import ModelGateway
 from ..observability import Observer
 from ..runtime import BudgetExceeded
@@ -25,12 +27,14 @@ class Verifier:
         context: ToolContext,
         settings: Settings,
         observer: Observer,
+        usage_callback: Callable[[ModelTurn], Awaitable[None]] | None = None,
     ) -> None:
         self.state = state
         self.gateway = gateway
         self.context = replace(context, state=copy.deepcopy(state))
         self.settings = settings
         self.observer = observer
+        self.usage_callback = usage_callback
         self.registry = ToolRegistry()
         for name in ("inspect_workspace", "read_file"):
             tool = full_registry.get(name)
@@ -65,12 +69,15 @@ class Verifier:
                     self.registry.schemas(),
                     self.context.budget,
                     effort="high",
+                    cancel_event=self.context.transport.cancelled,
                 )
             except BudgetExceeded:
                 break
             except Exception as exc:
                 self.observer.emit("verification.failed", error=type(exc).__name__)
                 return f"验证未完成：{type(exc).__name__}"
+            if self.usage_callback is not None:
+                await self.usage_callback(turn)
             append_assistant_turn(messages, turn)
             if not turn.tool_calls:
                 report = turn.text

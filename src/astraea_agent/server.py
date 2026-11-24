@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 async def handle_connection(websocket: Any, settings: Settings) -> None:
     observer = Observer()
     transport: PLETransport | None = None
+    runner: AgentRunner | None = None
     try:
         raw = await websocket.recv()
         envelope = parse_task_message(raw)
@@ -35,6 +36,10 @@ async def handle_connection(websocket: Any, settings: Settings) -> None:
             except Exception:
                 pass
     finally:
+        if runner is not None:
+            gateway = getattr(runner, "gateway", None)
+            if gateway is not None:
+                await gateway.close()
         if transport is not None:
             await transport.close()
         else:

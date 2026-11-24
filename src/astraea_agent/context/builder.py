@@ -67,7 +67,7 @@ class ContextBuilder:
         if tokens <= soft_limit:
             return messages
 
-        protected = set(range(max(0, len(messages) - 12)))
+        protected = set(range(max(0, len(messages) - 12), len(messages)))
         protected.update({0, 1})
         compacted = copy.deepcopy(messages)
         for index, message in enumerate(compacted):

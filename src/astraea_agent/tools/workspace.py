@@ -111,7 +111,7 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
                     "type": "write_file",
                     "path": write_path,
                     "content_b64": base64.b64encode(chunk).decode("ascii"),
-                    "append": append and offset > 0,
+                    "append": append,
                 },
                 timeout_sec=ctx.budget.clipped_timeout(120),
             )

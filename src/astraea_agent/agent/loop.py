@@ -128,7 +128,11 @@ class AgentRunner:
             messages = self.context_builder.build(self.state, self.budget, prompt)
             effort = "high" if self.model_calls < 3 else "medium"
             turn = await self.gateway.call(
-                messages, self.registry.schemas(), self.budget, effort=effort
+                messages,
+                self.registry.schemas(),
+                self.budget,
+                effort=effort,
+                cancel_event=self.transport.cancelled,
             )
             self.model_calls += 1
             await self._report_usage(turn)
@@ -157,6 +161,7 @@ class AgentRunner:
             self.tool_context,
             self.settings,
             self.observer,
+            self._report_usage,
         )
         model_report = await verifier.run(self.last_issues)
         self.state.verifier_summary = (

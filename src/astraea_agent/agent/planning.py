@@ -59,6 +59,7 @@ class PlanningAgent:
                     self.registry.schemas(),
                     self.context.budget,
                     effort="high",
+                    cancel_event=self.context.transport.cancelled,
                 )
             except BudgetExceeded:
                 break
