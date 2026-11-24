@@ -22,6 +22,7 @@ from tests.fakes import FakeStream, ScriptedModelClient, text_chunk
 
 class SlowClient:
     def __init__(self) -> None:
+        self.stream: FakeStream | None = None
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     async def create(self, **kwargs: Any) -> FakeStream:
@@ -30,7 +31,8 @@ class SlowClient:
                 await asyncio.sleep(30)
                 return text_chunk("late", "stop")
 
-        return SlowStream([])
+        self.stream = SlowStream([])
+        return self.stream
 
 
 @pytest.mark.asyncio
@@ -42,6 +44,22 @@ async def test_cancel_interrupts_model_stream() -> None:
     cancel.set()
     with pytest.raises(TaskCancelled):
         await asyncio.wait_for(task, timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_caller_cancel_closes_internal_model_stream() -> None:
+    client = SlowClient()
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), client)
+    task = asyncio.create_task(gateway.call([], [], Budget(60)))
+    for _ in range(100):
+        if client.stream is not None:
+            break
+        await asyncio.sleep(0.01)
+    assert client.stream is not None
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert client.stream.closed
 
 
 class AlwaysUnavailableClient:

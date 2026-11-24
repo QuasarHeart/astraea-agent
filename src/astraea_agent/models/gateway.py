@@ -137,6 +137,9 @@ class ModelGateway:
                 )
                 await asyncio.sleep(delay)
             finally:
+                if not call_task.done():
+                    call_task.cancel()
+                await asyncio.gather(call_task, return_exceptions=True)
                 if cancel_task is not None and not cancel_task.done():
                     cancel_task.cancel()
                     await asyncio.gather(cancel_task, return_exceptions=True)

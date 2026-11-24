@@ -129,6 +129,34 @@ def test_delete_registry_entries() -> None:
     assert not state.requirements
 
 
+def test_new_ids_do_not_overwrite_after_delete() -> None:
+    state = _state()
+    first = state.add_requirement("甲", "甲", "src")
+    second = state.add_requirement("乙", "乙", "src")
+    state.apply_update({"delete_requirements": [first.id]})
+    third = state.add_requirement("丙", "丙", "src")
+    assert second.id in state.requirements
+    assert state.requirements[second.id].title == "乙"
+    assert third.id != second.id
+
+    standard_first = state.add_standard("A", "A", "1", "1", "src")
+    standard_second = state.add_standard("B", "B", "1", "1", "src")
+    state.apply_update({"delete_standards": [standard_first.id]})
+    state.add_standard("C", "C", "1", "1", "src")
+    assert state.standards[standard_second.id].code == "B"
+
+    state.add_calculation("甲", 1, "m", [1, 0, 0, 0, 0, 0, 0], "x")
+    calculation_second = state.add_calculation(
+        "乙", 2, "m", [1, 0, 0, 0, 0, 0, 0], "x"
+    )
+    first_calculation = next(
+        item for item in state.calculations.values() if item.title == "甲"
+    )
+    state.apply_update({"delete_calculations": [first_calculation.id]})
+    state.add_calculation("丙", 3, "m", [1, 0, 0, 0, 0, 0, 0], "x")
+    assert state.calculations[calculation_second.id].title == "乙"
+
+
 def test_verification_summary_excludes_parent_decisions_and_lessons() -> None:
     state = _state()
     state.decisions.append("父 Agent 的决策")

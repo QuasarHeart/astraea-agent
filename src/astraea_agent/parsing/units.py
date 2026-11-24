@@ -116,6 +116,8 @@ def parse_quantities(text: str, source: str, limit: int = 200) -> list[Quantity]
         start = match.start()
         previous = text[start - 1] if start > 0 else ""
         before_previous = text[start - 2] if start > 1 else ""
+        if text[:start].rstrip().endswith(("-", "–", "—", "±", "+")):
+            continue
         if previous.isdigit() and match.group("value").startswith(("-", "+")):
             continue
         if previous in {"-", "–", "—", "±"} and (

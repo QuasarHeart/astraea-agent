@@ -24,6 +24,13 @@ EvidenceKind = Literal["instruction", "file", "derived", "model_assertion"]
 StepStatus = Literal["pending", "running", "done", "failed", "skipped"]
 
 
+def _next_id(prefix: str, registry: dict[str, Any]) -> str:
+    index = 1
+    while f"{prefix}{index}" in registry:
+        index += 1
+    return f"{prefix}{index}"
+
+
 @dataclass(slots=True)
 class TaskContract:
     goal: str
@@ -206,7 +213,7 @@ class TaskState:
             item.confidence = cast(Confidence, confidence)
             return item
         item = Requirement(
-            id=item_id or f"r{len(self.requirements) + 1}",
+            id=item_id or _next_id("r", self.requirements),
             title=title,
             statement=statement,
             source=source,
@@ -244,7 +251,7 @@ class TaskState:
             item.status = cast(RequirementStatus, status)
             return item
         item = StandardReference(
-            id=item_id or f"std{len(self.standards) + 1}",
+            id=item_id or _next_id("std", self.standards),
             code=code,
             title=title,
             edition=edition,
@@ -290,7 +297,7 @@ class TaskState:
             item.note = ""
             return item
         item = Calculation(
-            id=item_id or f"calc{len(self.calculations) + 1}",
+            id=item_id or _next_id("calc", self.calculations),
             title=title,
             quantity=quantity,
             formula=formula,
