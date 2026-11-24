@@ -1,0 +1,40 @@
+"""参赛模型的能力画像与请求参数约束。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..config import Settings
+
+
+@dataclass(frozen=True, slots=True)
+class ModelProfile:
+    max_context_tokens: int = 65_536
+    max_output_tokens: int = 8_192
+    default_effort: str = "medium"
+    explicit_cache: bool = False
+
+
+def profile_for(model_name: str, settings: Settings) -> ModelProfile:
+    name = model_name.lower()
+    if "claude" in name:
+        return ModelProfile(
+            max_context_tokens=200_000,
+            max_output_tokens=32_000,
+            default_effort="max",
+            explicit_cache=True,
+        )
+    if "gemini-4-argon" in name:
+        return ModelProfile(
+            max_context_tokens=1_048_576,
+            max_output_tokens=32_768,
+            default_effort="high",
+        )
+    if "gemini" in name:
+        return ModelProfile(default_effort="high")
+    if any(marker in name for marker in ("gpt-oss", "glm", "deepseek", "gpt-6")):
+        return ModelProfile(default_effort="high")
+    return ModelProfile(
+        max_output_tokens=settings.max_output_tokens,
+        default_effort=settings.reasoning_effort,
+    )

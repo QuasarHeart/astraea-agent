@@ -1,0 +1,10 @@
+name: astraea-agent
+model_api: google-cloud/gemini-3.8-flash
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.lock
+  && uv pip install --python /opt/harness/venv/bin/python --no-deps {src}
+serve: /opt/harness/venv/bin/python {src}/serve.py
+env:
+  ASTRAEA_REASONING_EFFORT: "medium"
+  ASTRAEA_VERIFICATION_ENABLED: "true"

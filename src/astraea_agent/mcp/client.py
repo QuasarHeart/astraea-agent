@@ -1,0 +1,210 @@
+"""MCP Streamable HTTP 客户端。"""
+
+from __future__ import annotations
+
+import base64
+import json
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from ..contracts import MCPServer
+from ..observability import Observer
+from ..ple import PLETransport
+from ..security import MCPURLPolicy
+
+
+@dataclass(frozen=True, slots=True)
+class MCPTool:
+    server: str
+    name: str
+    description: str
+    schema: dict[str, Any]
+    sha256: str = ""
+
+
+class MCPError(RuntimeError):
+    """MCP 协议或调用失败。"""
+
+
+class MCPClient:
+    def __init__(self, transport: PLETransport, observer: Observer) -> None:
+        self.transport = transport
+        self.observer = observer
+        self.url_policy = MCPURLPolicy([])
+        self._servers: dict[str, MCPServer] = {}
+        self._session_ids: dict[str, str] = {}
+        self._versions: dict[str, str] = {}
+        self._tools: dict[str, list[MCPTool]] = {}
+
+    async def initialize(self, servers: list[MCPServer]) -> None:
+        self._servers = {server.name: server for server in servers}
+        self.url_policy = MCPURLPolicy([(server.name, server.url) for server in servers])
+        for server in servers:
+            response = await self._rpc(
+                server.name,
+                "initialize",
+                {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "astraea-agent", "version": "0.1.0"},
+                },
+            )
+            session_id = self._header(response, "mcp-session-id")
+            version = self._header(response, "mcp-protocol-version")
+            if session_id:
+                self._session_ids[server.name] = session_id
+            if version:
+                self._versions[server.name] = version
+            await self._rpc(server.name, "notifications/initialized", {}, notification=True)
+            self._tools[server.name] = await self._list_tools(server.name)
+            self.observer.emit(
+                "mcp.initialized", server=server.name, tools=len(self._tools[server.name])
+            )
+
+    @staticmethod
+    def _header(response: dict[str, Any], name: str) -> str | None:
+        headers = response.get("headers") or {}
+        for key, value in headers.items():
+            if key.lower() == name:
+                return str(value)
+        return None
+
+    @staticmethod
+    def _parse_sse(text: str) -> dict[str, Any] | None:
+        data_lines: list[str] = []
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
+            elif not line and data_lines:
+                payload = "\n".join(data_lines)
+                data_lines.clear()
+                if payload == "[DONE]":
+                    continue
+                try:
+                    value = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(value, dict):
+                    return value
+        if data_lines:
+            try:
+                value = json.loads("\n".join(data_lines))
+            except json.JSONDecodeError:
+                return None
+            return value if isinstance(value, dict) else None
+        return None
+
+    async def _rpc(
+        self,
+        server_name: str,
+        method: str,
+        params: dict[str, Any],
+        notification: bool = False,
+        timeout_sec: float = 120,
+    ) -> dict[str, Any]:
+        server = self._servers[server_name]
+        url = self.url_policy.validate(server_name, server.url)
+        request_id = uuid.uuid4().hex
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not notification:
+            payload["id"] = request_id
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        if server_name in self._session_ids:
+            headers["Mcp-Session-Id"] = self._session_ids[server_name]
+        if server_name in self._versions:
+            headers["MCP-Protocol-Version"] = self._versions[server_name]
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        response = await self.transport.request(
+            {
+                "type": "http",
+                "method": "POST",
+                "url": url,
+                "headers": headers,
+                "body_b64": base64.b64encode(body).decode("ascii"),
+            },
+            timeout_sec=timeout_sec,
+        )
+        if not response.get("ok"):
+            raise MCPError(str(response.get("error", "MCP HTTP 请求失败")))
+        status = int(response.get("status", 0))
+        if status >= 400:
+            raise MCPError(f"MCP HTTP 状态 {status}")
+        if notification or status == 202:
+            return response
+        raw = base64.b64decode(response.get("body_b64", ""))
+        text = raw.decode("utf-8", errors="replace")
+        content_type = self._header(response, "content-type") or ""
+        message = self._parse_sse(text) if "text/event-stream" in content_type else json.loads(text)
+        if not isinstance(message, dict):
+            raise MCPError("MCP 响应不是 JSON 对象")
+        if message.get("id") not in {None, request_id}:
+            raise MCPError("MCP 响应 ID 不匹配")
+        if "error" in message:
+            raise MCPError(f"MCP 错误: {message['error']}")
+        return {**response, "rpc_result": message.get("result", {})}
+
+    async def _list_tools(self, server_name: str) -> list[MCPTool]:
+        tools: list[MCPTool] = []
+        cursor: str | None = None
+        for _ in range(100):
+            params = {"cursor": cursor} if cursor else {}
+            response = await self._rpc(server_name, "tools/list", params)
+            result = response.get("rpc_result", {})
+            for item in result.get("tools", []):
+                if not isinstance(item, dict) or not item.get("name"):
+                    continue
+                schema = item.get("inputSchema") or {"type": "object", "properties": {}}
+                tools.append(
+                    MCPTool(
+                        server=server_name,
+                        name=str(item["name"]),
+                        description=str(item.get("description", ""))[:4000],
+                        schema=schema,
+                    )
+                )
+            cursor = result.get("nextCursor")
+            if not cursor:
+                break
+        return tools
+
+    def search(self, query: str, server: str | None = None, limit: int = 20) -> list[MCPTool]:
+        terms = [term.lower() for term in query.split() if term.strip()]
+        candidates = [
+            tool
+            for name, tools in self._tools.items()
+            if server is None or name == server
+            for tool in tools
+        ]
+        scored = []
+        for tool in candidates:
+            text = f"{tool.name} {tool.description}".lower()
+            score = sum(1 for term in terms if term in text)
+            if score or not terms:
+                scored.append((score, tool))
+        scored.sort(key=lambda item: (-item[0], item[1].server, item[1].name))
+        return [tool for _, tool in scored[:limit]]
+
+    def describe(self, server: str, name: str) -> MCPTool:
+        for tool in self._tools.get(server, []):
+            if tool.name == name:
+                return tool
+        raise MCPError(f"未找到 MCP 工具: {server}/{name}")
+
+    async def call_tool(self, server: str, name: str, arguments: dict[str, Any]) -> str:
+        self.describe(server, name)
+        response = await self._rpc(server, "tools/call", {"name": name, "arguments": arguments})
+        result = response.get("rpc_result", {})
+        if result.get("isError"):
+            return f"MCP 工具返回错误: {json.dumps(result, ensure_ascii=False)[:12000]}"
+        content = result.get("content", [])
+        parts: list[str] = []
+        for item in content if isinstance(content, list) else []:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+            elif isinstance(item, dict):
+                parts.append(json.dumps(item, ensure_ascii=False))
+        return "\n".join(parts) or json.dumps(result, ensure_ascii=False)

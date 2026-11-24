@@ -1,0 +1,82 @@
+"""MCP 元工具。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .registry import ToolContext
+
+
+def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+
+
+async def mcp_search(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
+    tools = ctx.mcp.search(
+        str(args.get("query", "")),
+        server=args.get("server"),
+        limit=max(1, min(int(args.get("limit", 20)), 50)),
+    )
+    payload = [
+        {
+            "server": tool.server,
+            "name": tool.name,
+            "description": tool.description,
+            "schema_keys": sorted(tool.schema.get("properties", {})),
+        }
+        for tool in tools
+    ]
+    return json.dumps(payload, ensure_ascii=False, indent=2), {"matches": len(payload)}
+
+
+async def mcp_describe(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
+    tool = ctx.mcp.describe(str(args["server"]), str(args["name"]))
+    return (
+        json.dumps(
+            {
+                "server": tool.server,
+                "name": tool.name,
+                "description": tool.description,
+                "schema": tool.schema,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        {"server": tool.server, "name": tool.name},
+    )
+
+
+async def mcp_call(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
+    arguments = args.get("arguments", {})
+    if not isinstance(arguments, dict):
+        raise ValueError("arguments 必须是对象")
+    content = await ctx.mcp.call_tool(str(args["server"]), str(args["name"]), arguments)
+    return content, {"server": args["server"], "name": args["name"]}
+
+
+MCP_SEARCH_SCHEMA = _schema(
+    {
+        "query": {"type": "string", "default": ""},
+        "server": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+    },
+    [],
+)
+MCP_DESCRIBE_SCHEMA = _schema(
+    {"server": {"type": "string"}, "name": {"type": "string"}},
+    ["server", "name"],
+)
+MCP_CALL_SCHEMA = _schema(
+    {
+        "server": {"type": "string"},
+        "name": {"type": "string"},
+        "arguments": {"type": "object", "default": {}},
+    },
+    ["server", "name"],
+)

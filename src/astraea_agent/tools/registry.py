@@ -1,0 +1,79 @@
+"""工具定义与执行上下文。"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from ..config import Settings
+from ..mcp import MCPClient
+from ..observability import Observer
+from ..ple import PLETransport
+from ..runtime import Budget
+from ..security import RemotePathPolicy
+from ..state import TaskState
+
+ToolHandler = Callable[[dict[str, Any], "ToolContext"], Awaitable[tuple[str, dict[str, Any]]]]
+ToolMode = Literal["read", "write", "state"]
+
+
+@dataclass(slots=True)
+class ToolContext:
+    transport: PLETransport
+    state: TaskState
+    budget: Budget
+    settings: Settings
+    observer: Observer
+    mcp: MCPClient
+    path_policy: RemotePathPolicy
+    exec_timeout_sec: int
+    max_output_bytes: int
+    read_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
+    write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolDefinition:
+    name: str
+    description: str
+    schema: dict[str, Any]
+    handler: ToolHandler
+    mode: ToolMode = "read"
+
+    def model_schema(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.schema,
+            },
+        }
+
+
+class ToolRegistry:
+    def __init__(self) -> None:
+        self._tools: dict[str, ToolDefinition] = {}
+
+    def register(self, tool: ToolDefinition) -> None:
+        if tool.name in self._tools:
+            raise ValueError(f"工具重复注册: {tool.name}")
+        self._tools[tool.name] = tool
+
+    def get(self, name: str) -> ToolDefinition:
+        try:
+            return self._tools[name]
+        except KeyError as exc:
+            raise ValueError(f"未知工具: {name}") from exc
+
+    def schemas(self, names: set[str] | None = None) -> list[dict[str, Any]]:
+        return [
+            tool.model_schema()
+            for name, tool in self._tools.items()
+            if names is None or name in names
+        ]
+
+    def names(self) -> set[str]:
+        return set(self._tools)

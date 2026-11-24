@@ -1,0 +1,61 @@
+"""任务信封与配置契约测试。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from astraea_agent.config import load_settings
+from astraea_agent.ple import parse_task_message
+
+
+def _payload() -> dict:
+    return {
+        "type": "task",
+        "protocol": 1,
+        "session": "session-1",
+        "instruction": "完成工程计算",
+        "workdir": "/app",
+        "limits": {"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        "mcp_servers": [],
+    }
+
+
+def test_parse_valid_envelope() -> None:
+    envelope = parse_task_message(json.dumps(_payload()))
+    assert envelope.session == "session-1"
+    assert envelope.workdir == "/app"
+    assert envelope.limits.max_output_bytes == 100_000
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("protocol", 2),
+        ("workdir", "relative/path"),
+        ("instruction", ""),
+        ("session", ""),
+    ],
+)
+def test_reject_invalid_envelope(field: str, value: object) -> None:
+    payload = _payload()
+    payload[field] = value
+    with pytest.raises(ValueError):
+        parse_task_message(json.dumps(payload))
+
+
+def test_settings_validate_thresholds(tmp_path: Path) -> None:
+    invalid_thresholds = tmp_path / "invalid-thresholds.toml"
+    invalid_thresholds.write_text(
+        "context_soft_ratio = 0.9\ncontext_emergency_ratio = 0.8\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        load_settings(invalid_thresholds)
+
+    invalid_concurrency = tmp_path / "invalid-concurrency.toml"
+    invalid_concurrency.write_text("max_inflight_requests = 9\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_settings(invalid_concurrency)

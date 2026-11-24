@@ -1,0 +1,16 @@
+max_model_calls = 80
+max_tool_calls = 240
+max_repair_rounds = 3
+model_call_timeout_sec = 900
+stream_idle_timeout_sec = 600
+summary_timeout_sec = 90
+max_output_tokens = 8192
+context_soft_ratio = 0.65
+context_emergency_ratio = 0.85
+context_target_ratio = 0.40
+max_inflight_requests = 4
+max_read_concurrency = 4
+max_tool_output_chars = 65536
+max_final_message_chars = 65536
+reasoning_effort = "medium"
+verification_enabled = true
