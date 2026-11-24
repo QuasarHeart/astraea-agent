@@ -43,7 +43,9 @@ class ModelGateway:
         self.settings = settings
         self.profile = profile
         self.observer = observer
-        self.model = os.environ.get("MODEL_NAME", "unknown-model")
+        self.model = os.environ.get("ASTRAEA_MODEL_NAME") or os.environ.get(
+            "MODEL_NAME", "unknown-model"
+        )
         self.client = client or AsyncOpenAI(
             base_url=os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL"),
             api_key=os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY"),

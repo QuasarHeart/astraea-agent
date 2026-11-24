@@ -1,5 +1,6 @@
 name: astraea-agent
-model_api: google-cloud/gemini-3.8-flash
+model_api: openai-compatible/gpt-4.1-mini
+model_base_url: https://llm.example.org/v1
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.lock

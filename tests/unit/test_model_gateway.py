@@ -15,6 +15,12 @@ from astraea_agent.runtime import Budget
 from tests.fakes import FakeStream, ScriptedModelClient, text_chunk
 
 
+def test_local_model_name_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ASTRAEA_MODEL_NAME", "local-test-model")
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), ScriptedModelClient([]))
+    assert gateway.model == "local-test-model"
+
+
 @pytest.mark.asyncio
 async def test_streamed_tool_call_is_assembled() -> None:
     turn = ModelTurn(
