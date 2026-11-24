@@ -27,10 +27,12 @@ class Settings:
     max_final_message_chars: int = 65_536
     reasoning_effort: str = "medium"
     verification_enabled: bool = True
+    audit_enabled: bool = False
+    audit_raw_stream: bool = False
 
 
 def _env_value(name: str, current: Any) -> Any:
-    key = f"ASTRAEA_{name.upper()}"
+    key = "ASTRAEA_AUDIT" if name == "audit_enabled" else f"ASTRAEA_{name.upper()}"
     if key not in os.environ:
         return current
     raw = os.environ[key]

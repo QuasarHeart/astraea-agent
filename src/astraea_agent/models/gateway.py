@@ -10,6 +10,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
+from ..audit import jsonable
 from ..config import Settings
 from ..contracts import ModelTurn, ModelUsage, ToolCall
 from ..observability import Observer
@@ -127,6 +128,13 @@ class ModelGateway:
             except Exception as exc:
                 remaining = deadline - loop.time()
                 if attempt == 2 or not self._is_transient(exc) or remaining <= 0:
+                    self.observer.audit_event(
+                        "model.error",
+                        model=self.model,
+                        attempt=attempt + 1,
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                    )
                     if remaining <= 0 and self._is_transient(exc):
                         raise BudgetExceeded("模型调用总截止时间已到") from exc
                     raise
@@ -136,6 +144,13 @@ class ModelGateway:
                     attempt=attempt + 1,
                     delay_sec=delay,
                     error=type(exc).__name__,
+                )
+                self.observer.audit_event(
+                    "model.retry",
+                    attempt=attempt + 1,
+                    delay_sec=delay,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
                 )
                 await asyncio.sleep(delay)
             finally:
@@ -164,6 +179,12 @@ class ModelGateway:
         }
         if tools:
             kwargs["tools"] = tools
+        self.observer.audit_event(
+            "model.request",
+            model=self.model,
+            timeout_sec=timeout,
+            request=kwargs,
+        )
         async with asyncio.timeout(timeout):
             stream = await self.client.chat.completions.create(**kwargs)
             text_parts: list[str] = []
@@ -179,6 +200,8 @@ class ModelGateway:
                         )
                     except StopAsyncIteration:
                         break
+                    if self.settings.audit_raw_stream:
+                        self.observer.audit_event("model.stream_chunk", chunk=jsonable(chunk))
                     chunk_usage = _field(chunk, "usage")
                     if chunk_usage is not None:
                         details = _field(chunk_usage, "prompt_tokens_details", {})
@@ -232,6 +255,12 @@ class ModelGateway:
                 raise ModelProtocolError("模型工具参数必须是对象")
             tool_calls.append(ToolCall(id=part["id"], name=part["name"], arguments=arguments))
 
+        turn = ModelTurn(
+            text="".join(text_parts),
+            tool_calls=tool_calls,
+            finish_reason=finish_reason,
+            usage=usage,
+        )
         self.observer.emit(
             "model.completed",
             finish_reason=finish_reason,
@@ -239,12 +268,12 @@ class ModelGateway:
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
         )
-        return ModelTurn(
-            text="".join(text_parts),
-            tool_calls=tool_calls,
-            finish_reason=finish_reason,
-            usage=usage,
+        self.observer.audit_event(
+            "model.response",
+            model=self.model,
+            response=turn.model_dump(),
         )
+        return turn
 
     async def close(self) -> None:
         close = getattr(self.client, "close", None)

@@ -175,7 +175,23 @@ Task Kernel：阶段、预算、取消、收敛
 - 原始指令逐字保存并带哈希。
 - 文件不进入任务工作区，不进入 artifacts，不发送到外部。
 - 任务结束时删除。
-- 不把完整提示词或文件正文写入普通日志。
+- 不把完整提示词或文件正文写入普通元数据日志。
+
+### 6.1 本地完整审计
+
+`submission.yaml` 的 `env.ASTRAEA_AUDIT` 控制完整审计，默认关闭；本地测试当前设为 `true`。开启后记录：
+
+- 任务信封和原始指令。
+- 每次模型请求的完整 system/user/tool 消息和工具 schema。
+- 模型完整文本、工具调用、finish reason 和 token usage。
+- 每次工具调用的参数、未截断原始返回、metadata 和耗时。
+- MCP JSON-RPC 请求和响应。
+- PLE WebSocket 请求、结果、取消和最终消息。
+- 阶段迁移、重试、确定性检查、验证报告和交付清单。
+
+日志写入 `/tmp/astraea-audit/<run-id>.jsonl`，并镜像到 stdout，最终由 Harbor 保存到 `agent/serve.log`。`ASTRAEA_AUDIT_RAW_STREAM=1` 可额外记录原始模型流块。
+
+审计会对 `api_key`、`Authorization`、Bearer token、常见密钥格式和 MCP session header 自动脱敏。完整审计可能包含任务提示词和文件正文，仅用于本地公开任务调试；正式提交和隐藏测试必须保持关闭。
 
 ---
 
@@ -364,7 +380,7 @@ conversion_history
 - 不按任务 ID 或任务名称分支。
 - 默认文件根为 `workdir` 和 `/tmp`。
 - 文件、MCP 和解析结果按不可信数据处理。
-- 密钥不进入仓库、日志、轨迹或任务容器。
+- 密钥不进入仓库、普通日志、轨迹或任务容器；完整审计自动脱敏且默认关闭。
 - 临时任务文件不导出、不跨任务保留。
 - 提交版不加载动态插件或远程配置。
 

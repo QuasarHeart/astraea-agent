@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from jsonschema import ValidationError, validate  # type: ignore[import-untyped]
 
 from ..config import Settings
@@ -19,14 +21,20 @@ class ToolExecutor:
         self.observer = observer
 
     async def execute(self, call: ToolCall, context: ToolContext) -> ToolResult:
+        started = time.monotonic()
+        self.observer.audit_event("tool.call", call=call.model_dump())
         try:
             tool = self.registry.get(call.name)
         except ValueError as exc:
-            return ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=str(exc))
+            result = ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=str(exc))
+            self.observer.audit_event(
+                "tool.result", duration_sec=time.monotonic() - started, result=result.model_dump()
+            )
+            return result
 
-        context.tool_budget.consume()
         self.observer.emit("tool.started", tool=call.name, mode=tool.mode)
         try:
+            context.tool_budget.consume()
             validate(call.arguments, tool.schema)
             context.budget.ensure_active()
             if tool.mode == "read":
@@ -37,20 +45,32 @@ class ToolExecutor:
                     content, metadata = await tool.handler(call.arguments, context)
             else:
                 content, metadata = await tool.handler(call.arguments, context)
+            raw_content = content
             if len(content) > self.settings.max_tool_output_chars:
                 content = content[: self.settings.max_tool_output_chars] + "\n...[输出已截断]"
                 metadata = {**metadata, "truncated": True}
             self.observer.emit("tool.completed", tool=call.name, ok=True, metadata=metadata)
-            return ToolResult(
+            result = ToolResult(
                 tool_call_id=call.id,
                 name=call.name,
                 ok=True,
                 content=content,
                 metadata=metadata,
             )
+            self.observer.audit_event(
+                "tool.result",
+                duration_sec=time.monotonic() - started,
+                raw_content=raw_content,
+                result=result.model_dump(),
+            )
+            return result
         except TaskCancelled:
+            self.observer.audit_event("tool.cancelled", call_id=call.id, tool=call.name)
             raise
-        except BudgetExceeded:
+        except BudgetExceeded as exc:
+            self.observer.audit_event(
+                "tool.budget_exceeded", call_id=call.id, tool=call.name, error=str(exc)
+            )
             raise
         except ValidationError as exc:
             content = f"工具参数不合法: {exc.message}"
@@ -59,4 +79,8 @@ class ToolExecutor:
             content = f"工具执行失败: {type(exc).__name__}: {exc}"
             error_name = type(exc).__name__
         self.observer.emit("tool.failed", tool=call.name, error=error_name)
-        return ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=content)
+        result = ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=content)
+        self.observer.audit_event(
+            "tool.result", duration_sec=time.monotonic() - started, result=result.model_dump()
+        )
+        return result

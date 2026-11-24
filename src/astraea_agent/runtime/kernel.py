@@ -56,8 +56,10 @@ class TaskKernel:
 
     def transition(self, target: Phase) -> None:
         if target == Phase.CANCELLED:
+            previous = self.phase
             self.phase = target
             self.observer.emit("phase.changed", phase=target.value)
+            self.observer.audit_event("phase.changed", previous=previous.value, phase=target.value)
             return
         if self.phase in _ACTIVE_PHASES and target in _CONVERGE:
             allowed = True
@@ -68,3 +70,4 @@ class TaskKernel:
         previous = self.phase
         self.phase = target
         self.observer.emit("phase.changed", previous=previous.value, phase=target.value)
+        self.observer.audit_event("phase.changed", previous=previous.value, phase=target.value)

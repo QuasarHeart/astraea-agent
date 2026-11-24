@@ -18,12 +18,21 @@ logger = logging.getLogger(__name__)
 
 
 async def handle_connection(websocket: Any, settings: Settings) -> None:
-    observer = Observer()
+    observer = Observer(
+        audit_enabled=settings.audit_enabled,
+    )
     transport: PLETransport | None = None
     runner: AgentRunner | None = None
+    observer.audit_event(
+        "audit.started",
+        enabled=settings.audit_enabled,
+        path=str(observer.audit.path),
+        raw_stream=settings.audit_raw_stream,
+    )
     try:
         raw = await websocket.recv()
         envelope = parse_task_message(raw)
+        observer.audit_event("task.received", envelope=envelope.model_dump())
         transport = PLETransport(websocket, observer, settings.max_inflight_requests)
         runner = AgentRunner(envelope, transport, settings, observer)
         summary = await runner.run()

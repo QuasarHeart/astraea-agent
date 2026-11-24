@@ -121,6 +121,14 @@ class MCPClient:
         if server_name in self._versions:
             headers["MCP-Protocol-Version"] = self._versions[server_name]
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.observer.audit_event(
+            "mcp.request",
+            server=server_name,
+            method=method,
+            url=url,
+            headers=headers,
+            payload=payload,
+        )
         response = await self.transport.request(
             {
                 "type": "http",
@@ -136,10 +144,18 @@ class MCPClient:
         status = int(response.get("status", 0))
         if status >= 400:
             raise MCPError(f"MCP HTTP 状态 {status}")
-        if notification or status == 202:
-            return response
         raw = base64.b64decode(response.get("body_b64", ""))
         text = raw.decode("utf-8", errors="replace")
+        self.observer.audit_event(
+            "mcp.response",
+            server=server_name,
+            method=method,
+            status=status,
+            headers=response.get("headers", {}),
+            body=text,
+        )
+        if notification or status == 202:
+            return response
         content_type = self._header(response, "content-type") or ""
         if "text/event-stream" in content_type:
             message = self._parse_sse(text, request_id)

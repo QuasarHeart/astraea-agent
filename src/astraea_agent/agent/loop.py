@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from ..audit import jsonable
 from ..config import Settings
 from ..context import ContextBuilder, load_prompt
 from ..contracts import TaskEnvelope, ToolCall
@@ -156,6 +157,10 @@ class AgentRunner:
     async def _verify(self) -> None:
         self.kernel.transition(Phase.VERIFY)
         self.last_issues = DeterministicVerifier().run(self.state)
+        self.observer.audit_event(
+            "verification.deterministic",
+            issues=[jsonable(issue) for issue in self.last_issues],
+        )
         verifier = Verifier(
             self.state,
             self.gateway,
@@ -169,6 +174,11 @@ class AgentRunner:
         self.state.verifier_summary = (
             f"## 确定性检查\n{format_issues(self.last_issues)}\n\n"
             f"## 独立模型验证\n{model_report}"
+        )
+        self.observer.audit_event(
+            "verification.model_report",
+            needs_repair=self._needs_repair(),
+            report=model_report,
         )
 
     def _needs_repair(self) -> bool:
@@ -210,6 +220,12 @@ class AgentRunner:
             "delivery-manifest",
             f"交付审计完成，共 {len(self.state.deliveries)} 个文件",
         )
+        self.observer.audit_event(
+            "package.deliveries",
+            deliveries={
+                path: jsonable(item) for path, item in self.state.deliveries.items()
+            },
+        )
 
     def _final_summary(self, execution_summary: str) -> str:
         lines = ["# PLE 任务交付摘要", "", "## 执行结果", execution_summary.strip(), ""]
@@ -240,6 +256,7 @@ class AgentRunner:
 
     async def run(self) -> str:
         self.observer.emit("task.started", session=self.state.session, workdir=self.state.workdir)
+        self.observer.audit_event("task.started", envelope=self.envelope.model_dump())
         self.brief_store = TaskBriefStore(self.state)
         try:
             await self._survey()
@@ -280,12 +297,15 @@ class AgentRunner:
             self.kernel.transition(Phase.FINALIZE)
             summary = self._final_summary(execution_summary)
             self.state.final_summary = summary
+            self.observer.audit_event("task.final_summary", summary=summary)
             self.kernel.transition(Phase.DONE)
             return summary
         except TaskCancelled:
+            self.observer.audit_event("task.cancelled", reason=self.transport.cancel_reason)
             self.kernel.transition(Phase.CANCELLED)
             return self._fallback_summary("评测端取消")
-        except BudgetExceeded:
+        except BudgetExceeded as exc:
+            self.observer.audit_event("task.budget_exceeded", error=str(exc))
             if self.kernel.phase not in {Phase.CANCELLED, Phase.ABORTED, Phase.DONE}:
                 try:
                     self.kernel.transition(Phase.PACKAGE)

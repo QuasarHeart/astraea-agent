@@ -14,3 +14,5 @@ max_tool_output_chars = 65536
 max_final_message_chars = 65536
 reasoning_effort = "medium"
 verification_enabled = true
+audit_enabled = false
+audit_raw_stream = false

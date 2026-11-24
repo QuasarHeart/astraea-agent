@@ -8,8 +8,10 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from .audit import AuditLogger
 from .contracts import Observation
 
 logger = logging.getLogger(__name__)
@@ -26,10 +28,17 @@ class Event:
 class Observer:
     """只记录元数据；观测失败不会影响 Agent 主流程。"""
 
-    def __init__(self, run_id: str | None = None, capacity: int = 50_000) -> None:
+    def __init__(
+        self,
+        run_id: str | None = None,
+        capacity: int = 50_000,
+        audit_enabled: bool = False,
+        audit_path: Path | None = None,
+    ) -> None:
         self.run_id = run_id or uuid.uuid4().hex
         self._events: deque[Event] = deque(maxlen=capacity)
         self._sink: Callable[[Event], None] | None = None
+        self.audit = AuditLogger(self.run_id, enabled=audit_enabled, path=audit_path)
 
     def set_sink(self, sink: Callable[[Event], None] | None) -> None:
         self._sink = sink
@@ -49,6 +58,9 @@ class Observer:
 
     def observation(self, name: str, **data: Any) -> Observation:
         return Observation(name=name, run_id=self.run_id, data=data)
+
+    def audit_event(self, name: str, **data: Any) -> None:
+        self.audit.event(name, **data)
 
 
 class SecretRedactor:

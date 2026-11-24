@@ -67,6 +67,7 @@ class PLETransport:
                     if future is not None and not future.done():
                         future.set_result(message)
                 elif kind == "cancel":
+                    self._observer.audit_event("ple.cancel", message=message)
                     self.cancel_reason = str(message.get("reason", "cancelled"))
                     self.cancelled.set()
                     self._observer.emit("ple.cancel", reason=self.cancel_reason)
@@ -93,21 +94,35 @@ class PLETransport:
         if self.cancelled.is_set():
             raise TaskCancelled(self.cancel_reason or "cancelled")
         request_id = uuid.uuid4().hex
+        self._observer.audit_event("ple.request", request_id=request_id, payload=payload)
         future = asyncio.get_running_loop().create_future()
         async with self._inflight:
             self._pending[request_id] = future
             try:
                 await self._send({**payload, "id": request_id})
                 if timeout_sec is None:
-                    return await future
-                return await asyncio.wait_for(future, timeout=timeout_sec)
+                    result = await future
+                else:
+                    result = await asyncio.wait_for(future, timeout=timeout_sec)
+                self._observer.audit_event(
+                    "ple.result",
+                    request_id=request_id,
+                    payload_type=payload.get("type"),
+                    result=result,
+                )
+                return result
             except TimeoutError as exc:
+                self._observer.audit_event(
+                    "ple.timeout", request_id=request_id, payload_type=payload.get("type")
+                )
                 raise ToolTimeout(f"请求超时: {payload.get('type')}") from exc
             finally:
                 self._pending.pop(request_id, None)
 
     async def log(self, text: str) -> None:
-        await self._send({"type": "log", "text": text[:4096]})
+        payload = {"type": "log", "text": text[:4096]}
+        self._observer.audit_event("ple.message", payload=payload)
+        await self._send(payload)
 
     async def usage(
         self,
@@ -116,21 +131,25 @@ class PLETransport:
         output_tokens: int,
         cache_read_tokens: int = 0,
     ) -> None:
-        await self._send(
-            {
+        payload = {
                 "type": "usage",
                 "model": model,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "cache_read_tokens": cache_read_tokens,
             }
-        )
+        self._observer.audit_event("ple.message", payload=payload)
+        await self._send(payload)
 
     async def done(self, final_message: str) -> None:
-        await self._send({"type": "done", "final_message": final_message})
+        payload = {"type": "done", "final_message": final_message}
+        self._observer.audit_event("ple.message", payload=payload)
+        await self._send(payload)
 
     async def error(self, message: str) -> None:
-        await self._send({"type": "error", "message": message[:4096]})
+        payload = {"type": "error", "message": message[:4096]}
+        self._observer.audit_event("ple.message", payload=payload)
+        await self._send(payload)
 
     async def close(self) -> None:
         self._closed.set()
