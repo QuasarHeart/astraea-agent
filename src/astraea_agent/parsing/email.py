@@ -22,17 +22,30 @@ class EmailParser(ArtifactParser):
         headers = {key: str(message.get(key, "")) for key in header_names}
         attachments: list[dict[str, object]] = []
         body_parts: list[str] = []
-        for part in message.walk():
+        warnings: list[str] = []
+        for part_index, part in enumerate(message.walk()):
+            if part_index >= 1000:
+                warnings.append("MIME 部分超过 1000，停止遍历")
+                break
             if part.is_multipart():
                 continue
             disposition = part.get_content_disposition()
             filename = part.get_filename()
             if disposition == "attachment" or filename:
+                if len(attachments) >= 100:
+                    warnings.append("附件超过 100，仅记录前 100 个")
+                    continue
+                raw_payload = part.get_payload()
+                if isinstance(raw_payload, str) and len(raw_payload) > 14 * 1024 * 1024:
+                    size: int | None = None
+                    warnings.append(f"附件 {filename} 过大，未解码")
+                else:
+                    size = len(part.get_payload(decode=True) or b"")
                 attachments.append(
                     {
                         "filename": filename,
                         "content_type": part.get_content_type(),
-                        "size": len(part.get_payload(decode=True) or b""),
+                        "size": size,
                     }
                 )
                 continue
@@ -44,6 +57,9 @@ class EmailParser(ArtifactParser):
                     if isinstance(payload, bytes):
                         body_parts.append(payload.decode("utf-8", errors="replace"))
         text = "\n".join(body_parts)
+        if len(text) > 200_000:
+            warnings.append("邮件正文超过 200000 字符，已截断")
+            text = text[:200_000]
         chunks = [
             EvidenceChunk(
                 id=f"{path}:headers",
@@ -56,8 +72,9 @@ class EmailParser(ArtifactParser):
         return summary(
             path,
             self.kind,
-            "complete",
+            "partial" if warnings else "complete",
             data,
             metadata={"headers": headers, "attachments": attachments},
             chunks=chunks,
+            warnings=warnings,
         )

@@ -55,7 +55,14 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
         raise RuntimeError(str(result.get("error", "读取文件失败")))
     full_raw = base64.b64decode(result.get("content_b64", ""))
     digest = hashlib.sha256(full_raw).hexdigest()
-    artifact = _PARSING.parse(path, full_raw)
+    artifact = await _PARSING.parse_async(path, full_raw)
+    if result.get("truncated"):
+        artifact.status = "partial"
+        artifact.warnings.append("PLE 读取结果被截断，SHA256 仅覆盖返回前缀")
+        artifact.metadata["truncated"] = True
+        artifact.metadata["sha256_scope"] = "prefix"
+        artifact.metadata["remote_size"] = result.get("size")
+        artifact.size = int(result.get("size") or len(full_raw))
     raw = full_raw[:max_bytes]
     if artifact.kind == "text" and artifact.status in {"complete", "partial"}:
         text = raw.decode("utf-8", errors="replace")
@@ -164,7 +171,7 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
         raise
 
     digest = hashlib.sha256(data).hexdigest()
-    artifact = _PARSING.parse(path, data)
+    artifact = await _PARSING.parse_async(path, data)
     metadata = {
         "path": path,
         "size": len(data),

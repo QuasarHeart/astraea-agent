@@ -36,3 +36,15 @@ def test_dimension_mismatch_is_rejected() -> None:
 
 def test_unknown_unit_is_not_inferred() -> None:
     assert parse_quantities("length=12 furlongs", "test") == []
+
+
+def test_symbol_units_are_case_sensitive() -> None:
+    assert parse_quantities("5 M; 5 G; 5 H", "test") == []
+    assert parse_quantities("5 m; 5 g; 5 h", "test")
+
+
+def test_range_is_not_converted_to_negative_quantity() -> None:
+    assert parse_quantities("range 100-200 mm", "test") == []
+    negative = parse_quantities("delta=-20 mm", "test")
+    assert len(negative) == 1
+    assert negative[0].value == -20

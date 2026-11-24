@@ -89,37 +89,39 @@ _UNIT_NAMES = sorted(set(_UNITS) | set(_ALIASES), key=len, reverse=True)
 _UNIT_ALTERNATION = "|".join(re.escape(unit) for unit in _UNIT_NAMES)
 _PATTERN = re.compile(
     rf"(?P<symbol>\b[A-Za-z_][A-Za-z0-9_.]*)?\s*[:=]?\s*"
-    rf"(?P<value>{_NUMBER})\s*(?P<unit>{_UNIT_ALTERNATION})(?![A-Za-z0-9_])",
-    re.IGNORECASE,
+    rf"(?P<value>{_NUMBER})\s*(?P<unit>{_UNIT_ALTERNATION})(?![A-Za-z0-9_])"
 )
 
 
 def normalize_unit(unit: str) -> str:
     value = unit.strip().replace(" ", "")
     value = value.replace("^2", "2").replace("^3", "3")
-    alias = _ALIASES.get(value.lower())
-    if alias is not None:
-        return alias
-    for name in _UNITS:
-        if name.lower() == value.lower():
-            return name
+    if value in _UNITS:
+        return value
+    if len(value) > 1 and value.isalpha():
+        alias = _ALIASES.get(value.lower())
+        if alias is not None:
+            return alias
     return value
 
 
 def unit_spec(unit: str) -> UnitSpec | None:
     normalized = normalize_unit(unit)
-    if normalized in _UNITS:
-        return _UNITS[normalized]
-    lowered = normalized.lower()
-    for name, spec in _UNITS.items():
-        if name.lower() == lowered:
-            return spec
-    return None
+    return _UNITS.get(normalized)
 
 
 def parse_quantities(text: str, source: str, limit: int = 200) -> list[Quantity]:
     quantities: list[Quantity] = []
     for match in _PATTERN.finditer(text):
+        start = match.start()
+        previous = text[start - 1] if start > 0 else ""
+        before_previous = text[start - 2] if start > 1 else ""
+        if previous.isdigit() and match.group("value").startswith(("-", "+")):
+            continue
+        if previous in {"-", "–", "—", "±"} and (
+            before_previous.isdigit() or before_previous == "." or previous == "±"
+        ):
+            continue
         spec = unit_spec(match.group("unit"))
         if spec is None:
             continue

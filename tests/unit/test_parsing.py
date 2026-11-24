@@ -5,6 +5,8 @@ from __future__ import annotations
 from email.message import EmailMessage
 from io import BytesIO, StringIO
 
+import pytest
+
 from astraea_agent.parsing import ArtifactParsingService
 
 
@@ -93,3 +95,30 @@ def test_dxf_parser_counts_entities() -> None:
 def test_unknown_binary_is_unsupported() -> None:
     result = _service().parse("/app/file.bin", b"\x00\xff\x10")
     assert result.status == "unsupported"
+
+
+def test_excel_over_limit_is_partial() -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Large"
+    sheet["A501"] = "beyond limit"
+    stream = BytesIO()
+    workbook.save(stream)
+    result = _service().parse("/app/large.xlsx", stream.getvalue())
+    assert result.status == "partial"
+    assert any("500 行" in warning for warning in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_async_parser_uses_isolated_worker() -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    workbook.active["A1"] = "1200 mm"
+    stream = BytesIO()
+    workbook.save(stream)
+    result = await _service().parse_async("/app/async.xlsx", stream.getvalue())
+    assert result.status == "complete"
+    assert result.quantities[0].unit == "mm"

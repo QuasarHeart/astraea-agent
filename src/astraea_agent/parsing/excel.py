@@ -34,13 +34,15 @@ class ExcelParser(ArtifactParser):
             for sheet in workbook.worksheets[:50]:
                 cached_sheet = cached[sheet.title]
                 lines: list[str] = []
-                for row_index, row in enumerate(sheet.iter_rows(max_row=500, max_col=100)):
-                    if row_index >= 500:
-                        warnings.append(f"{sheet.title} 超过 500 行，仅解析前 500 行")
-                        break
-                    for column_index, cell in enumerate(row):
-                        if column_index >= 100:
-                            break
+                max_row = int(sheet.max_row or 0)
+                max_column = int(sheet.max_column or 0)
+                if max_row > 500:
+                    warnings.append(f"{sheet.title} 超过 500 行，仅解析前 500 行")
+                if max_column > 100:
+                    warnings.append(f"{sheet.title} 超过 100 列，仅解析前 100 列")
+                rows = sheet.iter_rows(max_row=min(max_row, 500), max_col=min(max_column, 100))
+                for row in rows:
+                    for cell in row:
                         if cell.value is None:
                             continue
                         value = cell.value
@@ -60,10 +62,14 @@ class ExcelParser(ArtifactParser):
                     }
                 )
                 if lines:
+                    text = "\n".join(lines)
+                    if len(text) > 30_000:
+                        warnings.append(f"{sheet.title} 文本超过 30000 字符，已截断")
+                        text = text[:30_000]
                     chunks.append(
                         EvidenceChunk(
                             id=f"{path}:sheet:{sheet.title}",
-                            text="\n".join(lines)[:30000],
+                            text=text,
                             source_ref=f"sheet:{sheet.title}",
                             metadata={"sheet": sheet.title},
                         )
@@ -76,6 +82,8 @@ class ExcelParser(ArtifactParser):
                 "sheets": sheet_meta,
                 "defined_names": list(workbook.defined_names)[:100],
             }
+            workbook.close()
+            cached.close()
             return summary(
                 path,
                 self.kind,

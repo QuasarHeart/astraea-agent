@@ -32,7 +32,10 @@ def summary(
 ) -> ArtifactSummary:
     quantities: list[Quantity] = []
     for chunk in chunks or []:
-        quantities.extend(parse_quantities(chunk.text, chunk.source_ref))
+        remaining = 500 - len(quantities)
+        if remaining <= 0:
+            break
+        quantities.extend(parse_quantities(chunk.text, chunk.source_ref, limit=remaining))
     return ArtifactSummary(
         path=path,
         kind=kind,

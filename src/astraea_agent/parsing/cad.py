@@ -25,7 +25,17 @@ class IFCParser(ArtifactParser):
                 handle.write(data)
                 temporary_path = handle.name
             model = ifcopenshell.open(temporary_path)
-            counts = Counter(entity.is_a() for entity in model)
+            counts: Counter[str] = Counter()
+            warnings: list[str] = []
+            scanned = 0
+            structural_types = {
+                "IfcWall",
+                "IfcBeam",
+                "IfcColumn",
+                "IfcSlab",
+                "IfcPipeSegment",
+                "IfcCableCarrierSegment",
+            }
             units: list[dict[str, str]] = []
             for unit in model.by_type("IfcUnitAssignment")[:20]:
                 for item in unit.Units:
@@ -35,17 +45,12 @@ class IFCParser(ArtifactParser):
                     units.append({"type": unit_type, "name": str(name), "prefix": str(prefix)})
             sample: list[dict[str, str]] = []
             for entity in model:
-                if len(sample) >= 300:
+                scanned += 1
+                if scanned > 200_000:
+                    warnings.append("IFC 实体超过 200000，仅统计前 200000 个")
                     break
-                structural_types = {
-                    "IfcWall",
-                    "IfcBeam",
-                    "IfcColumn",
-                    "IfcSlab",
-                    "IfcPipeSegment",
-                    "IfcCableCarrierSegment",
-                }
-                if entity.is_a() in structural_types:
+                counts[entity.is_a()] += 1
+                if len(sample) < 300 and entity.is_a() in structural_types:
                     sample.append(
                         {
                             "type": entity.is_a(),
@@ -67,15 +72,17 @@ class IFCParser(ArtifactParser):
             return summary(
                 path,
                 self.kind,
-                "complete",
+                "partial" if warnings else "complete",
                 data,
                 metadata={
                     "schema": model.schema,
-                    "entity_count": sum(counts.values()),
+                    "entity_count": scanned,
+                    "entity_count_truncated": bool(warnings),
                     "entity_types": dict(counts.most_common(50)),
                     "units": units,
                 },
                 chunks=chunks,
+                warnings=warnings,
             )
         except Exception as exc:
             return summary(path, self.kind, "failed", data, warnings=[f"IFC 解析失败: {exc}"])
@@ -102,11 +109,22 @@ class DXFParser(ArtifactParser):
                 handle.write(data)
                 temporary_path = handle.name
             document = ezdxf.readfile(temporary_path)
-            counts = Counter(entity.dxftype() for entity in document.modelspace())
+            counts: Counter[str] = Counter()
+            warnings: list[str] = []
+            scanned = 0
+            for entity in document.modelspace():
+                scanned += 1
+                if scanned > 200_000:
+                    warnings.append("DXF 实体超过 200000，仅统计前 200000 个")
+                    break
+                counts[entity.dxftype()] += 1
             layers = [
                 {"name": layer.dxf.name, "color": layer.dxf.color, "linetype": layer.dxf.linetype}
                 for layer in document.layers
             ]
+            if len(layers) > 500:
+                warnings.append("DXF 图层超过 500，仅记录前 500 个")
+                layers = layers[:500]
             units = document.header.get("$INSUNITS")
             chunks = [
                 EvidenceChunk(
@@ -121,16 +139,18 @@ class DXFParser(ArtifactParser):
             return summary(
                 path,
                 self.kind,
-                "complete",
+                "partial" if warnings else "complete",
                 data,
                 metadata={
                     "dxf_version": document.dxfversion,
                     "units_code": units,
-                    "layers": layers[:200],
-                    "entity_count": sum(counts.values()),
+                    "layers": layers,
+                    "entity_count": scanned,
+                    "entity_count_truncated": bool(warnings),
                     "entity_types": dict(counts.most_common(50)),
                 },
                 chunks=chunks,
+                warnings=warnings,
             )
         except Exception as exc:
             return summary(path, self.kind, "failed", data, warnings=[f"DXF 解析失败: {exc}"])
