@@ -8,8 +8,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
-from ..contracts import TaskEnvelope
+from ..contracts import Quantity, TaskEnvelope
 from .registries import (
+    Calculation,
     Confidence,
     Lesson,
     RepositoryEntry,
@@ -69,6 +70,7 @@ class DeliveryItem:
     size: int | None = None
     sha256: str = ""
     note: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -81,6 +83,7 @@ class TaskState:
     standards: dict[str, StandardReference] = field(default_factory=dict)
     repository: dict[str, RepositoryEntry] = field(default_factory=dict)
     lessons: list[Lesson] = field(default_factory=list)
+    calculations: dict[str, Calculation] = field(default_factory=dict)
     brief_path: str = ""
     constraints: dict[str, Constraint] = field(default_factory=dict)
     evidence: dict[str, Evidence] = field(default_factory=dict)
@@ -150,8 +153,16 @@ class TaskState:
         size: int | None = None,
         sha256: str = "",
         note: str = "",
+        metadata: dict[str, Any] | None = None,
     ) -> DeliveryItem:
-        item = DeliveryItem(path=path, status=status, size=size, sha256=sha256, note=note)
+        item = DeliveryItem(
+            path=path,
+            status=status,
+            size=size,
+            sha256=sha256,
+            note=note,
+            metadata=metadata or {},
+        )
         self.deliveries[path] = item
         return item
 
@@ -209,6 +220,39 @@ class TaskState:
             status=cast(RequirementStatus, status),
         )
         self.standards[item.id] = item
+        return item
+
+    def add_calculation(
+        self,
+        title: str,
+        value: float,
+        unit: str,
+        dimension: list[int],
+        formula: str,
+        source_refs: list[str] | None = None,
+        symbol: str | None = None,
+        status: str = "unknown",
+    ) -> Calculation:
+        if status not in {"pending", "verified", "failed", "unknown"}:
+            status = "unknown"
+        quantity = Quantity(
+            symbol=symbol,
+            value=value,
+            unit=unit,
+            dimension=dimension,
+            source=", ".join(source_refs or []),
+            confidence="explicit",
+        )
+        item = Calculation(
+            id=f"calc{len(self.calculations) + 1}",
+            title=title,
+            quantity=quantity,
+            formula=formula,
+            inputs=list(source_refs or []),
+            source_refs=list(source_refs or []),
+            status=cast(Literal["pending", "verified", "failed", "unknown"], status),
+        )
+        self.calculations[item.id] = item
         return item
 
     def add_lesson(
@@ -336,6 +380,30 @@ class TaskState:
                     status=str(item.get("status", "unknown")),
                 )
 
+        calculations = update.get("calculations")
+        if isinstance(calculations, list):
+            for item in calculations:
+                if not isinstance(item, dict) or not item.get("formula"):
+                    continue
+                try:
+                    value = float(item["value"])
+                    unit = str(item["unit"])
+                    dimension = [int(value) for value in item.get("dimension", [])]
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if len(dimension) != 7:
+                    continue
+                self.add_calculation(
+                    title=str(item.get("title", "计算")),
+                    value=value,
+                    unit=unit,
+                    dimension=dimension,
+                    formula=str(item["formula"]),
+                    source_refs=[str(ref) for ref in item.get("source_refs", [])],
+                    symbol=str(item["symbol"]) if item.get("symbol") else None,
+                    status=str(item.get("status", "unknown")),
+                )
+
         lessons = update.get("lessons")
         if isinstance(lessons, list):
             for item in lessons:
@@ -390,6 +458,19 @@ class TaskState:
                     entry.path for entry in self.repository.values() if entry.version_signals
                 ][:50],
             },
+            "calculations": [
+                {
+                    "id": item.id,
+                    "title": item.title,
+                    "value": item.quantity.value,
+                    "unit": item.quantity.unit,
+                    "dimension": item.quantity.dimension,
+                    "formula": item.formula,
+                    "status": item.status,
+                    "source_refs": item.source_refs,
+                }
+                for item in self.calculations.values()
+            ],
             "lessons": [
                 {
                     "id": item.id,
@@ -456,6 +537,19 @@ class TaskState:
                 }
                 for item in self.standards.values()
                 if item.status != "superseded"
+            ],
+            "calculations": [
+                {
+                    "id": item.id,
+                    "title": item.title,
+                    "value": item.quantity.value,
+                    "unit": item.quantity.unit,
+                    "dimension": item.quantity.dimension,
+                    "formula": item.formula,
+                    "source_refs": item.source_refs,
+                    "status": item.status,
+                }
+                for item in self.calculations.values()
             ],
             "evidence": [
                 {"id": item.id, "source": item.source, "summary": item.summary}

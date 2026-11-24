@@ -40,11 +40,14 @@ def _context() -> ToolContext:
 
 
 @pytest.mark.asyncio
-async def test_read_file_records_evidence() -> None:
+async def test_read_file_records_evidence_and_quantities() -> None:
     ctx = _context()
+    ctx.transport.files["/app/input.txt"] = b"L=1200 mm\nF=45 kN\n"
     content, metadata = await read_file({"path": "input.txt"}, ctx)
-    assert "engineering input" in content
+    assert "L=1200 mm" in content
     assert metadata["sha256"]
+    assert metadata["artifact"]["quantities"]
+    assert {item["unit"] for item in metadata["artifact"]["quantities"]} == {"mm", "kN"}
     assert len(ctx.state.evidence) == 1
 
 
@@ -54,6 +57,16 @@ async def test_write_empty_file_and_append() -> None:
     await write_file({"path": "empty.txt", "content": ""}, ctx)
     await write_file({"path": "empty.txt", "content": "abc", "append": True}, ctx)
     assert ctx.transport.files["/app/empty.txt"] == b"abc"
+
+
+@pytest.mark.asyncio
+async def test_write_file_returns_unit_metadata() -> None:
+    ctx = _context()
+    _, metadata = await write_file(
+        {"path": "report.md", "content": "计算结果：F=45 kN"}, ctx
+    )
+    assert metadata["artifact"]["quantities"][0]["unit"] == "kN"
+    assert ctx.state.deliveries["/app/report.md"].metadata["artifact"]["quantities"]
 
 
 @pytest.mark.asyncio

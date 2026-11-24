@@ -1,6 +1,7 @@
 """工程任务状态。"""
 
 from .registries import (
+    Calculation,
     Confidence,
     Lesson,
     RepositoryEntry,
@@ -11,6 +12,7 @@ from .registries import (
 from .task import Constraint, Evidence, PlanStep, TaskContract, TaskState
 
 __all__ = [
+    "Calculation",
     "Confidence",
     "Constraint",
     "Evidence",

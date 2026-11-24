@@ -123,6 +123,31 @@ class TaskBriefStore:
             )
         self._write("evidence_index.md", "".join(evidence))
 
+        calculations = [
+            "# Calculation Ledger\n\n",
+            "| ID | Title | Value | Unit | Dimension | Formula | Sources | Status |\n",
+            "|---|---|---|---|---|---|---|---|\n",
+        ]
+        for calculation in self.state.calculations.values():
+            calculations.append(
+                "| "
+                + " | ".join(
+                    _cell(value)
+                    for value in (
+                        calculation.id,
+                        calculation.title,
+                        calculation.quantity.value,
+                        calculation.quantity.unit,
+                        calculation.quantity.dimension,
+                        calculation.formula,
+                        calculation.source_refs,
+                        calculation.status,
+                    )
+                )
+                + " |\n"
+            )
+        self._write("calculation_ledger.md", "".join(calculations))
+
         playbook = ["# Task Playbook\n\n"]
         for lesson in self.state.lessons:
             playbook.extend(

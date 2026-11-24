@@ -59,6 +59,24 @@ def test_apply_update_populates_registries() -> None:
     assert summary["standards"][0]["code"] == "GB 50017"
 
 
+def test_calculation_ledger_preserves_units_and_sources() -> None:
+    state = _state()
+    state.add_calculation(
+        title="轴力",
+        value=45,
+        unit="kN",
+        dimension=[1, 1, -2, 0, 0, 0, 0],
+        formula="F = gamma * G",
+        source_refs=["/app/loads.xlsx:B2"],
+        symbol="F",
+        status="verified",
+    )
+    summary = state.verification_summary()
+    assert "45" in summary
+    assert "kN" in summary
+    assert "/app/loads.xlsx:B2" in summary
+
+
 def test_verification_summary_excludes_parent_decisions_and_lessons() -> None:
     state = _state()
     state.decisions.append("父 Agent 的决策")

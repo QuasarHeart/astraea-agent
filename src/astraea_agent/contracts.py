@@ -87,6 +87,18 @@ class ToolResult(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class Quantity(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str | None = None
+    value: float
+    unit: str
+    dimension: list[int] = Field(default_factory=list, min_length=7, max_length=7)
+    source: str = ""
+    confidence: Literal["explicit", "inferred", "unknown"] = "explicit"
+    tolerance: float | None = None
+
+
 class Observation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

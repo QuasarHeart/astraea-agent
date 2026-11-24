@@ -6,6 +6,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from ..contracts import Quantity
+
 RequirementStatus = Literal["active", "draft", "superseded", "rejected", "unknown"]
 Confidence = Literal["explicit", "inferred", "unknown"]
 
@@ -48,6 +50,18 @@ class RepositoryEntry:
     version_signals: list[str] = field(default_factory=list)
     status: RequirementStatus = "unknown"
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class Calculation:
+    id: str
+    title: str
+    quantity: Quantity
+    formula: str
+    inputs: list[str] = field(default_factory=list)
+    source_refs: list[str] = field(default_factory=list)
+    status: Literal["pending", "verified", "failed", "unknown"] = "unknown"
+    note: str = ""
 
 
 @dataclass(slots=True)

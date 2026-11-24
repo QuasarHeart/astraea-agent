@@ -1,0 +1,95 @@
+"""PDF、Excel、EML、CAD 与图片解析测试。"""
+
+from __future__ import annotations
+
+from email.message import EmailMessage
+from io import BytesIO, StringIO
+
+from astraea_agent.parsing import ArtifactParsingService
+
+
+def _service() -> ArtifactParsingService:
+    return ArtifactParsingService()
+
+
+def test_text_and_json_parser() -> None:
+    result = _service().parse("/app/data.json", b'{"length": 1200, "unit": "mm"}')
+    assert result.status == "complete"
+    assert result.metadata["top_level_keys"] == ["length", "unit"]
+    assert result.chunks
+
+
+def test_excel_parser_extracts_formula_and_units() -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Calc"
+    sheet["A1"] = "Length"
+    sheet["B1"] = "1200 mm"
+    sheet["A2"] = "Area"
+    sheet["B2"] = "=B1*2"
+    stream = BytesIO()
+    workbook.save(stream)
+    result = _service().parse("/app/calc.xlsx", stream.getvalue())
+    assert result.status == "complete"
+    assert result.metadata["sheets"][0]["name"] == "Calc"
+    text = result.render_text()
+    assert "formula:=B1*2" in text
+    assert any(item.unit == "mm" for item in result.quantities)
+
+
+def test_email_parser_extracts_headers_and_body() -> None:
+    message = EmailMessage()
+    message["From"] = "a@example.com"
+    message["To"] = "b@example.com"
+    message["Subject"] = "工程审查"
+    message["Message-ID"] = "<test@example.com>"
+    message.set_content("荷载为 45 kN，请复核。")
+    result = _service().parse("/app/mail.eml", message.as_bytes())
+    assert result.status == "complete"
+    assert result.metadata["headers"]["Subject"] == "工程审查"
+    assert "45 kN" in result.render_text()
+
+
+def test_image_parser_returns_metadata_and_ocr_warning() -> None:
+    from PIL import Image
+
+    image = Image.new("RGB", (32, 16), color="white")
+    stream = BytesIO()
+    image.save(stream, format="PNG")
+    result = _service().parse("/app/image.png", stream.getvalue())
+    assert result.metadata["width"] == 32
+    assert result.metadata["height"] == 16
+    assert result.status in {"complete", "partial"}
+
+
+def test_pdf_parser_handles_blank_page() -> None:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    stream = BytesIO()
+    writer.write(stream)
+    result = _service().parse("/app/blank.pdf", stream.getvalue())
+    assert result.metadata["pages"] == 1
+    assert result.status == "partial"
+    assert result.warnings
+
+
+def test_dxf_parser_counts_entities() -> None:
+    import ezdxf
+
+    document = ezdxf.new("R2010")
+    document.modelspace().add_line((0, 0), (1, 0))
+    stream = StringIO()
+    document.write(stream)
+    result = _service().parse("/app/drawing.dxf", stream.getvalue().encode("utf-8"))
+    assert result.status == "complete"
+    assert result.metadata["entity_count"] >= 1
+    assert "LINE" in result.metadata["entity_types"]
+
+
+def test_unknown_binary_is_unsupported() -> None:
+    result = _service().parse("/app/file.bin", b"\x00\xff\x10")
+    assert result.status == "unsupported"

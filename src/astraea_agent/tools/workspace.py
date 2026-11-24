@@ -8,10 +8,12 @@ import shlex
 import uuid
 from typing import Any
 
+from ..parsing import ArtifactParsingService
 from ..security import CommandPolicy
 from .registry import ToolContext
 
 _CHUNK_BYTES = 8 * 1024 * 1024
+_PARSING = ArtifactParsingService()
 
 
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -51,26 +53,34 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
     )
     if not result.get("ok"):
         raise RuntimeError(str(result.get("error", "读取文件失败")))
-    raw = base64.b64decode(result.get("content_b64", ""))
-    digest = hashlib.sha256(raw).hexdigest()
-    if len(raw) > max_bytes:
-        raw = raw[:max_bytes]
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        text = (
-            f"二进制文件: {path}\n大小: {result.get('size')} bytes\n"
-            f"SHA256: {digest}\n前 64 字节 Base64: "
-            f"{base64.b64encode(raw[:64]).decode('ascii')}"
-        )
+    full_raw = base64.b64decode(result.get("content_b64", ""))
+    digest = hashlib.sha256(full_raw).hexdigest()
+    artifact = _PARSING.parse(path, full_raw)
+    raw = full_raw[:max_bytes]
+    if artifact.kind == "text" and artifact.status in {"complete", "partial"}:
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = artifact.render_text(limit=max_bytes)
+    artifact_metadata = artifact.tool_metadata()
     evidence = ctx.state.add_evidence(
         "file",
         path,
-        f"读取文件 {path}，大小 {result.get('size')} bytes，SHA256 {digest}",
-        metadata={"path": path, "size": result.get("size"), "sha256": digest},
+        f"读取文件 {path}，类型 {artifact.kind}，状态 {artifact.status}，"
+        f"大小 {result.get('size')} bytes，SHA256 {digest}",
+        metadata={
+            "path": path,
+            "size": result.get("size"),
+            "sha256": digest,
+            "artifact": artifact_metadata["artifact"],
+        },
     )
     evidence.sha256 = digest
-    return text, {"path": path, "size": result.get("size"), "sha256": digest}
+    return text, {
+        "path": path,
+        "size": result.get("size"),
+        "sha256": digest,
+        **artifact_metadata,
+    }
 
 
 async def _resolve_remote(path: str, ctx: ToolContext) -> str:
@@ -154,11 +164,15 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
         raise
 
     digest = hashlib.sha256(data).hexdigest()
-    ctx.state.mark_delivery(path, size=len(data), sha256=digest)
-    return (
-        f"已写入 {path}，大小 {len(data)} bytes",
-        {"path": path, "size": len(data), "sha256": digest},
-    )
+    artifact = _PARSING.parse(path, data)
+    metadata = {
+        "path": path,
+        "size": len(data),
+        "sha256": digest,
+        **artifact.tool_metadata(),
+    }
+    ctx.state.mark_delivery(path, size=len(data), sha256=digest, metadata=metadata)
+    return f"已写入 {path}，大小 {len(data)} bytes", metadata
 
 
 async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
@@ -238,6 +252,7 @@ STATE_SCHEMA = _object_schema(
                 "evidence": {"type": "array", "items": {"type": "object"}},
                 "plan": {"type": "array", "items": {"type": "object"}},
                 "decisions": {"type": "array", "items": {"type": "string"}},
+                "calculations": {"type": "array", "items": {"type": "object"}},
                 "requirements": {"type": "array", "items": {"type": "object"}},
                 "standards": {"type": "array", "items": {"type": "object"}},
                 "lessons": {"type": "array", "items": {"type": "object"}},
