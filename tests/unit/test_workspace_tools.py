@@ -2,19 +2,35 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from astraea_agent.config import Settings
 from astraea_agent.contracts import ToolCall
 from astraea_agent.mcp import MCPClient
 from astraea_agent.observability import Observer
-from astraea_agent.runtime import Budget
+from astraea_agent.runtime import Budget, BudgetExceeded
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
-from astraea_agent.tools import ToolContext, ToolExecutor
+from astraea_agent.tools import ToolBudget, ToolContext, ToolExecutor
 from astraea_agent.tools.catalog import build_registry
 from astraea_agent.tools.workspace import read_file, run_command, write_file
 from tests.fakes import FakeTransport
+
+
+class TruncatedTransport(FakeTransport):
+    async def request(
+        self, payload: dict, timeout_sec: float | None = None
+    ) -> dict:
+        if payload.get("type") == "read_file" and payload.get("path") == "/app/input.txt":
+            return {
+                "ok": True,
+                "content_b64": "cGFydGlhbA==",
+                "size": 100,
+                "truncated": True,
+            }
+        return await super().request(payload, timeout_sec)
 
 
 def _context() -> ToolContext:
@@ -63,8 +79,13 @@ async def test_write_empty_file_and_append() -> None:
 async def test_append_preserves_existing_content() -> None:
     ctx = _context()
     ctx.transport.files["/app/existing.txt"] = b"original\n"
-    await write_file({"path": "existing.txt", "content": "appended\n", "append": True}, ctx)
-    assert ctx.transport.files["/app/existing.txt"] == b"original\nappended\n"
+    _, metadata = await write_file(
+        {"path": "existing.txt", "content": "appended\n", "append": True}, ctx
+    )
+    content = ctx.transport.files["/app/existing.txt"]
+    assert content == b"original\nappended\n"
+    assert metadata["size"] == len(content)
+    assert metadata["sha256"] == hashlib.sha256(content).hexdigest()
 
 
 @pytest.mark.asyncio
@@ -95,3 +116,23 @@ async def test_tool_executor_returns_typed_errors() -> None:
     )
     assert not invalid.ok
     assert "参数不合法" in invalid.content
+
+
+@pytest.mark.asyncio
+async def test_truncated_read_marks_prefix_fingerprint() -> None:
+    ctx = _context()
+    ctx.transport = TruncatedTransport()
+    _, metadata = await read_file({"path": "input.txt"}, ctx)
+    assert metadata["artifact"]["status"] == "partial"
+    assert metadata["artifact"]["metadata"]["truncated"] is True
+    assert metadata["artifact"]["metadata"]["sha256_scope"] == "prefix"
+
+
+@pytest.mark.asyncio
+async def test_tool_budget_is_shared() -> None:
+    ctx = _context()
+    ctx.tool_budget = ToolBudget(1)
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    await executor.execute(ToolCall(id="1", name="inspect_workspace", arguments={}), ctx)
+    with pytest.raises(BudgetExceeded):
+        await executor.execute(ToolCall(id="2", name="inspect_workspace", arguments={}), ctx)

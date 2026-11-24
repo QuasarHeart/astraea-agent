@@ -20,6 +20,23 @@ ToolMode = Literal["read", "write", "state"]
 
 
 @dataclass(slots=True)
+class ToolBudget:
+    max_calls: int
+    count: int = 0
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.max_calls - self.count)
+
+    def consume(self) -> None:
+        self.count += 1
+        if self.count > self.max_calls:
+            from ..runtime import BudgetExceeded
+
+            raise BudgetExceeded("工具调用预算已耗尽")
+
+
+@dataclass(slots=True)
 class ToolContext:
     transport: PLETransport
     state: TaskState
@@ -30,6 +47,8 @@ class ToolContext:
     path_policy: RemotePathPolicy
     exec_timeout_sec: int
     max_output_bytes: int
+    max_write_bytes: int = 10_000_000
+    tool_budget: ToolBudget = field(default_factory=lambda: ToolBudget(240))
     read_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 

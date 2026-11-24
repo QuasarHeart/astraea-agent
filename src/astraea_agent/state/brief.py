@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import tempfile
 from pathlib import Path
 
 from .task import TaskState
@@ -28,8 +29,11 @@ class TaskBriefStore:
 
     def __init__(self, state: TaskState) -> None:
         self.state = state
-        self.root = Path("/tmp/astraea") / _safe_session(state.session)
-        self.root.mkdir(parents=True, exist_ok=True)
+        parent = Path("/tmp/astraea")
+        parent.mkdir(parents=True, exist_ok=True)
+        self.root = Path(
+            tempfile.mkdtemp(prefix=f"{_safe_session(state.session)}-", dir=parent)
+        )
         self._write("task_brief.md", self._task_brief())
         state.brief_path = str(self.root / "task_brief.md")
 

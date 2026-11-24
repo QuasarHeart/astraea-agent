@@ -46,6 +46,7 @@ async def inspect_workspace(args: dict[str, Any], ctx: ToolContext) -> tuple[str
 
 async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     path = ctx.path_policy.normalize(str(args["path"]))
+    path = await _resolve_remote(path, ctx)
     max_bytes = max(1, min(int(args.get("max_bytes", 512 * 1024)), 10 * 1024 * 1024))
     result = await ctx.transport.request(
         {"type": "read_file", "path": path},
@@ -105,14 +106,15 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
     path = await _resolve_remote(str(args["path"]), ctx)
     content = str(args["content"])
     data = content.encode("utf-8")
-    if len(data) > 10 * 1024 * 1024:
-        raise ValueError("单次写入超过 10 MB，请拆分为多次调用")
+    if len(data) > ctx.max_write_bytes:
+        raise ValueError(f"单次写入超过任务上限 {ctx.max_write_bytes} bytes")
+    chunk_bytes = min(_CHUNK_BYTES, ctx.max_write_bytes)
     append = bool(args.get("append", False))
     temp_path = f"{path}.astraea-{uuid.uuid4().hex}.tmp"
     write_path = path if append else temp_path
     try:
-        for offset in range(0, len(data), _CHUNK_BYTES):
-            chunk = data[offset : offset + _CHUNK_BYTES]
+        for offset in range(0, len(data), chunk_bytes):
+            chunk = data[offset : offset + chunk_bytes]
             result = await ctx.transport.request(
                 {
                     "type": "write_file",
@@ -170,16 +172,74 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
                 pass
         raise
 
-    digest = hashlib.sha256(data).hexdigest()
-    artifact = await _PARSING.parse_async(path, data)
+    metadata = await refresh_delivery_metadata(path, ctx)
+    return f"已写入 {path}，大小 {metadata['size']} bytes", metadata
+
+
+async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, Any]:
+    """重新读取完整文件，生成最终指纹和解析元数据。"""
+
+    path = await _resolve_remote(path, ctx)
+    stat_result = await ctx.transport.request(
+        {
+            "type": "exec",
+            "command": f"stat -c '%s' -- {shlex.quote(path)}",
+            "timeout_sec": 30,
+        },
+        timeout_sec=ctx.budget.clipped_timeout(30),
+    )
+    hash_result = await ctx.transport.request(
+        {
+            "type": "exec",
+            "command": f"sha256sum -- {shlex.quote(path)}",
+            "timeout_sec": 30,
+        },
+        timeout_sec=ctx.budget.clipped_timeout(30),
+    )
+    if stat_result.get("exit_code") != 0 or hash_result.get("exit_code") != 0:
+        raise RuntimeError("无法获取交付文件大小或 SHA256")
+    try:
+        remote_size = int(str(stat_result.get("output", "")).strip())
+    except ValueError as exc:
+        raise RuntimeError("交付文件大小不是整数") from exc
+    remote_hash = str(hash_result.get("output", "")).strip().split()[0]
+
+    read_result = await ctx.transport.request(
+        {"type": "read_file", "path": path},
+        timeout_sec=ctx.budget.clipped_timeout(120),
+    )
+    if read_result.get("ok"):
+        raw = base64.b64decode(read_result.get("content_b64", ""))
+        artifact = await _PARSING.parse_async(path, raw)
+        if read_result.get("truncated"):
+            artifact.status = "partial"
+            artifact.warnings.append("完整文件读取被截断，解析仅覆盖前缀")
+            artifact.metadata["truncated"] = True
+            artifact.metadata["sha256_scope"] = "prefix"
+        else:
+            artifact.sha256 = remote_hash
+        artifact.size = remote_size
+    else:
+        artifact = _PARSING.parse(path, b"")
+        artifact.path = path
+        artifact.status = "failed"
+        artifact.size = remote_size
+        artifact.sha256 = remote_hash
+        artifact.warnings.append("文件指纹已获取，但内容读取失败")
+
     metadata = {
         "path": path,
-        "size": len(data),
-        "sha256": digest,
+        "size": remote_size,
+        "sha256": remote_hash,
         **artifact.tool_metadata(),
     }
-    ctx.state.mark_delivery(path, size=len(data), sha256=digest, metadata=metadata)
-    return f"已写入 {path}，大小 {len(data)} bytes", metadata
+    ctx.state.mark_delivery(
+        path,
+        size=remote_size,
+        sha256=remote_hash,
+        metadata=metadata,
+    )
+    return metadata
 
 
 async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
@@ -263,6 +323,9 @@ STATE_SCHEMA = _object_schema(
                 "requirements": {"type": "array", "items": {"type": "object"}},
                 "standards": {"type": "array", "items": {"type": "object"}},
                 "lessons": {"type": "array", "items": {"type": "object"}},
+                "delete_requirements": {"type": "array", "items": {"type": "string"}},
+                "delete_standards": {"type": "array", "items": {"type": "string"}},
+                "delete_calculations": {"type": "array", "items": {"type": "string"}},
                 "deliverables": {"type": "array", "items": {"type": "object"}},
             },
             "additionalProperties": False,

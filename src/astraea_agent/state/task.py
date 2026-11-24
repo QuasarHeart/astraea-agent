@@ -177,13 +177,36 @@ class TaskState:
         hard_constraint: bool = True,
         acceptance_test: str = "",
         confidence: str = "explicit",
+        item_id: str | None = None,
+        replace: bool = False,
     ) -> Requirement:
         if status not in {"active", "draft", "superseded", "rejected", "unknown"}:
             status = "unknown"
         if confidence not in {"explicit", "inferred", "unknown"}:
             confidence = "unknown"
+        if supersedes:
+            target = self.requirements.get(supersedes)
+            if target is None:
+                target = next(
+                    (value for value in self.requirements.values() if value.title == supersedes),
+                    None,
+                )
+            if target is not None:
+                target.status = "superseded"
+        if replace and item_id in self.requirements:
+            item = self.requirements[item_id]
+            item.title = title
+            item.statement = statement
+            item.source = source
+            item.revision = revision
+            item.status = cast(RequirementStatus, status)
+            item.supersedes = supersedes
+            item.hard_constraint = hard_constraint
+            item.acceptance_test = acceptance_test
+            item.confidence = cast(Confidence, confidence)
+            return item
         item = Requirement(
-            id=f"r{len(self.requirements) + 1}",
+            id=item_id or f"r{len(self.requirements) + 1}",
             title=title,
             statement=statement,
             source=source,
@@ -206,11 +229,22 @@ class TaskState:
         source: str,
         applicability: str = "",
         status: str = "unknown",
+        item_id: str | None = None,
+        replace: bool = False,
     ) -> StandardReference:
         if status not in {"active", "draft", "superseded", "rejected", "unknown"}:
             status = "unknown"
+        if replace and item_id in self.standards:
+            item = self.standards[item_id]
+            item.title = title
+            item.edition = edition
+            item.clause = clause
+            item.source = source
+            item.applicability = applicability
+            item.status = cast(RequirementStatus, status)
+            return item
         item = StandardReference(
-            id=f"std{len(self.standards) + 1}",
+            id=item_id or f"std{len(self.standards) + 1}",
             code=code,
             title=title,
             edition=edition,
@@ -232,6 +266,8 @@ class TaskState:
         source_refs: list[str] | None = None,
         symbol: str | None = None,
         status: str = "unknown",
+        item_id: str | None = None,
+        replace: bool = False,
     ) -> Calculation:
         if status not in {"pending", "verified", "failed", "unknown"}:
             status = "unknown"
@@ -243,8 +279,18 @@ class TaskState:
             source=", ".join(source_refs or []),
             confidence="explicit",
         )
+        if replace and item_id in self.calculations:
+            item = self.calculations[item_id]
+            item.title = title
+            item.quantity = quantity
+            item.formula = formula
+            item.inputs = list(source_refs or [])
+            item.source_refs = list(source_refs or [])
+            item.status = cast(Literal["pending", "verified", "failed", "unknown"], status)
+            item.note = ""
+            return item
         item = Calculation(
-            id=f"calc{len(self.calculations) + 1}",
+            id=item_id or f"calc{len(self.calculations) + 1}",
             title=title,
             quantity=quantity,
             formula=formula,
@@ -348,13 +394,31 @@ class TaskState:
                     continue
                 self.mark_delivery(str(item["path"]), note=str(item.get("note", "")))
 
+        for delete_key, target in (
+            ("delete_requirements", self.requirements),
+            ("delete_standards", self.standards),
+            ("delete_calculations", self.calculations),
+        ):
+            delete_ids = update.get(delete_key)
+            if isinstance(delete_ids, list):
+                for item_id in delete_ids:
+                    target.pop(str(item_id), None)
+
         requirements = update.get("requirements")
         if isinstance(requirements, list):
             for item in requirements:
                 if not isinstance(item, dict) or not item.get("statement"):
                     continue
+                title = str(item.get("title", item["statement"]))
+                requested_id = str(item["id"]) if item.get("id") else None
+                existing_id = requested_id if requested_id in self.requirements else None
+                if existing_id is None:
+                    existing_id = next(
+                        (key for key, value in self.requirements.items() if value.title == title),
+                        None,
+                    )
                 self.add_requirement(
-                    title=str(item.get("title", item["statement"])),
+                    title=title,
                     statement=str(item["statement"]),
                     source=str(item.get("source", "model")),
                     revision=str(item.get("revision", "")),
@@ -363,6 +427,8 @@ class TaskState:
                     hard_constraint=bool(item.get("hard_constraint", True)),
                     acceptance_test=str(item.get("acceptance_test", "")),
                     confidence=str(item.get("confidence", "explicit")),
+                    item_id=existing_id,
+                    replace=existing_id is not None,
                 )
 
         standards = update.get("standards")
@@ -370,14 +436,24 @@ class TaskState:
             for item in standards:
                 if not isinstance(item, dict) or not item.get("code"):
                     continue
+                code = str(item["code"])
+                requested_id = str(item["id"]) if item.get("id") else None
+                existing_id = requested_id if requested_id in self.standards else None
+                if existing_id is None:
+                    existing_id = next(
+                        (key for key, value in self.standards.items() if value.code == code),
+                        None,
+                    )
                 self.add_standard(
-                    code=str(item["code"]),
+                    code=code,
                     title=str(item.get("title", "")),
                     edition=str(item.get("edition", "")),
                     clause=str(item.get("clause", "")),
                     source=str(item.get("source", "model")),
                     applicability=str(item.get("applicability", "")),
                     status=str(item.get("status", "unknown")),
+                    item_id=existing_id,
+                    replace=existing_id is not None,
                 )
 
         calculations = update.get("calculations")
@@ -393,15 +469,35 @@ class TaskState:
                     continue
                 if len(dimension) != 7:
                     continue
+                title = str(item.get("title", "计算"))
+                symbol = str(item["symbol"]) if item.get("symbol") else None
+                requested_id = str(item["id"]) if item.get("id") else None
+                existing_id = requested_id if requested_id in self.calculations else None
+                if existing_id is None and symbol:
+                    existing_id = next(
+                        (
+                            key
+                            for key, value in self.calculations.items()
+                            if value.quantity.symbol == symbol
+                        ),
+                        None,
+                    )
+                if existing_id is None and title != "计算":
+                    existing_id = next(
+                        (key for key, value in self.calculations.items() if value.title == title),
+                        None,
+                    )
                 self.add_calculation(
-                    title=str(item.get("title", "计算")),
+                    title=title,
                     value=value,
                     unit=unit,
                     dimension=dimension,
                     formula=str(item["formula"]),
                     source_refs=[str(ref) for ref in item.get("source_refs", [])],
-                    symbol=str(item["symbol"]) if item.get("symbol") else None,
+                    symbol=symbol,
                     status=str(item.get("status", "unknown")),
+                    item_id=existing_id,
+                    replace=existing_id is not None,
                 )
 
         lessons = update.get("lessons")
@@ -422,11 +518,11 @@ class TaskState:
     def prompt_summary(self) -> str:
         payload = {
             "contract": {
-                "deliverables": self.contract.deliverables,
-                "hard_constraints": self.contract.hard_constraints,
-                "soft_objectives": self.contract.soft_objectives,
-                "assumptions": self.contract.assumptions,
-                "acceptance_criteria": self.contract.acceptance_criteria,
+                "deliverables": self.contract.deliverables[-50:],
+                "hard_constraints": self.contract.hard_constraints[-50:],
+                "soft_objectives": self.contract.soft_objectives[-50:],
+                "assumptions": self.contract.assumptions[-50:],
+                "acceptance_criteria": self.contract.acceptance_criteria[-50:],
             },
             "requirements": [
                 {
@@ -439,7 +535,7 @@ class TaskState:
                     "hard_constraint": item.hard_constraint,
                     "acceptance_test": item.acceptance_test,
                 }
-                for item in self.requirements.values()
+                for item in list(self.requirements.values())[-30:]
             ],
             "standards": [
                 {
@@ -450,7 +546,7 @@ class TaskState:
                     "source": item.source,
                     "applicability": item.applicability,
                 }
-                for item in self.standards.values()
+                for item in list(self.standards.values())[-30:]
             ],
             "repository": {
                 "entries": len(self.repository),
@@ -469,7 +565,7 @@ class TaskState:
                     "status": item.status,
                     "source_refs": item.source_refs,
                 }
-                for item in self.calculations.values()
+                for item in list(self.calculations.values())[-50:]
             ],
             "evidence": [
                 {"id": item.id, "source": item.source, "summary": item.summary}
@@ -487,7 +583,7 @@ class TaskState:
             ],
             "constraints": [
                 {"id": item.id, "text": item.text, "status": item.status, "note": item.note}
-                for item in self.constraints.values()
+                for item in list(self.constraints.values())[-50:]
             ],
             "plan": [
                 {
@@ -496,12 +592,12 @@ class TaskState:
                     "status": item.status,
                     "verification": item.verification,
                 }
-                for item in self.plan
+                for item in self.plan[-24:]
             ],
             "decisions": self.decisions[-20:],
             "deliveries": [
                 {"path": item.path, "status": item.status, "size": item.size, "note": item.note}
-                for item in self.deliveries.values()
+                for item in list(self.deliveries.values())[-50:]
             ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -517,7 +613,7 @@ class TaskState:
             },
             "deliverables": [
                 {"path": item.path, "status": item.status, "size": item.size}
-                for item in self.deliveries.values()
+                for item in list(self.deliveries.values())[-50:]
             ],
             "requirements": [
                 {
@@ -528,7 +624,7 @@ class TaskState:
                     "hard_constraint": item.hard_constraint,
                     "acceptance_test": item.acceptance_test,
                 }
-                for item in self.requirements.values()
+                for item in list(self.requirements.values())[-50:]
                 if item.status != "superseded"
             ],
             "standards": [
@@ -539,7 +635,7 @@ class TaskState:
                     "source": item.source,
                     "applicability": item.applicability,
                 }
-                for item in self.standards.values()
+                for item in list(self.standards.values())[-50:]
                 if item.status != "superseded"
             ],
             "calculations": [
@@ -553,11 +649,11 @@ class TaskState:
                     "source_refs": item.source_refs,
                     "status": item.status,
                 }
-                for item in self.calculations.values()
+                for item in list(self.calculations.values())[-50:]
             ],
             "evidence": [
                 {"id": item.id, "source": item.source, "summary": item.summary}
-                for item in self.evidence.values()
+                for item in list(self.evidence.values())[-100:]
             ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)

@@ -77,6 +77,58 @@ def test_calculation_ledger_preserves_units_and_sources() -> None:
     assert "/app/loads.xlsx:B2" in summary
 
 
+def test_upsert_replaces_failed_calculation_and_supersedes_requirement() -> None:
+    state = _state()
+    old_requirement = state.add_requirement("旧需求", "旧内容", "/app/spec.md")
+    state.add_calculation(
+        title="轴力",
+        value=10,
+        unit="m",
+        dimension=[1, 1, -2, 0, 0, 0, 0],
+        formula="F = input",
+        symbol="F",
+        status="failed",
+    )
+    state.apply_update(
+        {
+            "requirements": [
+                {
+                    "title": "新需求",
+                    "statement": "新内容",
+                    "source": "/app/spec.md",
+                    "supersedes": old_requirement.id,
+                    "status": "active",
+                }
+            ],
+            "calculations": [
+                {
+                    "title": "轴力",
+                    "value": 45,
+                    "unit": "kN",
+                    "dimension": [1, 1, -2, 0, 0, 0, 0],
+                    "formula": "F = gamma * G",
+                    "symbol": "F",
+                    "status": "verified",
+                    "source_refs": ["/app/loads.xlsx:B2"],
+                }
+            ],
+        }
+    )
+    assert old_requirement.status == "superseded"
+    assert len(state.calculations) == 1
+    calculation = next(iter(state.calculations.values()))
+    assert calculation.quantity.value == 45
+    assert calculation.quantity.unit == "kN"
+    assert calculation.status == "verified"
+
+
+def test_delete_registry_entries() -> None:
+    state = _state()
+    requirement = state.add_requirement("需求", "内容", "/app/spec.md")
+    state.apply_update({"delete_requirements": [requirement.id]})
+    assert not state.requirements
+
+
 def test_verification_summary_excludes_parent_decisions_and_lessons() -> None:
     state = _state()
     state.decisions.append("父 Agent 的决策")

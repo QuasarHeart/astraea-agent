@@ -34,7 +34,8 @@ class PlanningAgent:
         self.settings = settings
         self.observer = observer
         self.usage_callback = usage_callback
-        self.policy = ContextBuilder(settings, gateway.profile).policy
+        self.context_builder = ContextBuilder(settings, gateway.profile)
+        self.policy = self.context_builder.policy
         self.registry = ToolRegistry()
         for name in ("read_file", "update_task_state"):
             tool = full_registry.get(name)
@@ -54,6 +55,7 @@ class PlanningAgent:
         last_text = ""
         for _ in range(max_calls):
             try:
+                messages = self.context_builder.compact(self.state, messages)
                 turn = await self.gateway.call(
                     messages,
                     self.registry.schemas(),
@@ -70,7 +72,7 @@ class PlanningAgent:
             if not turn.tool_calls:
                 break
             updated_state = False
-            for call in turn.tool_calls:
+            for call in turn.tool_calls[:20]:
                 result = await self.executor.execute(call, self.context)
                 append_tool_result(messages, result)
                 updated_state = updated_state or call.name == "update_task_state"

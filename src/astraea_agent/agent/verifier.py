@@ -43,6 +43,7 @@ class Verifier:
             )
         self.executor = ToolExecutor(self.registry, settings, observer)
         self.prompt = load_prompt("verification")
+        self.context_builder = ContextBuilder(settings, gateway.profile)
 
     async def run(self, issues: list[ValidationIssue]) -> str:
         if not self.settings.verification_enabled:
@@ -64,6 +65,7 @@ class Verifier:
         report = ""
         for _ in range(4):
             try:
+                messages = self.context_builder.compact(self.state, messages)
                 turn = await self.gateway.call(
                     messages,
                     self.registry.schemas(),
@@ -82,7 +84,7 @@ class Verifier:
             if not turn.tool_calls:
                 report = turn.text
                 break
-            for call in turn.tool_calls:
+            for call in turn.tool_calls[:20]:
                 result = await self.executor.execute(call, self.context)
                 append_tool_result(messages, result)
         return report or "验证未产生结论"

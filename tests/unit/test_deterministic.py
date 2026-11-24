@@ -47,6 +47,14 @@ def test_detects_dimension_mismatch_and_incomplete_standard() -> None:
     assert "incomplete_standard" in codes
 
 
+def test_required_file_delivery_is_error_when_missing() -> None:
+    state = _state()
+    state.contract.deliverables = ["/app/report.md"]
+    issues = DeterministicVerifier().run(state)
+    issue = next(item for item in issues if item.code == "no_deliveries")
+    assert issue.severity == "error"
+
+
 def test_clean_state_has_no_errors() -> None:
     state = _state()
     state.mark_delivery("/app/report.md", status="verified")

@@ -71,28 +71,31 @@ class MCPClient:
         return None
 
     @staticmethod
-    def _parse_sse(text: str) -> dict[str, Any] | None:
+    def _parse_sse(text: str, request_id: str) -> dict[str, Any] | None:
         data_lines: list[str] = []
+
+        def consider(payload: str) -> dict[str, Any] | None:
+            if payload == "[DONE]":
+                return None
+            try:
+                value = json.loads(payload)
+            except json.JSONDecodeError:
+                return None
+            if isinstance(value, dict) and value.get("id") == request_id:
+                return value
+            return None
+
         for line in text.splitlines():
             if line.startswith("data:"):
                 data_lines.append(line[5:].lstrip())
             elif not line and data_lines:
                 payload = "\n".join(data_lines)
                 data_lines.clear()
-                if payload == "[DONE]":
-                    continue
-                try:
-                    value = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(value, dict):
-                    return value
+                matched = consider(payload)
+                if matched is not None:
+                    return matched
         if data_lines:
-            try:
-                value = json.loads("\n".join(data_lines))
-            except json.JSONDecodeError:
-                return None
-            return value if isinstance(value, dict) else None
+            return consider("\n".join(data_lines))
         return None
 
     async def _rpc(
@@ -138,7 +141,13 @@ class MCPClient:
         raw = base64.b64decode(response.get("body_b64", ""))
         text = raw.decode("utf-8", errors="replace")
         content_type = self._header(response, "content-type") or ""
-        message = self._parse_sse(text) if "text/event-stream" in content_type else json.loads(text)
+        if "text/event-stream" in content_type:
+            message = self._parse_sse(text, request_id)
+        else:
+            try:
+                message = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise MCPError("MCP 响应不是合法 JSON") from exc
         if not isinstance(message, dict):
             raise MCPError("MCP 响应不是 JSON 对象")
         if message.get("id") not in {None, request_id}:

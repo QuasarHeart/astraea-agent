@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import shlex
 from types import SimpleNamespace
@@ -174,6 +175,25 @@ class FakeTransport:
                     return {
                         "exit_code": 0,
                         "output": str(len(self.files[path])),
+                        "truncated": False,
+                    }
+                return {"exit_code": 1, "output": "", "truncated": False}
+            if command.startswith("stat -c"):
+                path = shlex.split(command)[-1]
+                if path in self.files:
+                    return {
+                        "exit_code": 0,
+                        "output": str(len(self.files[path])),
+                        "truncated": False,
+                    }
+                return {"exit_code": 1, "output": "", "truncated": False}
+            if command.startswith("sha256sum"):
+                path = shlex.split(command)[-1]
+                if path in self.files:
+                    digest = hashlib.sha256(self.files[path]).hexdigest()
+                    return {
+                        "exit_code": 0,
+                        "output": f"{digest}  {path}\n",
                         "truncated": False,
                     }
                 return {"exit_code": 1, "output": "", "truncated": False}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Literal
 
 from ..parsing.units import unit_spec
@@ -21,8 +22,17 @@ class DeterministicVerifier:
     def run(self, state: TaskState) -> list[ValidationIssue]:
         issues: list[ValidationIssue] = []
         if not state.deliveries:
+            requires_files = any(
+                path.startswith("/") or PurePosixPath(path).suffix
+                for path in state.contract.deliverables
+            )
             issues.append(
-                ValidationIssue("warning", "no_deliveries", "未登记交付文件", "delivery_manifest")
+                ValidationIssue(
+                    "error" if requires_files else "warning",
+                    "no_deliveries",
+                    "未登记交付文件",
+                    "delivery_manifest",
+                )
             )
         for delivery in state.deliveries.values():
             if delivery.status in {"missing", "invalid"}:

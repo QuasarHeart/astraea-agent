@@ -81,3 +81,13 @@ async def test_mcp_initialize_search_describe_and_call() -> None:
         request.get("headers", {}).get("Mcp-Session-Id") == "session-1"
         for request in transport.requests
     )
+
+
+def test_sse_parser_skips_progress_and_notifications() -> None:
+    text = (
+        'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\n'
+        'data: {"jsonrpc":"2.0","id":"target","result":{"ok":true}}\n\n'
+    )
+    message = MCPClient._parse_sse(text, "target")
+    assert message is not None
+    assert message["id"] == "target"

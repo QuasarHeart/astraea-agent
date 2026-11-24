@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import os
-import shlex
 from typing import Any
 
 from ..config import Settings
 from ..context import ContextBuilder, load_prompt
 from ..contracts import TaskEnvelope, ToolCall
-from ..mcp import MCPClient, MCPError
+from ..mcp import MCPClient
 from ..models import ModelGateway, profile_for
 from ..observability import Observer
 from ..ple import PLETransport, TaskCancelled
@@ -17,8 +16,9 @@ from ..runtime import Budget, BudgetExceeded, Phase, TaskKernel
 from ..security import RemotePathPolicy
 from ..state import TaskState
 from ..state.brief import TaskBriefStore
-from ..tools import ToolContext, ToolExecutor
+from ..tools import ToolBudget, ToolContext, ToolExecutor
 from ..tools.catalog import build_registry
+from ..tools.workspace import refresh_delivery_metadata
 from ..verification import DeterministicVerifier, ValidationIssue, format_issues
 from .loop_helpers import append_assistant_turn, append_tool_result
 from .planning import PlanningAgent
@@ -57,6 +57,8 @@ class AgentRunner:
             path_policy=RemotePathPolicy(envelope.workdir),
             exec_timeout_sec=envelope.limits.exec_timeout_sec,
             max_output_bytes=envelope.limits.max_output_bytes,
+            max_write_bytes=envelope.limits.max_write_bytes,
+            tool_budget=ToolBudget(settings.max_tool_calls),
         )
         self.model_calls = 0
         self.tool_calls = 0
@@ -113,7 +115,7 @@ class AgentRunner:
         if self.envelope.mcp_servers:
             try:
                 await self.mcp.initialize(self.envelope.mcp_servers)
-            except MCPError as exc:
+            except Exception as exc:
                 self.observer.emit("mcp.initialize_failed", error=type(exc).__name__)
                 await self.transport.log("MCP 初始化失败，继续使用文件与命令工具")
 
@@ -141,7 +143,7 @@ class AgentRunner:
                 last_text = turn.text
             if not turn.tool_calls:
                 return turn.text or last_text or "任务执行结束，但模型未提供摘要"
-            for call in turn.tool_calls:
+            for call in turn.tool_calls[:20]:
                 if self.tool_calls >= self.settings.max_tool_calls:
                     break
                 self.tool_calls += 1
@@ -194,20 +196,13 @@ class AgentRunner:
         if self.kernel.phase != Phase.PACKAGE:
             self.kernel.transition(Phase.PACKAGE)
         for path, item in tuple(self.state.deliveries.items()):
-            command = f"test -f {shlex.quote(path)} && stat -c '%s' -- {shlex.quote(path)}"
             try:
-                result = await self.transport.request(
-                    {"type": "exec", "command": command, "timeout_sec": 30},
-                    timeout_sec=self.budget.clipped_timeout(30),
-                )
-                if result.get("exit_code") == 0:
-                    item.status = "verified"
-                    try:
-                        item.size = int(str(result.get("output", "")).strip())
-                    except ValueError:
-                        pass
-                else:
-                    item.status = "missing"
+                metadata = await refresh_delivery_metadata(path, self.tool_context)
+                current = self.state.deliveries[path]
+                current.status = "verified"
+                current.size = metadata["size"]
+                current.sha256 = metadata["sha256"]
+                current.metadata = metadata
             except Exception:
                 item.status = "invalid"
         self.state.add_evidence(

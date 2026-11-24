@@ -30,3 +30,22 @@ def test_task_brief_store_writes_and_cleans() -> None:
     finally:
         store.cleanup()
     assert not store.root.exists()
+
+
+def test_task_brief_directories_are_unique() -> None:
+    stores = [
+        TaskBriefStore(
+            TaskState(
+                session="same-session",
+                workdir="/app",
+                instruction="任务",
+                contract=TaskContract(goal="任务"),
+            )
+        )
+        for _ in range(2)
+    ]
+    try:
+        assert stores[0].root != stores[1].root
+    finally:
+        for store in stores:
+            store.cleanup()

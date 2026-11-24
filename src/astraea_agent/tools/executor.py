@@ -24,6 +24,7 @@ class ToolExecutor:
         except ValueError as exc:
             return ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=str(exc))
 
+        context.tool_budget.consume()
         self.observer.emit("tool.started", tool=call.name, mode=tool.mode)
         try:
             validate(call.arguments, tool.schema)
