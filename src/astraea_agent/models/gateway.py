@@ -118,20 +118,79 @@ class ModelGateway:
     @staticmethod
     def _shrink_for_overflow(
         messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        max_input_tokens: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Emergency context-overflow shrink: keep system + last 5 messages."""
-        if len(messages) <= 6:
-            shrunk = copy.deepcopy(messages)
-            for message in shrunk:
-                if isinstance(message.get("content"), str):
-                    message["content"] = message["content"][:500]
+        """Shrink request-local history while retaining task identity and valid groups."""
+        from ..context.builder import (
+            CHECKPOINT_PREFIX,
+            _compact_message,
+            _flatten,
+            _history_groups,
+            estimate_request_tokens,
+        )
+
+        shrunk = copy.deepcopy(messages)
+        if len(shrunk) <= 1:
             return shrunk
-        head = copy.deepcopy(messages[:1])
-        tail = copy.deepcopy(messages[-5:])
-        for message in head + tail:
-            if isinstance(message.get("content"), str) and len(message["content"]) > 2000:
-                message["content"] = message["content"][:2000]
-        return head + tail
+        prefix: list[dict[str, Any]] = []
+        first_user_index: int | None = None
+        for index, message in enumerate(shrunk):
+            if message.get("role") == "system":
+                prefix.append(message)
+            elif message.get("role") == "user":
+                first_user_index = index
+                break
+            elif prefix:
+                break
+        if first_user_index is not None:
+            prefix.append(shrunk[first_user_index])
+        prefix_ids = {id(message) for message in prefix}
+        last_user_index = next(
+            (
+                index
+                for index in range(len(shrunk) - 1, -1, -1)
+                if shrunk[index].get("role") == "user"
+                and id(shrunk[index]) not in prefix_ids
+            ),
+            None,
+        )
+        tail = [shrunk[last_user_index]] if last_user_index is not None else []
+        excluded_ids = prefix_ids | {id(message) for message in tail}
+        middle = [message for message in shrunk if id(message) not in excluded_ids]
+        groups = _history_groups(middle)
+        for group in groups:
+            for message in group:
+                _compact_message(message, 200, 240)
+        checkpoint = {
+            "role": "user",
+            "content": (
+                f"{CHECKPOINT_PREFIX}\n"
+                "This checkpoint is scoped only to the current task. Re-read task-local "
+                "sources when needed. Older conversation detail was removed to recover "
+                "from a context-window error."
+            ),
+        }
+        recent = copy.deepcopy(groups[-3:])
+        result = [*prefix, checkpoint, *_flatten(recent), *tail]
+        if max_input_tokens is None:
+            return result
+
+        def fits(candidate: list[dict[str, Any]]) -> bool:
+            return estimate_request_tokens(candidate, tools) <= max_input_tokens
+
+        while recent and not fits(result):
+            recent.pop(0)
+            result = [*prefix, checkpoint, *_flatten(recent), *tail]
+        if not fits(result):
+            raise RuntimeError(
+                "Context overflow recovery cannot fit the immutable task prompt and tool schemas"
+            )
+        # Never truncate the original task brief or system policy as a retry
+        # tactic. If those immutable inputs exceed this estimate, return the
+        # smallest task-local projection and let the provider decide; a second
+        # overflow then fails explicitly rather than changing task intent.
+        return result
 
     async def call(
         self,
@@ -150,7 +209,8 @@ class ModelGateway:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         request_messages = messages
-        for attempt in range(3):
+        context_recovery_attempts = 0
+        for attempt in range(4):
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise BudgetExceeded("Model-call total deadline reached")
@@ -174,16 +234,18 @@ class ModelGateway:
                     call_task.cancel()
                     await asyncio.gather(call_task, return_exceptions=True)
                     raise TaskCancelled("Cancelled by evaluator")
-                return await call_task
+                turn = await call_task
+                if request_messages is not messages:
+                    messages[:] = copy.deepcopy(request_messages)
+                return turn
             except (TaskCancelled, BudgetExceeded):
                 raise
             except Exception as exc:
                 remaining = deadline - loop.time()
                 if (
                     self._is_context_overflow(exc)
-                    and attempt < 2
+                    and context_recovery_attempts < 2
                     and remaining > 0
-                    and request_messages is messages
                 ):
                     # Context overflow: retry once after emergency shrink.
                     self.observer.audit_event(
@@ -192,7 +254,15 @@ class ModelGateway:
                         attempt=attempt + 1,
                         error=str(exc)[:500],
                     )
-                    request_messages = self._shrink_for_overflow(messages)
+                    context_recovery_attempts += 1
+                    hard_input = min(
+                        max(1, self.profile.max_context_tokens - self.profile.effective_max_output_tokens),
+                        int(self.profile.max_context_tokens * self.settings.context_emergency_ratio),
+                    )
+                    target_input = max(1, int(hard_input * (0.5 ** context_recovery_attempts)))
+                    request_messages = self._shrink_for_overflow(
+                        request_messages, tools, target_input
+                    )
                     continue
                 if isinstance(exc, ModelProtocolError) and attempt < 2 and remaining > 0:
                     # Format error: feed reason back for retry (request-scoped, unarchived).
@@ -261,7 +331,7 @@ class ModelGateway:
             "messages": self._marked_messages(messages),
             "stream": True,
             "stream_options": {"include_usage": True},
-            "max_tokens": self.profile.max_output_tokens,
+            "max_tokens": self.profile.effective_max_output_tokens,
         }
         if self.profile.supports_reasoning_effort:
             kwargs["reasoning_effort"] = effort

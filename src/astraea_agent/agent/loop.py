@@ -142,18 +142,33 @@ class AgentRunner:
             and self.tool_calls < self.settings.max_tool_calls
         ):
             self.budget.ensure_soft_active()
-            messages = self.context_builder.build(self.state, self.budget, prompt)
+            tools = self.registry.schemas()
+            try:
+                messages = self.context_builder.build(
+                    self.state, self.budget, prompt, tools=tools
+                )
+            except ContextBudgetExceeded as exc:
+                self.observer.audit_event(
+                    "context.budget_exceeded", phase=self.kernel.phase.value, error=str(exc)
+                )
+                return last_text or str(exc)
             effort = "high" if self.model_calls < 3 else "medium"
             turn = await self.gateway.call(
                 messages,
-                self.registry.schemas(),
+                tools,
                 self.budget,
                 effort=effort,
                 cancel_event=self.transport.cancelled,
             )
             self.model_calls += 1
+            self.context_builder.persist_projection(self.state, messages)
+            self.context_builder.note_usage(turn.usage.input_tokens)
             await self._report_usage(turn)
-            append_assistant_turn(self.state.archive, turn)
+            if turn.finish_reason in {"length", "max_tokens"}:
+                if turn.text:
+                    self.state.archive.append({"role": "assistant", "content": turn.text})
+            else:
+                append_assistant_turn(self.state.archive, turn)
             if turn.text:
                 last_text = turn.text
             if not turn.tool_calls:

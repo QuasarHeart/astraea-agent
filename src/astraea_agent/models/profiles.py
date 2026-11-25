@@ -17,6 +17,11 @@ class ModelProfile:
     # Avoid 400s from unknown parameters on Gemma/Llama-style models.
     supports_reasoning_effort: bool = False
 
+    @property
+    def effective_max_output_tokens(self) -> int:
+        """Keep output reserve valid for deliberately small/custom context profiles."""
+        return min(max(1, self.max_output_tokens), max(1, self.max_context_tokens // 4))
+
 
 def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     name = model_name.lower()
