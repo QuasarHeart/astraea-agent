@@ -127,7 +127,10 @@ def test_compaction_protects_recent_messages() -> None:
     messages.append({"role": "user", "content": "最新状态必须保留"})
     compacted = builder.compact(state, messages)
     assert compacted[-1]["content"] == "最新状态必须保留"
-    assert "[Historical process compacted]" in compacted[2]["content"]
+    assert any(
+        "[Historical process compacted]" in str(message.get("content", ""))
+        for message in compacted
+    )
 
 
 def test_skipped_tool_calls_get_paired_results() -> None:
@@ -140,8 +143,14 @@ def test_skipped_tool_calls_get_paired_results() -> None:
 
 
 def test_compaction_keeps_tool_call_arguments_valid_json() -> None:
-    settings = Settings(context_soft_ratio=0.0001, context_emergency_ratio=0.0002)
-    builder = ContextBuilder(settings, ModelProfile(max_context_tokens=1000))
+    settings = Settings(
+        context_soft_ratio=0.1,
+        context_emergency_ratio=0.8,
+        context_target_ratio=0.05,
+    )
+    builder = ContextBuilder(
+        settings, ModelProfile(max_context_tokens=10000, max_output_tokens=2000)
+    )
     state = TaskState(
         session="s",
         workdir="/app",
@@ -153,27 +162,31 @@ def test_compaction_keeps_tool_call_arguments_valid_json() -> None:
         {"role": "system", "content": "policy"},
         {"role": "user", "content": "任务"},
     ]
-    messages.append(
-        {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                {
-                    "id": "c1",
-                    "type": "function",
-                    "function": {"name": "write_file", "arguments": huge_args},
-                }
-            ],
-        }
-    )
     for _index in range(20):
         messages.append({"role": "user", "content": "近况"})
+    messages.extend(
+        [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "write_file", "arguments": huge_args},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "write complete"},
+        ]
+    )
     compacted = builder.compact(state, messages)
-    arguments = compacted[2]["tool_calls"][0]["function"]["arguments"]
+    call_message = next(message for message in compacted if message.get("tool_calls"))
+    arguments = call_message["tool_calls"][0]["function"]["arguments"]
     assert len(arguments) < len(huge_args)
     assert "_compacted" in json.loads(arguments)
     # 归档中的原始参数不被修改
-    assert messages[2]["tool_calls"][0]["function"]["arguments"] == huge_args
+    assert messages[-2]["tool_calls"][0]["function"]["arguments"] == huge_args
 
 
 @pytest.mark.asyncio

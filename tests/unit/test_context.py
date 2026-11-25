@@ -5,7 +5,12 @@ from __future__ import annotations
 import pytest
 
 from astraea_agent.config import Settings
-from astraea_agent.context import ContextBuilder, estimate_tokens
+from astraea_agent.context import (
+    ContextBudgetExceeded,
+    ContextBuilder,
+    estimate_request_tokens,
+    estimate_tokens,
+)
 from astraea_agent.models import ModelProfile
 from astraea_agent.runtime import Budget
 from astraea_agent.state import TaskContract, TaskState
@@ -67,6 +72,90 @@ def test_estimate_tokens_weights_cjk_heavier_than_ascii() -> None:
     chinese = "工程" * 100
     estimated = estimate_tokens([{"role": "user", "content": chinese}])
     assert estimated >= len(chinese) * 0.9
+
+
+def test_request_estimate_includes_tool_schemas_and_image_allowance() -> None:
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "inspect"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAAA"},
+                },
+            ],
+        }
+    ]
+    plain = estimate_request_tokens(messages)
+    tool_schema = {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "parameters": {
+                "type": "object",
+                "properties": {"content": {"type": "string"}},
+            },
+        },
+    }
+    with_tools = estimate_request_tokens(messages, [tool_schema])
+    assert plain >= 2048
+    assert with_tools > plain
+
+
+def test_compaction_checkpoint_is_task_local_and_tool_pairs_remain_complete() -> None:
+    settings = Settings(
+        context_soft_ratio=0.1,
+        context_emergency_ratio=0.9,
+        context_target_ratio=0.05,
+    )
+    builder = ContextBuilder(settings, ModelProfile(max_context_tokens=4000, max_output_tokens=200))
+    state = _state()
+    messages = [
+        {"role": "system", "content": "policy"},
+        {"role": "user", "content": "原始指令必须保留"},
+    ]
+    for index in range(12):
+        call_id = f"task-a-{index}"
+        messages.extend(
+            [
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": call_id, "content": "evidence " * 900},
+            ]
+        )
+    compacted = builder.compact(state, messages, persist_task_archive=True)
+    assert compacted[1]["content"] == "原始指令必须保留"
+    assert any("task-a" not in str(message) for message in compacted)
+    assert any("Task state:" in str(message.get("content")) for message in compacted)
+    call_ids = {call["id"] for message in compacted for call in message.get("tool_calls", [])}
+    result_ids = {message["tool_call_id"] for message in compacted if message.get("role") == "tool"}
+    assert call_ids == result_ids
+    assert state.archive[0]["content"] == "原始指令必须保留"
+    assert len(state.archive) < len(messages)
+
+
+def test_compaction_refuses_immutable_prompt_above_hard_budget() -> None:
+    builder = ContextBuilder(
+        Settings(context_soft_ratio=0.5, context_emergency_ratio=0.9, context_target_ratio=0.2),
+        ModelProfile(max_context_tokens=100, max_output_tokens=20),
+    )
+    state = _state()
+    messages = [
+        {"role": "system", "content": "policy " * 100},
+        {"role": "user", "content": state.instruction},
+    ]
+    with pytest.raises(ContextBudgetExceeded):
+        builder.compact(state, messages)
 
 
 def test_prompt_summary_preserves_early_hard_constraints() -> None:
