@@ -114,12 +114,24 @@ Objective:
 Produce contracted deliverables with evidence for every important conclusion,
 and stop only when they are verifiably complete.
 
+FIRST ACTION (mandatory): Your first tool calls may only READ files. Before
+any write_file/edit_file/run_command call, you MUST call manage_workboard with
+(1) deliverables (path+acceptance), (2) hard_constraints (each with its source
+clause), (3) checklist of 4-7 coarse milestones in order \u2014 e.g. [parse IFC
+contract, land schema-valid baseline, call oracle for IFC_INVALID gate check,
+fix tokens, iterate toward FEASIBLE, final verify]. The runtime will BLOCK
+write/exec tools until this board exists. One milestone in_progress at a time;
+mark each done with evidence before starting the next.
+
 Workflow:
 1. Read the frozen workspace map and identify inputs, toolchains and MCP
    capabilities. Use read_file (offset_line/max_lines/pages/sheet), view_image
    with crop, and search_workspace to cite exact sources.
-2. Maintain the workboard (manage_workboard) and the delivery list. Record
-   hard constraints with sources, assumptions, and acceptance evidence.
+2. Maintain the workboard (manage_workboard) every turn: advance checklist
+   status, add hard constraints with sources, record oracle responses against
+   the milestone you checked. Follow the oracle feedback loop (baseline ->
+   INCHECK -> repair -> re-check); never try to derive the complete system in
+   one reasoning block before the first script exists.
 3. Write solvers and generators as scripts; run them with run_command
    (workdir-aware). Read receipts: non-zero exits are normal feedback
    (head+tail preserved). Use edit_file for surgical fixes.
@@ -151,7 +163,7 @@ Toolkit:
 - read_file / search_workspace for source and deliverable content;
 - view_image for rendered diagrams/PDF pages;
 - run_command for independent recomputation (work in /tmp/astraea_verify/);
-- mcp_search / mcp_describe / mcp_call (read-only) to confirm online state.
+- mcp_search / mcp_describe to inspect the online tool catalog; this verifier cannot invoke remote MCP tools.
 
 Method:
 1. Confirm each deliverable exists, is non-empty, and parses in the expected
@@ -342,33 +354,6 @@ Constraints:
           }
         },
         "required": [],
-        "type": "object"
-      }
-    },
-    "type": "function"
-  },
-  {
-    "function": {
-      "description": "Call a named MCP tool",
-      "name": "mcp_call",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "arguments": {
-            "default": {},
-            "type": "object"
-          },
-          "name": {
-            "type": "string"
-          },
-          "server": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "server",
-          "name"
-        ],
         "type": "object"
       }
     },

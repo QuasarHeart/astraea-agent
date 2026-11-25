@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from jsonschema import ValidationError, validate  # type: ignore[import-untyped]
 
 from ..config import Settings
 from ..contracts import ToolCall, ToolResult
+from ..mcp import MCPToolCallError
 from ..observability import Observer
 from ..ple import TaskCancelled
 from ..runtime import BudgetExceeded
@@ -23,28 +25,58 @@ class ToolExecutor:
     async def execute(self, call: ToolCall, context: ToolContext) -> ToolResult:
         started = time.monotonic()
         self.observer.audit_event("tool.call", call=call.model_dump())
+        if getattr(context, "mcp_read_only_only", False) and call.name.startswith("mcp__"):
+            result = ToolResult(
+                tool_call_id=call.id,
+                name=call.name,
+                ok=False,
+                content="Remote MCP tool execution is disabled for read-only verification",
+            )
+            self.observer.audit_event(
+                "tool.result", duration_sec=time.monotonic() - started, result=result.model_dump()
+            )
+            return result
         try:
             tool = self.registry.get(call.name)
         except ValueError as exc:
-            result = ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=str(exc))
+            message = str(exc)
+            result = ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=message)
+            self.observer.audit_event(
+                "tool.result", duration_sec=time.monotonic() - started, result=result.model_dump()
+            )
+            return result
+
+        if getattr(context, "mcp_read_only_only", False) and call.name == "mcp_call":
+            result = ToolResult(
+                tool_call_id=call.id,
+                name=call.name,
+                ok=False,
+                content="Generic MCP calls are disabled for read-only verification",
+            )
             self.observer.audit_event(
                 "tool.result", duration_sec=time.monotonic() - started, result=result.model_dump()
             )
             return result
 
         self.observer.emit("tool.started", tool=call.name, mode=tool.mode)
+        metadata: dict[str, Any] = {}
         try:
             context.tool_budget.consume()
-            validate(call.arguments, tool.schema)
+            arguments = dict(call.arguments)
+            # Dynamically registered MCP definitions carry the remote tool's exact
+            # schema; enforce it locally before any HTTP side effect.
+            validate(arguments, tool.schema)
+            if call.name.startswith("mcp__"):
+                arguments["_tool_call_id"] = call.id
             context.budget.ensure_active()
             if tool.mode == "read":
                 async with context.read_semaphore:
-                    content, metadata = await tool.handler(call.arguments, context)
+                    content, metadata = await tool.handler(arguments, context)
             elif tool.mode == "write":
                 async with context.write_lock:
-                    content, metadata = await tool.handler(call.arguments, context)
+                    content, metadata = await tool.handler(arguments, context)
             else:
-                content, metadata = await tool.handler(call.arguments, context)
+                content, metadata = await tool.handler(arguments, context)
             raw_content = content
             if len(content) > self.settings.max_tool_output_chars:
                 limit = self.settings.max_tool_output_chars
@@ -86,11 +118,22 @@ class ToolExecutor:
         except ValidationError as exc:
             content = f"Invalid tool arguments: {exc.message}"
             error_name = "ValidationError"
+        except MCPToolCallError as exc:
+            content = f"Tool execution failed: {type(exc).__name__}: {exc}"
+            error_name = type(exc).__name__
+            metadata = {"mcp_receipt": exc.receipt}
         except Exception as exc:
             content = f"Tool execution failed: {type(exc).__name__}: {exc}"
             error_name = type(exc).__name__
+            metadata = getattr(exc, "tool_metadata", {})
         self.observer.emit("tool.failed", tool=call.name, error=error_name)
-        result = ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=content)
+        result = ToolResult(
+            tool_call_id=call.id,
+            name=call.name,
+            ok=False,
+            content=content,
+            metadata=metadata if isinstance(metadata, dict) else {},
+        )
         self.observer.audit_event(
             "tool.result", duration_sec=time.monotonic() - started, result=result.model_dump()
         )

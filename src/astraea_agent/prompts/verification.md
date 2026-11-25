@@ -9,7 +9,7 @@ Toolkit:
 - read_file / search_workspace for source and deliverable content;
 - view_image for rendered diagrams/PDF pages;
 - run_command for independent recomputation (work in /tmp/astraea_verify/);
-- mcp_search / mcp_describe / mcp_call (read-only) to confirm online state.
+- mcp_search / mcp_describe to inspect the online tool catalog; this verifier cannot invoke remote MCP tools.
 
 Method:
 1. Confirm each deliverable exists, is non-empty, and parses in the expected

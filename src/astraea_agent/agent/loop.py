@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -29,6 +30,7 @@ from ..state import TaskState
 from ..state.brief import TaskBriefStore
 from ..tools import ToolBudget, ToolContext, ToolExecutor
 from ..tools.catalog import build_registry
+from ..tools.mcp_tools import register_exposed_mcp_tools
 from ..tools.workspace import refresh_delivery_metadata
 from ..verification import (
     ContainerDeterministicGate,
@@ -97,6 +99,10 @@ class AgentRunner:
             max_output_bytes=envelope.limits.max_output_bytes,
             max_write_bytes=envelope.limits.max_write_bytes,
             tool_budget=ToolBudget(settings.max_tool_calls),
+            read_semaphore=asyncio.Semaphore(max(1, settings.max_read_concurrency)),
+        )
+        self.mcp.set_schema_token_limit(
+            max(0, self.profile.max_context_tokens - self.profile.effective_max_output_tokens)
         )
         self.model_calls = 0
         self.tool_calls = 0
@@ -199,11 +205,11 @@ class AgentRunner:
             and self.tool_calls < self.settings.max_tool_calls
         ):
             self.budget.ensure_soft_active()
+            self.registry.unregister_prefix("mcp__")
+            register_exposed_mcp_tools(self.registry, self.tool_context)
             tools = self.registry.schemas()
             try:
-                messages = self.context_builder.build(
-                    self.state, self.budget, prompt, tools=tools
-                )
+                messages = self.context_builder.build(self.state, self.budget, prompt, tools=tools)
             except ContextBudgetExceeded as exc:
                 self.observer.audit_event(
                     "context.budget_exceeded",
@@ -315,6 +321,9 @@ class AgentRunner:
                 if executable
                 else []
             )
+            if self.tool_context.mcp_pending_tools is not None:
+                self.registry.unregister_prefix("mcp__")
+                register_exposed_mcp_tools(self.registry, self.tool_context)
             if _blocked:
                 for call in _blocked:
                     results.append(

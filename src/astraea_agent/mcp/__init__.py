@@ -1,5 +1,5 @@
 """Access the task MCP server via PLE http requests."""
 
-from .client import MCPClient, MCPError, MCPTool
+from .client import MCPCallOutcome, MCPClient, MCPError, MCPTool, MCPToolCallError
 
-__all__ = ["MCPClient", "MCPError", "MCPTool"]
+__all__ = ["MCPCallOutcome", "MCPClient", "MCPError", "MCPTool", "MCPToolCallError"]

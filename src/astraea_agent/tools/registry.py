@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ..config import Settings
-from ..mcp import MCPClient
+from ..mcp import MCPClient, MCPTool
 from ..observability import Observer
 from ..ple import PLETransport
 from ..runtime import Budget
@@ -48,6 +48,9 @@ class ToolContext:
     exec_timeout_sec: int
     max_output_bytes: int
     max_write_bytes: int = 10_000_000
+    mcp_read_only_only: bool = False
+    mcp_exposed_tools: list[MCPTool] = field(default_factory=list)
+    mcp_pending_tools: list[MCPTool] | None = None
     tool_budget: ToolBudget = field(default_factory=lambda: ToolBudget(1200))
     read_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -93,6 +96,11 @@ class ToolRegistry:
             for name, tool in self._tools.items()
             if names is None or name in names
         ]
+
+    def unregister_prefix(self, prefix: str) -> None:
+        for name in tuple(self._tools):
+            if name.startswith(prefix):
+                self._tools.pop(name, None)
 
     def names(self) -> set[str]:
         return set(self._tools)

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from jsonschema import SchemaError, ValidationError, validate
+
 from ..contracts import MCPServer
 from ..observability import Observer
-from ..ple import PLETransport
+from ..ple import PLETransport, TaskCancelled
 from ..security import MCPURLPolicy
 
 
@@ -21,10 +25,26 @@ class MCPTool:
     description: str
     schema: dict[str, Any]
     sha256: str = ""
+    read_only_hint: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class MCPCallOutcome:
+    content: str
+    ok: bool
+    receipt: dict[str, Any]
 
 
 class MCPError(RuntimeError):
     """MCP protocol or call failure."""
+
+
+class MCPToolCallError(MCPError):
+    """MCP tool failure with a machine-readable execution receipt."""
+
+    def __init__(self, message: str, receipt: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.receipt = receipt
 
 
 class MCPClient:
@@ -36,32 +56,54 @@ class MCPClient:
         self._session_ids: dict[str, str] = {}
         self._versions: dict[str, str] = {}
         self._tools: dict[str, list[MCPTool]] = {}
-        self.write_ledger: list[dict[str, Any]] = []
+        self._server_errors: dict[str, str] = {}
+        self.max_tool_schema_tokens = 0
+        self.call_ledger: list[dict[str, Any]] = []
+        # Backward-compatible alias; entries now cover every MCP call.
+        self.write_ledger = self.call_ledger
+
+    def set_schema_token_limit(self, token_limit: int) -> None:
+        self.max_tool_schema_tokens = max(0, token_limit)
 
     async def initialize(self, servers: list[MCPServer]) -> None:
         self._servers = {server.name: server for server in servers}
+        self._session_ids.clear()
+        self._versions.clear()
+        self._tools.clear()
+        self._server_errors.clear()
         self.url_policy = MCPURLPolicy([(server.name, server.url) for server in servers])
         for server in servers:
-            response = await self._rpc(
-                server.name,
-                "initialize",
-                {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "astraea-agent", "version": "0.1.0"},
-                },
-            )
-            session_id = self._header(response, "mcp-session-id")
-            version = self._header(response, "mcp-protocol-version")
-            if session_id:
-                self._session_ids[server.name] = session_id
-            if version:
-                self._versions[server.name] = version
-            await self._rpc(server.name, "notifications/initialized", {}, notification=True)
-            self._tools[server.name] = await self._list_tools(server.name)
-            self.observer.emit(
-                "mcp.initialized", server=server.name, tools=len(self._tools[server.name])
-            )
+            try:
+                response = await self._rpc(
+                    server.name,
+                    "initialize",
+                    {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "astraea-agent", "version": "0.1.0"},
+                    },
+                )
+                session_id = self._header(response, "mcp-session-id")
+                version = self._header(response, "mcp-protocol-version")
+                if session_id:
+                    self._session_ids[server.name] = session_id
+                if version:
+                    self._versions[server.name] = version
+                await self._rpc(server.name, "notifications/initialized", {}, notification=True)
+                self._tools[server.name] = await self._list_tools(server.name)
+                self._server_errors.pop(server.name, None)
+                self.observer.emit(
+                    "mcp.initialized", server=server.name, tools=len(self._tools[server.name])
+                )
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                self._tools.pop(server.name, None)
+                self._session_ids.pop(server.name, None)
+                self._versions.pop(server.name, None)
+                error = f"{type(exc).__name__}: {exc}"[:500]
+                self._server_errors[server.name] = error
+                self.observer.emit("mcp.initialize_failed", server=server.name, error=error)
 
     @staticmethod
     def _header(response: dict[str, Any], name: str) -> str | None:
@@ -190,6 +232,10 @@ class MCPClient:
                         name=str(item["name"]),
                         description=str(item.get("description", ""))[:4000],
                         schema=schema,
+                        read_only_hint=(
+                            isinstance(item.get("annotations"), dict)
+                            and item["annotations"].get("readOnlyHint") is True
+                        ),
                     )
                 )
             cursor = result.get("nextCursor")
@@ -227,8 +273,31 @@ class MCPClient:
         scored.sort(key=lambda item: (-item[0], item[1].server, item[1].name))
         return [tool for _, tool in scored[:limit]]
 
+    @staticmethod
+    def model_tool_name(server: str, name: str) -> str:
+        """Build a stable function name from a server/tool pair."""
+
+        def encode(component: str) -> str:
+            return re.sub(r"[^A-Za-z0-9-]", lambda match: f"_{ord(match.group()):02x}", component)
+
+        raw = f"mcp__{encode(server)}__{encode(name)}"
+        safe = raw
+        if len(safe) > 64:
+            digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+            safe = f"{safe[:52]}__{digest}"
+        return safe
+
+    @property
+    def server_errors(self) -> dict[str, str]:
+        return dict(self._server_errors)
+
     def domain_summary(self) -> str:
         if not self._tools:
+            if self._server_errors:
+                errors = "; ".join(
+                    f"{server}: {error}" for server, error in sorted(self._server_errors.items())
+                )
+                return f"No MCP servers initialized. Unavailable servers: {errors}"
             return "No MCP servers initialized."
         lines: list[str] = []
         for server in sorted(self._tools):
@@ -239,6 +308,8 @@ class MCPClient:
                 prefixes[prefix] = prefixes.get(prefix, 0) + 1
             prefix_text = ", ".join(f"{name}:{count}" for name, count in sorted(prefixes.items()))
             lines.append(f"- {server}: {len(tools)} tools ({prefix_text})")
+        for server, error in sorted(self._server_errors.items()):
+            lines.append(f"- {server}: unavailable ({error})")
         return "MCP application map:\n" + "\n".join(lines)
 
     def describe_batch(self, server: str, names: list[str]) -> list[MCPTool]:
@@ -250,32 +321,103 @@ class MCPClient:
                 return tool
         raise MCPError(f"MCP tool not found: {server}/{name}")
 
-    async def call_tool(self, server: str, name: str, arguments: dict[str, Any]) -> str:
-        self.describe(server, name)
+    async def call_tool_result(
+        self,
+        server: str,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        call_id: str | None = None,
+    ) -> MCPCallOutcome:
+        tool = self.describe(server, name)
+        argument_digest = hashlib.sha256(
+            json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        receipt: dict[str, Any] = {
+            "call_id": call_id,
+            "server": server,
+            "name": name,
+            "operation_id": hashlib.sha256(
+                f"{call_id or ''}:{server}:{name}:{argument_digest}".encode()
+            ).hexdigest(),
+            "arguments_sha256": argument_digest,
+            "read_only_hint": tool.read_only_hint,
+            "outcome": "started",
+        }
+        try:
+            validate(arguments, tool.schema)
+        except ValidationError as exc:
+            receipt.update(ok=False, outcome="rejected", error=str(exc.message)[:500])
+            self.write_ledger.append(receipt)
+            raise MCPToolCallError(
+                f"Invalid arguments for MCP tool {server}/{name}: {exc.message}", receipt
+            ) from exc
+        except SchemaError as exc:
+            receipt.update(ok=False, outcome="invalid_schema", error=str(exc)[:500])
+            self.write_ledger.append(receipt)
+            raise MCPToolCallError(
+                f"MCP tool schema is invalid for {server}/{name}", receipt
+            ) from exc
+
+        self.observer.audit_event("mcp.tool_call", receipt=receipt)
         try:
             response = await self._rpc(server, "tools/call", {"name": name, "arguments": arguments})
-        except Exception as exc:
-            self.write_ledger.append(
-                {
-                    "server": server,
-                    "name": name,
-                    "ok": False,
-                    "error": f"{type(exc).__name__}: {exc}"[:500],
-                }
-            )
+        except TaskCancelled:
+            receipt.update(ok=False, outcome="cancelled")
+            self.write_ledger.append(receipt)
+            self.observer.audit_event("mcp.tool_result", receipt=receipt)
             raise
+        except Exception as exc:
+            # The remote endpoint may have acted before the transport failed. Do not
+            # imply that an automatic retry would be safe.
+            receipt.update(
+                ok=False,
+                outcome="unknown",
+                error=f"{type(exc).__name__}: {exc}"[:500],
+            )
+            self.write_ledger.append(receipt)
+            self.observer.audit_event("mcp.tool_result", receipt=receipt)
+            raise MCPToolCallError(
+                f"MCP tool outcome is unknown after {type(exc).__name__}: {exc}", receipt
+            ) from exc
+
         result = response.get("rpc_result", {})
         if result.get("isError"):
-            self.write_ledger.append(
-                {"server": server, "name": name, "ok": False, "error": "isError"}
-            )
-            return f"MCP tool returned an error: {json.dumps(result, ensure_ascii=False)[:12000]}"
-        self.write_ledger.append({"server": server, "name": name, "ok": True})
-        content = result.get("content", [])
+            serialized = json.dumps(result, ensure_ascii=False)[:12000]
+            content = f"MCP tool returned an error: {serialized}"
+            receipt.update(ok=False, outcome="error", error=content[:500])
+            self.write_ledger.append(receipt)
+            self.observer.audit_event("mcp.tool_result", receipt=receipt)
+            return MCPCallOutcome(content=content, ok=False, receipt=receipt)
         parts: list[str] = []
-        for item in content if isinstance(content, list) else []:
+        content_items = result.get("content", [])
+        for item in content_items if isinstance(content_items, list) else []:
             if isinstance(item, dict) and item.get("type") == "text":
                 parts.append(str(item.get("text", "")))
             elif isinstance(item, dict):
                 parts.append(json.dumps(item, ensure_ascii=False))
-        return "\n".join(parts) or json.dumps(result, ensure_ascii=False)
+        content = "\n".join(parts) or json.dumps(result, ensure_ascii=False)
+        receipt.update(
+            ok=True,
+            outcome="completed",
+            result_chars=len(content),
+            result_sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        )
+        self.write_ledger.append(receipt)
+        self.observer.audit_event("mcp.tool_result", receipt=receipt)
+        return MCPCallOutcome(content=content, ok=True, receipt=receipt)
+
+    async def call_tool(
+        self,
+        server: str,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        call_id: str | None = None,
+    ) -> str:
+        outcome = await self.call_tool_result(server, name, arguments, call_id=call_id)
+        if not outcome.ok:
+            raise MCPToolCallError(outcome.content, outcome.receipt)
+        return outcome.content

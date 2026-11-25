@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import re
 from collections.abc import Awaitable, Callable
@@ -81,7 +82,14 @@ class Verifier:
     ) -> None:
         self.state = state
         self.gateway = gateway
-        self.context = replace(context, state=copy.deepcopy(state))
+        self.context = replace(
+            context,
+            state=copy.deepcopy(state),
+            mcp_read_only_only=True,
+            mcp_exposed_tools=[],
+            mcp_pending_tools=None,
+            read_semaphore=asyncio.Semaphore(max(1, settings.max_read_concurrency)),
+        )
         self.settings = settings
         self.observer = observer
         self.usage_callback = usage_callback
@@ -94,7 +102,6 @@ class Verifier:
             "run_command",
             "mcp_search",
             "mcp_describe",
-            "mcp_call",
         ):
             try:
                 tool = full_registry.get(name)

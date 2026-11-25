@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 from .mcp_tools import (
-    MCP_CALL_SCHEMA,
     MCP_DESCRIBE_SCHEMA,
     MCP_SEARCH_SCHEMA,
-    mcp_call,
     mcp_describe,
     mcp_search,
 )
@@ -138,7 +136,7 @@ def build_registry() -> ToolRegistry:
     )
     registry.register(
         ToolDefinition(
-            "mcp_search", "Search the task MCP tool catalog", MCP_SEARCH_SCHEMA, mcp_search, "read"
+            "mcp_search", "Search the task MCP tool catalog", MCP_SEARCH_SCHEMA, mcp_search, "state"
         )
     )
     registry.register(
@@ -147,10 +145,7 @@ def build_registry() -> ToolRegistry:
             "Get the full schema of one or more MCP tools",
             MCP_DESCRIBE_SCHEMA,
             mcp_describe,
-            "read",
+            "state",
         )
-    )
-    registry.register(
-        ToolDefinition("mcp_call", "Call a named MCP tool", MCP_CALL_SCHEMA, mcp_call, "write")
     )
     return registry
