@@ -1,11 +1,20 @@
-"""Agent 消息归档辅助函数。"""
+"""Agent message archive helpers."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
-from ..contracts import ModelTurn, ToolResult
+from ..contracts import ModelTurn, ToolCall, ToolResult
 from ..observability import SecretRedactor
+
+if TYPE_CHECKING:
+    from ..tools.executor import ToolExecutor
+    from ..tools.registry import ToolContext, ToolRegistry
+
+MAX_TOOL_CALLS_PER_TURN = 20
 
 
 def append_assistant_turn(archive: list[dict], turn: ModelTurn) -> None:
@@ -50,11 +59,62 @@ def _metadata_preview(metadata: dict) -> str:
         if isinstance(quantities, list):
             cleaned["artifact"]["quantities"] = quantities[:20]
     text = json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
-    return text[:4000] + "...[metadata 已截断]" if len(text) > 4000 else text
+    return text[:4000] + "...[metadata truncated]" if len(text) > 4000 else text
+
+
+async def execute_tool_calls(
+    calls: Sequence[ToolCall],
+    executor: ToolExecutor,
+    context: ToolContext,
+    registry: ToolRegistry,
+) -> list[ToolResult]:
+    """Execute one round of tool calls: read-only calls in parallel,
+    writes/state serial, order preserved.
+
+        Parallelism is bounded by ToolContext.read_semaphore (default 4).
+        TaskCancelled / BudgetExceeded propagate directly, never converted to tool results.
+    """
+    results: list[ToolResult] = []
+    index = 0
+    while index < len(calls):
+        call = calls[index]
+        try:
+            mode = registry.get(call.name).mode
+        except ValueError:
+            mode = "write"
+        if mode != "read":
+            results.append(await executor.execute(call, context))
+            index += 1
+            continue
+        batch: list[ToolCall] = []
+        while index < len(calls):
+            try:
+                if registry.get(calls[index].name).mode != "read":
+                    break
+            except ValueError:
+                break
+            batch.append(calls[index])
+            index += 1
+        batch_results = await asyncio.gather(*(executor.execute(item, context) for item in batch))
+        results.extend(batch_results)
+    return results
+
+
+def append_skipped_tool_results(
+    messages: list[dict], calls: Sequence[ToolCall], reason: str
+) -> None:
+    """Pad skipped tool calls with failure results so every tool_call has a paired tool message."""
+    for call in calls:
+        append_tool_result(
+            messages,
+            ToolResult(
+                tool_call_id=call.id, name=call.name, ok=False, content=f"Skipped: {reason}"
+            ),
+        )
 
 
 def append_tool_result(messages: list[dict], result: ToolResult) -> None:
-    prefix = "" if result.ok else "[工具失败] "
+    prefix = "" if result.ok else "[tool failed] "
     content = prefix + result.content
     if result.metadata:
         content += f"\n\n[tool_metadata]\n{_metadata_preview(result.metadata)}"

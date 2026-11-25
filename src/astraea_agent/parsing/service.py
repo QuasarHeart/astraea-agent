@@ -1,4 +1,4 @@
-"""按文件类型分发解析，并将重解析隔离到工作进程。"""
+"""Dispatch parsing by file type, isolating heavy parsing in a worker process."""
 
 from __future__ import annotations
 
@@ -64,9 +64,7 @@ class ArtifactParsingService:
             ImageParser(),
         ]
         self._by_extension = {
-            extension: parser
-            for parser in self.parsers
-            for extension in parser.extensions
+            extension: parser for parser in self.parsers for extension in parser.extensions
         }
 
     def _precheck(self, path: str, data: bytes) -> ArtifactSummary | None:
@@ -76,7 +74,7 @@ class ArtifactParsingService:
                 "unknown",
                 "partial",
                 data,
-                warnings=[f"文件超过解析上限 {_MAX_PARSE_BYTES} bytes，未执行结构化解析"],
+                warnings=[f"File exceeds parse limit {_MAX_PARSE_BYTES} bytes; skipped"],
             )
         if suffix(path) in {"xlsx", "xlsm"}:
             try:
@@ -89,10 +87,12 @@ class ArtifactParsingService:
                             "excel",
                             "partial",
                             data,
-                            warnings=["Excel 解压体积或压缩比超过安全上限，未执行结构化解析"],
+                            warnings=["Excel size/ratio exceeds safety limits; parsing skipped"],
                         )
             except zipfile.BadZipFile:
-                return summary(path, "excel", "failed", data, warnings=["Excel 不是合法 ZIP 容器"])
+                return summary(
+                    path, "excel", "failed", data, warnings=["Excel is not a valid ZIP container"]
+                )
         return None
 
     def parse(self, path: str, data: bytes) -> ArtifactSummary:
@@ -109,7 +109,7 @@ class ArtifactParsingService:
                     "binary",
                     "unsupported",
                     data,
-                    warnings=["未知二进制类型"],
+                    warnings=["Unknown binary type"],
                 )
             parser = TextParser()
         try:
@@ -120,11 +120,11 @@ class ArtifactParsingService:
                 parser.kind,
                 "failed",
                 data,
-                warnings=[f"解析器异常: {type(exc).__name__}: {exc}"],
+                warnings=[f"Parser exception: {type(exc).__name__}: {exc}"],
             )
 
     async def parse_async(self, path: str, data: bytes) -> ArtifactSummary:
-        """重解析在独立进程中执行，超时或崩溃不会拖垮 serve 进程。"""
+        """Re-parsing runs in a separate process; timeouts/crashes cannot take down serve."""
 
         if suffix(path) in _TEXT_EXTENSIONS and len(data) <= 200_000:
             return self.parse(path, data)
@@ -157,7 +157,7 @@ class ArtifactParsingService:
                         "unknown",
                         "failed",
                         data,
-                        warnings=[f"解析工作进程异常退出: {process.exitcode}"],
+                        warnings=[f"Parse worker exited abnormally: {process.exitcode}"],
                     )
                 await asyncio.sleep(0.05)
             return summary(
@@ -165,7 +165,7 @@ class ArtifactParsingService:
                 "unknown",
                 "failed",
                 data,
-                warnings=[f"解析超时 {_PARSE_TIMEOUT_SEC:.0f} 秒，工作进程已终止"],
+                warnings=[f"Parse timed out after {_PARSE_TIMEOUT_SEC:.0f}s; worker terminated"],
             )
         except (EOFError, OSError) as exc:
             return summary(
@@ -173,7 +173,7 @@ class ArtifactParsingService:
                 "unknown",
                 "failed",
                 data,
-                warnings=[f"解析工作进程通信失败: {type(exc).__name__}"],
+                warnings=[f"Parse worker communication failed: {type(exc).__name__}"],
             )
         finally:
             if process.is_alive():

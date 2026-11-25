@@ -1,4 +1,4 @@
-"""工作区文件与命令工具。"""
+"""Workspace file and command tools."""
 
 from __future__ import annotations
 
@@ -53,13 +53,15 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
         timeout_sec=ctx.budget.clipped_timeout(120),
     )
     if not result.get("ok"):
-        raise RuntimeError(str(result.get("error", "读取文件失败")))
+        raise RuntimeError(str(result.get("error", "File read failed")))
     full_raw = base64.b64decode(result.get("content_b64", ""))
     digest = hashlib.sha256(full_raw).hexdigest()
     artifact = await _PARSING.parse_async(path, full_raw)
     if result.get("truncated"):
         artifact.status = "partial"
-        artifact.warnings.append("PLE 读取结果被截断，SHA256 仅覆盖返回前缀")
+        artifact.warnings.append(
+            "PLE read result truncated; SHA256 covers only the returned prefix"
+        )
         artifact.metadata["truncated"] = True
         artifact.metadata["sha256_scope"] = "prefix"
         artifact.metadata["remote_size"] = result.get("size")
@@ -73,8 +75,8 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
     evidence = ctx.state.add_evidence(
         "file",
         path,
-        f"读取文件 {path}，类型 {artifact.kind}，状态 {artifact.status}，"
-        f"大小 {result.get('size')} bytes，SHA256 {digest}",
+        f"Read file {path}, kind {artifact.kind}, status {artifact.status},"
+        f"size {result.get('size')} bytes, SHA256 {digest}",
         metadata={
             "path": path,
             "size": result.get("size"),
@@ -98,7 +100,7 @@ async def _resolve_remote(path: str, ctx: ToolContext) -> str:
         timeout_sec=ctx.budget.clipped_timeout(30),
     )
     if result.get("exit_code") != 0:
-        raise RuntimeError(f"解析远程路径失败: {result.get('output', '')}")
+        raise RuntimeError(f"Remote path resolution failed: {result.get('output', '')}")
     return ctx.path_policy.normalize(str(result.get("output", "")).strip())
 
 
@@ -107,7 +109,7 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
     content = str(args["content"])
     data = content.encode("utf-8")
     if len(data) > ctx.max_write_bytes:
-        raise ValueError(f"单次写入超过任务上限 {ctx.max_write_bytes} bytes")
+        raise ValueError(f"Single write exceeds the task limit {ctx.max_write_bytes} bytes")
     chunk_bytes = min(_CHUNK_BYTES, ctx.max_write_bytes)
     append = bool(args.get("append", False))
     temp_path = f"{path}.astraea-{uuid.uuid4().hex}.tmp"
@@ -115,27 +117,27 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
     try:
         for offset in range(0, len(data), chunk_bytes):
             chunk = data[offset : offset + chunk_bytes]
+            # First chunk decides truncate-vs-create; later chunks must append.
+            chunk_append = append or offset > 0
             result = await ctx.transport.request(
                 {
                     "type": "write_file",
                     "path": write_path,
                     "content_b64": base64.b64encode(chunk).decode("ascii"),
-                    "append": append,
+                    "append": chunk_append,
                 },
                 timeout_sec=ctx.budget.clipped_timeout(120),
             )
             if not result.get("ok"):
-                raise RuntimeError(str(result.get("error", "写入文件失败")))
+                raise RuntimeError(str(result.get("error", "File write failed")))
         if not append and data:
-            move_command = (
-                f"mv -f -- {shlex.quote(temp_path)} {shlex.quote(path)}"
-            )
+            move_command = f"mv -f -- {shlex.quote(temp_path)} {shlex.quote(path)}"
             move = await ctx.transport.request(
                 {"type": "exec", "command": move_command, "timeout_sec": 30},
                 timeout_sec=ctx.budget.clipped_timeout(30),
             )
             if move.get("exit_code") != 0:
-                raise RuntimeError(f"替换文件失败: {move.get('output', '')}")
+                raise RuntimeError(f"File replace failed: {move.get('output', '')}")
         elif not append:
             empty = await ctx.transport.request(
                 {
@@ -147,16 +149,14 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
                 timeout_sec=ctx.budget.clipped_timeout(30),
             )
             if not empty.get("ok"):
-                raise RuntimeError(str(empty.get("error", "写入空文件失败")))
-            move_command = (
-                f"mv -f -- {shlex.quote(temp_path)} {shlex.quote(path)}"
-            )
+                raise RuntimeError(str(empty.get("error", "Empty-file write failed")))
+            move_command = f"mv -f -- {shlex.quote(temp_path)} {shlex.quote(path)}"
             move = await ctx.transport.request(
                 {"type": "exec", "command": move_command, "timeout_sec": 30},
                 timeout_sec=ctx.budget.clipped_timeout(30),
             )
             if move.get("exit_code") != 0:
-                raise RuntimeError(f"替换文件失败: {move.get('output', '')}")
+                raise RuntimeError(f"File replace failed: {move.get('output', '')}")
     except Exception:
         if not append:
             try:
@@ -173,11 +173,11 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
         raise
 
     metadata = await refresh_delivery_metadata(path, ctx)
-    return f"已写入 {path}，大小 {metadata['size']} bytes", metadata
+    return f"Wrote {path}, size {metadata['size']} bytes", metadata
 
 
 async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, Any]:
-    """重新读取完整文件，生成最终指纹和解析元数据。"""
+    """Re-read the full file to produce final fingerprints and parse metadata."""
 
     path = await _resolve_remote(path, ctx)
     stat_result = await ctx.transport.request(
@@ -197,11 +197,11 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
         timeout_sec=ctx.budget.clipped_timeout(30),
     )
     if stat_result.get("exit_code") != 0 or hash_result.get("exit_code") != 0:
-        raise RuntimeError("无法获取交付文件大小或 SHA256")
+        raise RuntimeError("Cannot obtain delivery size or SHA256")
     try:
         remote_size = int(str(stat_result.get("output", "")).strip())
     except ValueError as exc:
-        raise RuntimeError("交付文件大小不是整数") from exc
+        raise RuntimeError("Delivery file size is not an integer") from exc
     remote_hash = str(hash_result.get("output", "")).strip().split()[0]
 
     read_result = await ctx.transport.request(
@@ -213,7 +213,7 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
         artifact = await _PARSING.parse_async(path, raw)
         if read_result.get("truncated"):
             artifact.status = "partial"
-            artifact.warnings.append("完整文件读取被截断，解析仅覆盖前缀")
+            artifact.warnings.append("Full-file read truncated; parsing covers only the prefix")
             artifact.metadata["truncated"] = True
             artifact.metadata["sha256_scope"] = "prefix"
         else:
@@ -225,7 +225,7 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
         artifact.status = "failed"
         artifact.size = remote_size
         artifact.sha256 = remote_hash
-        artifact.warnings.append("文件指纹已获取，但内容读取失败")
+        artifact.warnings.append("File fingerprint obtained but content read failed")
 
     metadata = {
         "path": path,
@@ -244,7 +244,7 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
 
 async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     command = str(args["command"])
-    CommandPolicy.check(command)
+    CommandPolicy.check(command, ctx.path_policy)
     timeout = min(
         int(args.get("timeout_sec", 120)),
         ctx.exec_timeout_sec,
@@ -256,10 +256,10 @@ async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict
     )
     output = str(result.get("output", ""))
     if result.get("truncated"):
-        output += "\n...[命令输出被评测端截断]"
+        output += "\n...[command output truncated by evaluator]"
     if result.get("exit_code") != 0 or result.get("timed_out"):
         raise RuntimeError(
-            "命令失败: "
+            "Command failed: "
             f"exit_code={result.get('exit_code')} "
             f"timed_out={result.get('timed_out')}\n{output}"
         )
@@ -272,9 +272,9 @@ async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict
 async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     update = args.get("update")
     if not isinstance(update, dict):
-        raise ValueError("update 必须是对象")
+        raise ValueError("update must be an object")
     ctx.state.apply_update(update)
-    return "任务状态已更新", {
+    return "Task state updated", {
         "constraints": len(ctx.state.constraints),
         "deliveries": len(ctx.state.deliveries),
     }

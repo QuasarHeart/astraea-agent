@@ -1,4 +1,4 @@
-"""PLE WebSocket 协议适配层。"""
+"""PLE WebSocket protocol adapter."""
 
 from .envelope import parse_task_message
 from .transport import PLETransport, TaskCancelled, ToolTimeout, TransportClosed

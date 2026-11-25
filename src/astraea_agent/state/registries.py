@@ -1,4 +1,4 @@
-"""需求、标准、仓库条目和任务内经验登记。"""
+"""Requirement, standard, repository-entry, and in-task lesson registries."""
 
 from __future__ import annotations
 

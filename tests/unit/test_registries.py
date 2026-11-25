@@ -146,12 +146,8 @@ def test_new_ids_do_not_overwrite_after_delete() -> None:
     assert state.standards[standard_second.id].code == "B"
 
     state.add_calculation("甲", 1, "m", [1, 0, 0, 0, 0, 0, 0], "x")
-    calculation_second = state.add_calculation(
-        "乙", 2, "m", [1, 0, 0, 0, 0, 0, 0], "x"
-    )
-    first_calculation = next(
-        item for item in state.calculations.values() if item.title == "甲"
-    )
+    calculation_second = state.add_calculation("乙", 2, "m", [1, 0, 0, 0, 0, 0, 0], "x")
+    first_calculation = next(item for item in state.calculations.values() if item.title == "甲")
     state.apply_update({"delete_calculations": [first_calculation.id]})
     state.add_calculation("丙", 3, "m", [1, 0, 0, 0, 0, 0, 0], "x")
     assert state.calculations[calculation_second.id].title == "乙"

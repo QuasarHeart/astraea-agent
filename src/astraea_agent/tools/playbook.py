@@ -1,4 +1,4 @@
-"""任务内经验记录工具。"""
+"""In-task experience recording tool."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from .registry import ToolContext
 
 async def record_lesson(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     if not str(args.get("fix", "")).strip():
-        raise ValueError("fix 不能为空")
+        raise ValueError("fix must not be empty")
     lesson = ctx.state.add_lesson(
         trigger=str(args.get("trigger", "")),
         failure=str(args.get("failure", "")),
@@ -19,7 +19,7 @@ async def record_lesson(args: dict[str, Any], ctx: ToolContext) -> tuple[str, di
         scope=str(args.get("scope", "current_task")),
         confidence=str(args.get("confidence", "inferred")),
     )
-    return f"已记录任务内经验 {lesson.id}", {"lesson_id": lesson.id}
+    return f"Recorded in-task lesson {lesson.id}", {"lesson_id": lesson.id}
 
 
 RECORD_LESSON_SCHEMA = {

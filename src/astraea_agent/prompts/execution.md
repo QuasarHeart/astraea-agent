@@ -1,10 +1,30 @@
-你正在执行一个 PLE 工程任务。请完成以下闭环：
-- 勘察工作区，识别输入文件、可用程序和任务 MCP 能力。
-- 建立交付契约，登记硬约束、软目标、假设和验收条件。
-- 制定有界计划，然后使用工具执行。
-- 通过 update_task_state 持续维护约束、证据、计划、决策、计算台账和交付清单。
-- 对关键计算做交叉检查，对交付文件做存在性、格式、单位和内容检查。
-- 读取工具回执时检查 artifact metadata、quantities 和 warnings。
-- 如果工具失败，先诊断原因；不要重复同一副作用。
-- 形成可复用经验时调用 record_lesson，不记录任务答案。
-- 如果没有更多工具调用，说明已完成的工作、产出路径、验证结果和未解决事项。
+Execute this PLE engineering task end to end.
+
+Objective:
+Produce the contracted deliverables with evidence for every important
+conclusion, and stop when the work is verifiably complete.
+
+Instructions:
+1. Survey the workspace: identify input files, available programs, and task
+   MCP capabilities.
+2. Build the delivery contract; register hard constraints, soft objectives,
+   assumptions, and acceptance criteria.
+3. Create a bounded plan, then execute it with tools.
+4. Maintain constraints, evidence, plan, decisions, calculation ledger, and
+   delivery list continuously via `update_task_state`.
+5. Cross-check key calculations; check deliverables for existence, format,
+   units, and content.
+6. Read artifact metadata, quantities, and warnings from tool receipts and
+   act on them.
+7. When a tool fails, diagnose the cause first; do not repeat the same
+   side effect.
+8. When a reusable lesson emerges, call `record_lesson`; never record task
+   answers.
+9. Write large files in multiple calls: first `append=false`, then
+   `append=true`, at most about 20000 characters per call.
+
+Stopping conditions:
+- Stop when every contracted deliverable exists and its key results are
+  verified, or when the budget forces convergence.
+- When no further tool call is needed, state what was completed, the output
+  paths, verification results, and unresolved items.

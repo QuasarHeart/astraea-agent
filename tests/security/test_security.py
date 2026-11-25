@@ -37,3 +37,26 @@ def test_mcp_url_policy_enforces_origin_and_prefix() -> None:
         policy.validate("apps", "http://127.0.0.1:9000/mcp/")
     with pytest.raises(ValueError):
         policy.validate("unknown", "http://127.0.0.1:8000/mcp/")
+
+
+def test_remote_path_rejects_audit_dir() -> None:
+    with pytest.raises(ValueError):
+        RemotePathPolicy("/app").normalize("/tmp/astraea-audit/run.jsonl")
+
+
+def test_command_policy_rejects_path_escape() -> None:
+    policy = RemotePathPolicy("/app")
+    with pytest.raises(ValueError):
+        CommandPolicy.check("cat ../secret.txt", policy)
+    with pytest.raises(ValueError):
+        CommandPolicy.check("cat /etc/passwd", policy)
+    with pytest.raises(ValueError):
+        CommandPolicy.check("cat /root/.ssh/id_rsa", policy)
+
+
+def test_command_policy_allows_workdir_and_system_binaries() -> None:
+    policy = RemotePathPolicy("/app")
+    CommandPolicy.check("cat /app/input.txt", policy)
+    CommandPolicy.check("cat input.txt", policy)
+    CommandPolicy.check("/usr/bin/python3 script.py", policy)
+    CommandPolicy.check("ls /tmp/cache", policy)

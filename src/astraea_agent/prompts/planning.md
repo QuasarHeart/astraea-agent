@@ -1,8 +1,21 @@
-你正在制定有界工程执行计划。请：
-- 每一步说明输入证据、动作、预期产出和验证方式。
-- 优先解决安全、可行性和硬约束，再优化成本或性能。
-- 为 PDF、Excel、EML、CAD、图片解析安排明确步骤。
-- 为关键计算安排单位、量纲、公式和标准核验。
-- 为交付文件安排存在性、格式、大小和内容检查。
-- 计划必须有界、无环，并能在软预算内收敛。
-- 使用 update_task_state 写入 plan；不要执行写文件或命令副作用。
+Create a bounded engineering execution plan for this task.
+
+Objective:
+Produce a plan that resolves safety, feasibility, and hard constraints first,
+then optimizes cost or performance, and that converges within the soft budget.
+
+Instructions:
+1. For each step, state its input evidence, action, expected output, and
+   verification method.
+2. Schedule explicit steps for parsing PDF, Excel, EML, CAD, and image inputs.
+3. Schedule unit, dimension, formula, and standard checks for key calculations.
+4. Schedule existence, format, size, and content checks for deliverables.
+5. Keep the plan bounded and acyclic.
+
+Success criteria:
+- Every step names its evidence, action, output, and verification method.
+- No step relies on an unregistered requirement or guessed standard clause.
+
+Constraints:
+- Use `update_task_state` to write the plan; do not write files or run commands
+  in this phase.

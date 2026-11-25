@@ -1,1 +1,1 @@
-"""内置提示词资源。"""
+"""Built-in prompt resources."""

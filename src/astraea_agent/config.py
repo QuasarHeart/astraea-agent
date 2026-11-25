@@ -1,4 +1,4 @@
-"""配置加载：默认值、TOML 与环境变量覆盖。"""
+"""Config loading: defaults, TOML, and environment overrides."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ class Settings:
     max_model_calls: int = 80
     max_tool_calls: int = 240
     max_repair_rounds: int = 3
+    max_no_progress_turns: int = 6
     model_call_timeout_sec: int = 900
     stream_idle_timeout_sec: int = 600
     summary_timeout_sec: int = 90
@@ -46,12 +47,10 @@ def _env_value(name: str, current: Any) -> Any:
 
 
 def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
-    """加载配置，环境变量优先级最高。"""
+    """Load config; environment variables take highest precedence."""
 
     config_path = (
-        Path(path)
-        if path
-        else Path(os.environ.get("ASTRAEA_CONFIG", "config/default.toml"))
+        Path(path) if path else Path(os.environ.get("ASTRAEA_CONFIG", "config/default.toml"))
     )
     values: dict[str, Any] = {}
     if config_path.is_file():
@@ -64,9 +63,9 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     merged = {name: _env_value(name, value) for name, value in merged.items()}
 
     if not 0 < merged["context_soft_ratio"] < merged["context_emergency_ratio"] <= 1:
-        raise ValueError("上下文压缩阈值必须满足 0 < soft < emergency <= 1")
+        raise ValueError("Compaction thresholds must satisfy 0 < soft < emergency <= 1")
     if not 0 < merged["context_target_ratio"] < merged["context_soft_ratio"]:
-        raise ValueError("上下文压缩目标必须小于软阈值")
+        raise ValueError("Compaction target must be below the soft threshold")
     if merged["max_inflight_requests"] > 8:
-        raise ValueError("PLE 在途请求不能超过 8")
+        raise ValueError("PLE in-flight requests must not exceed 8")
     return Settings(**merged)

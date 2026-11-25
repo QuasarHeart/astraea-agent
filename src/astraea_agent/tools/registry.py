@@ -1,4 +1,4 @@
-"""工具定义与执行上下文。"""
+"""Tool definitions and execution context."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class ToolBudget:
         if self.count > self.max_calls:
             from ..runtime import BudgetExceeded
 
-            raise BudgetExceeded("工具调用预算已耗尽")
+            raise BudgetExceeded("Tool-call budget exhausted")
 
 
 @dataclass(slots=True)
@@ -78,14 +78,14 @@ class ToolRegistry:
 
     def register(self, tool: ToolDefinition) -> None:
         if tool.name in self._tools:
-            raise ValueError(f"工具重复注册: {tool.name}")
+            raise ValueError(f"Duplicate tool registration: {tool.name}")
         self._tools[tool.name] = tool
 
     def get(self, name: str) -> ToolDefinition:
         try:
             return self._tools[name]
         except KeyError as exc:
-            raise ValueError(f"未知工具: {name}") from exc
+            raise ValueError(f"Unknown tool: {name}") from exc
 
     def schemas(self, names: set[str] | None = None) -> list[dict[str, Any]]:
         return [

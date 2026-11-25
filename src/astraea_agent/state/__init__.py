@@ -1,4 +1,4 @@
-"""工程任务状态。"""
+"""Engineering task state."""
 
 from .registries import (
     Calculation,

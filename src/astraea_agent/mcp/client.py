@@ -1,4 +1,4 @@
-"""MCP Streamable HTTP 客户端。"""
+"""MCP Streamable HTTP client."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class MCPTool:
 
 
 class MCPError(RuntimeError):
-    """MCP 协议或调用失败。"""
+    """MCP protocol or call failure."""
 
 
 class MCPClient:
@@ -140,10 +140,10 @@ class MCPClient:
             timeout_sec=timeout_sec,
         )
         if not response.get("ok"):
-            raise MCPError(str(response.get("error", "MCP HTTP 请求失败")))
+            raise MCPError(str(response.get("error", "MCP HTTP request failed")))
         status = int(response.get("status", 0))
         if status >= 400:
-            raise MCPError(f"MCP HTTP 状态 {status}")
+            raise MCPError(f"MCP HTTP status {status}")
         raw = base64.b64decode(response.get("body_b64", ""))
         text = raw.decode("utf-8", errors="replace")
         self.observer.audit_event(
@@ -163,13 +163,13 @@ class MCPClient:
             try:
                 message = json.loads(text)
             except json.JSONDecodeError as exc:
-                raise MCPError("MCP 响应不是合法 JSON") from exc
+                raise MCPError("MCP response is not valid JSON") from exc
         if not isinstance(message, dict):
-            raise MCPError("MCP 响应不是 JSON 对象")
+            raise MCPError("MCP response is not a JSON object")
         if message.get("id") not in {None, request_id}:
-            raise MCPError("MCP 响应 ID 不匹配")
+            raise MCPError("MCP response ID mismatch")
         if "error" in message:
-            raise MCPError(f"MCP 错误: {message['error']}")
+            raise MCPError(f"MCP error: {message['error']}")
         return {**response, "rpc_result": message.get("result", {})}
 
     async def _list_tools(self, server_name: str) -> list[MCPTool]:
@@ -217,14 +217,14 @@ class MCPClient:
         for tool in self._tools.get(server, []):
             if tool.name == name:
                 return tool
-        raise MCPError(f"未找到 MCP 工具: {server}/{name}")
+        raise MCPError(f"MCP tool not found: {server}/{name}")
 
     async def call_tool(self, server: str, name: str, arguments: dict[str, Any]) -> str:
         self.describe(server, name)
         response = await self._rpc(server, "tools/call", {"name": name, "arguments": arguments})
         result = response.get("rpc_result", {})
         if result.get("isError"):
-            return f"MCP 工具返回错误: {json.dumps(result, ensure_ascii=False)[:12000]}"
+            return f"MCP tool returned an error: {json.dumps(result, ensure_ascii=False)[:12000]}"
         content = result.get("content", [])
         parts: list[str] = []
         for item in content if isinstance(content, list) else []:

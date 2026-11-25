@@ -1,4 +1,4 @@
-"""python -m astraea_agent 入口。"""
+"""python -m astraea_agent entry point."""
 
 from .server import main
 

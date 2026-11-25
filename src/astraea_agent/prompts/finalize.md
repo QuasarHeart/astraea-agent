@@ -1,7 +1,16 @@
-你正在整理最终交付摘要。请：
-- 列出实际生成或修改的交付文件路径。
-- 说明关键结果、单位、适用标准和验证状态。
-- 区分 verified、inferred、unresolved、violated。
-- 披露未解决假设、风险和限制。
-- 不要声称完成没有证据支持的检查。
-- 摘要保持简洁，优先保留路径、数值、单位和未解决事项。
+Write the final delivery summary for this task.
+
+Objective:
+Give the grader a concise, accurate account of what was delivered and what
+remains unresolved.
+
+Instructions:
+1. List every deliverable path actually created or modified.
+2. State key results, units, applicable standards, and verification status.
+3. Classify items as verified, inferred, unresolved, or violated.
+4. Disclose unresolved assumptions, risks, and limitations.
+
+Constraints:
+- Claim only checks supported by evidence.
+- Write the summary in English.
+- Keep it concise; prioritize paths, values, units, and unresolved items.

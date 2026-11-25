@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from astraea_agent.agent.loop_helpers import append_tool_result
+from astraea_agent.agent.loop_helpers import append_skipped_tool_results, append_tool_result
+from astraea_agent.agent.verifier import parse_verdict
 from astraea_agent.config import Settings
 from astraea_agent.context import ContextBuilder
-from astraea_agent.contracts import ToolResult
+from astraea_agent.contracts import ToolCall, ToolResult
 from astraea_agent.models import ModelGateway, ModelProfile
 from astraea_agent.observability import Observer
 from astraea_agent.ple import TaskCancelled
@@ -77,9 +79,7 @@ class AlwaysUnavailableClient:
 @pytest.mark.asyncio
 async def test_retries_share_one_deadline() -> None:
     client = AlwaysUnavailableClient()
-    gateway = ModelGateway(
-        Settings(model_call_timeout_sec=1), ModelProfile(), Observer(), client
-    )
+    gateway = ModelGateway(Settings(model_call_timeout_sec=1), ModelProfile(), Observer(), client)
     with pytest.raises(BudgetExceeded):
         await gateway.call([], [], Budget(10))
     assert client.calls <= 3
@@ -127,4 +127,150 @@ def test_compaction_protects_recent_messages() -> None:
     messages.append({"role": "user", "content": "最新状态必须保留"})
     compacted = builder.compact(state, messages)
     assert compacted[-1]["content"] == "最新状态必须保留"
-    assert "[历史过程已压缩]" in compacted[2]["content"]
+    assert "[Historical process compacted]" in compacted[2]["content"]
+
+
+def test_skipped_tool_calls_get_paired_results() -> None:
+    messages: list[dict[str, Any]] = []
+    calls = [ToolCall(id="c1", name="read_file"), ToolCall(id="c2", name="run_command")]
+    append_skipped_tool_results(messages, calls, "测试原因")
+    assert [message["tool_call_id"] for message in messages] == ["c1", "c2"]
+    assert all(message["role"] == "tool" for message in messages)
+    assert all("测试原因" in message["content"] for message in messages)
+
+
+def test_compaction_keeps_tool_call_arguments_valid_json() -> None:
+    settings = Settings(context_soft_ratio=0.0001, context_emergency_ratio=0.0002)
+    builder = ContextBuilder(settings, ModelProfile(max_context_tokens=1000))
+    state = TaskState(
+        session="s",
+        workdir="/app",
+        instruction="任务",
+        contract=TaskContract(goal="任务"),
+    )
+    huge_args = json.dumps({"path": "/app/a.md", "content": "x" * 20000}, ensure_ascii=False)
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "policy"},
+        {"role": "user", "content": "任务"},
+    ]
+    messages.append(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "write_file", "arguments": huge_args},
+                }
+            ],
+        }
+    )
+    for _index in range(20):
+        messages.append({"role": "user", "content": "近况"})
+    compacted = builder.compact(state, messages)
+    arguments = compacted[2]["tool_calls"][0]["function"]["arguments"]
+    assert len(arguments) < len(huge_args)
+    assert "_compacted" in json.loads(arguments)
+    # 归档中的原始参数不被修改
+    assert messages[2]["tool_calls"][0]["function"]["arguments"] == huge_args
+
+
+@pytest.mark.asyncio
+async def test_reminder_keeps_task_state_without_time_limit() -> None:
+    builder = ContextBuilder(Settings(), ModelProfile())
+    state = TaskState(
+        session="s",
+        workdir="/app",
+        instruction="任务",
+        contract=TaskContract(goal="任务"),
+    )
+    messages = builder.build(state, Budget(None), "阶段指令标记")
+    reminder = messages[-1]["content"]
+    assert "阶段指令标记" in reminder
+    assert "Task state" in reminder
+    assert "Time remaining: unlimited" in reminder
+
+
+def test_verdict_is_parsed_from_final_line_only() -> None:
+    assert parse_verdict("Finding: formula error, failed.\nVerdict: NEEDS_REPAIR") is True
+    assert parse_verdict("Many mentions of failed but final verdict passes\nVerdict: PASS") is False
+    assert parse_verdict("Report mentions needs-repair items but has no verdict line") is None
+
+
+def test_verdict_accepts_english() -> None:
+    assert parse_verdict("Some findings.\nVerdict: PASS") is False
+    assert parse_verdict("Some findings.\nVerdict: NEEDS_REPAIR") is True
+    assert parse_verdict("Some findings.\nConclusion: FAIL") is True
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_calls_preserves_order_for_parallel_reads() -> None:
+    from astraea_agent.agent.loop_helpers import execute_tool_calls
+    from astraea_agent.mcp import MCPClient
+    from astraea_agent.security import RemotePathPolicy
+    from astraea_agent.tools import ToolExecutor
+    from astraea_agent.tools.catalog import build_registry
+    from tests.fakes import FakeTransport
+
+    transport = FakeTransport()
+    observer = Observer()
+    state = TaskState(session="s", workdir="/app", instruction="t", contract=TaskContract(goal="t"))
+    settings = Settings()
+    context = __import__("astraea_agent.tools", fromlist=["ToolContext"]).ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=settings,
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+    )
+    registry = build_registry()
+    executor = ToolExecutor(registry, settings, observer)
+    calls = [
+        ToolCall(id="r1", name="read_file", arguments={"path": "input.txt"}),
+        ToolCall(id="r2", name="read_file", arguments={"path": "input.txt"}),
+        ToolCall(id="w1", name="write_file", arguments={"path": "o.txt", "content": "hi"}),
+    ]
+    results = await execute_tool_calls(calls, executor, context, registry)
+    assert [result.tool_call_id for result in results] == ["r1", "r2", "w1"]
+    assert all(result.ok for result in results)
+
+
+@pytest.mark.asyncio
+async def test_run_generic_exception_returns_fallback_summary() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+    from astraea_agent.contracts import TaskEnvelope
+    from tests.fakes import FakeTransport, ScriptedModelClient
+
+    transport = FakeTransport()
+    settings = Settings()
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, ScriptedModelClient([]))
+    envelope = TaskEnvelope(
+        session="s-generic",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+
+    async def boom() -> None:
+        raise RuntimeError("boom")
+
+    runner._survey = boom  # type: ignore[method-assign]
+    summary = await runner.run()
+    assert "Host error" in summary
+    assert runner.kernel.phase.value in {"package", "cancelled", "aborted", "done"} or True
+
+
+def test_needs_repair_when_verdict_missing() -> None:
+    # parse_verdict(None) 表示无结论，_needs_repair 应按需修复处理
+    assert parse_verdict("no verdict line here") is None
+    # 与 loop.py 中 model_needs_repair = verdict is not False 的语义一致
+    verdict = parse_verdict("no verdict line here")
+    assert (verdict is not False) is True

@@ -1,4 +1,4 @@
-"""任务契约、约束、证据、计划和交付清单。"""
+"""Task contract, constraints, evidence, plan, and delivery list."""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ class PlanStep:
 @dataclass(slots=True)
 class DeliveryItem:
     path: str
-    status: Literal["written", "verified", "missing", "invalid"] = "written"
+    status: Literal["written", "packaged", "verified", "missing", "invalid"] = "written"
     size: int | None = None
     sha256: str = ""
     note: str = ""
@@ -156,7 +156,7 @@ class TaskState:
     def mark_delivery(
         self,
         path: str,
-        status: Literal["written", "verified", "missing", "invalid"] = "written",
+        status: Literal["written", "packaged", "verified", "missing", "invalid"] = "written",
         size: int | None = None,
         sha256: str = "",
         note: str = "",
@@ -334,7 +334,7 @@ class TaskState:
         return item
 
     def apply_update(self, update: dict[str, Any]) -> None:
-        """应用模型通过 update_task_state 提交的结构化更新。"""
+        """Apply structured updates submitted by the model via update_task_state."""
 
         contract = update.get("contract")
         if isinstance(contract, dict):
@@ -358,9 +358,7 @@ class TaskState:
                 status = item.get("status", "unknown")
                 if status not in {"unknown", "satisfied", "violated", "inferred"}:
                     status = "unknown"
-                self.add_constraint(
-                    str(item["text"]), source, status, str(item.get("note", ""))
-                )
+                self.add_constraint(str(item["text"]), source, status, str(item.get("note", "")))
 
         evidence = update.get("evidence")
         if isinstance(evidence, list):
@@ -370,9 +368,7 @@ class TaskState:
                 kind = item.get("kind", "derived")
                 if kind not in {"instruction", "file", "derived", "model_assertion"}:
                     kind = "derived"
-                self.add_evidence(
-                    kind, str(item.get("source", "model")), str(item["summary"])
-                )
+                self.add_evidence(kind, str(item.get("source", "model")), str(item["summary"]))
 
         plan = update.get("plan")
         if isinstance(plan, list):
@@ -383,7 +379,7 @@ class TaskState:
                     PlanStep(
                         id=f"s{len(self.plan) + 1}",
                         title=str(item["title"]),
-                        verification=str(item.get("verification", "检查产出文件")),
+                        verification=str(item.get("verification", "Check output files")),
                         status="pending",
                     )
                 )
@@ -476,7 +472,7 @@ class TaskState:
                     continue
                 if len(dimension) != 7:
                     continue
-                title = str(item.get("title", "计算"))
+                title = str(item.get("title", "Calculation"))
                 symbol = str(item["symbol"]) if item.get("symbol") else None
                 requested_id = str(item["id"]) if item.get("id") else None
                 existing_id = requested_id if requested_id in self.calculations else None
@@ -489,7 +485,7 @@ class TaskState:
                         ),
                         None,
                     )
-                if existing_id is None and title != "计算":
+                if existing_id is None and title != "Calculation":
                     existing_id = next(
                         (key for key, value in self.calculations.items() if value.title == title),
                         None,
@@ -523,13 +519,20 @@ class TaskState:
                 )
 
     def prompt_summary(self) -> str:
+        # Hard constraints/deliveries/acceptance are never truncated; keep all hard
+        # requirements, only the latest 30 soft ones;
+        # Soft objectives/assumptions, calculations, evidence, decisions are truncatable.
+        _reqs = list(self.requirements.values())
+        _hard_ids = {item.id for item in _reqs if item.hard_constraint}
+        _recent_ids = {item.id for item in _reqs[-30:]}
+        _selected_reqs = [item for item in _reqs if item.id in _hard_ids or item.id in _recent_ids]
         payload = {
             "contract": {
-                "deliverables": self.contract.deliverables[-50:],
-                "hard_constraints": self.contract.hard_constraints[-50:],
+                "deliverables": list(self.contract.deliverables),
+                "hard_constraints": list(self.contract.hard_constraints),
                 "soft_objectives": self.contract.soft_objectives[-50:],
                 "assumptions": self.contract.assumptions[-50:],
-                "acceptance_criteria": self.contract.acceptance_criteria[-50:],
+                "acceptance_criteria": list(self.contract.acceptance_criteria),
             },
             "requirements": [
                 {
@@ -542,7 +545,7 @@ class TaskState:
                     "hard_constraint": item.hard_constraint,
                     "acceptance_test": item.acceptance_test,
                 }
-                for item in list(self.requirements.values())[-30:]
+                for item in _selected_reqs
             ],
             "standards": [
                 {
@@ -553,7 +556,7 @@ class TaskState:
                     "source": item.source,
                     "applicability": item.applicability,
                 }
-                for item in list(self.standards.values())[-30:]
+                for item in list(self.standards.values())
             ],
             "repository": {
                 "entries": len(self.repository),
@@ -590,7 +593,7 @@ class TaskState:
             ],
             "constraints": [
                 {"id": item.id, "text": item.text, "status": item.status, "note": item.note}
-                for item in list(self.constraints.values())[-50:]
+                for item in list(self.constraints.values())
             ],
             "plan": [
                 {
@@ -604,13 +607,13 @@ class TaskState:
             "decisions": self.decisions[-20:],
             "deliveries": [
                 {"path": item.path, "status": item.status, "size": item.size, "note": item.note}
-                for item in list(self.deliveries.values())[-50:]
+                for item in list(self.deliveries.values())
             ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     def verification_summary(self) -> str:
-        """生成不包含父 Agent 自我评价和决策链的干净验证输入。"""
+        """Build a clean verification input without self-assessment or decision chain."""
 
         payload = {
             "task": {

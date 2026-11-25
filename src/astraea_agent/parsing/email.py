@@ -1,4 +1,4 @@
-"""EML 邮件头、正文与附件解析。"""
+"""EML header, body, and attachment parsing."""
 
 from __future__ import annotations
 
@@ -17,7 +17,9 @@ class EmailParser(ArtifactParser):
         try:
             message = BytesParser(policy=policy.default).parsebytes(data)
         except Exception as exc:
-            return summary(path, self.kind, "failed", data, warnings=[f"邮件解析失败: {exc}"])
+            return summary(
+                path, self.kind, "failed", data, warnings=[f"Email parsing failed: {exc}"]
+            )
         header_names = ("From", "To", "Cc", "Date", "Subject", "Message-ID")
         headers = {key: str(message.get(key, "")) for key in header_names}
         attachments: list[dict[str, object]] = []
@@ -25,7 +27,7 @@ class EmailParser(ArtifactParser):
         warnings: list[str] = []
         for part_index, part in enumerate(message.walk()):
             if part_index >= 1000:
-                warnings.append("MIME 部分超过 1000，停止遍历")
+                warnings.append("MIME parts exceed 1000; stopped traversal")
                 break
             if part.is_multipart():
                 continue
@@ -33,12 +35,12 @@ class EmailParser(ArtifactParser):
             filename = part.get_filename()
             if disposition == "attachment" or filename:
                 if len(attachments) >= 100:
-                    warnings.append("附件超过 100，仅记录前 100 个")
+                    warnings.append("Attachments exceed 100; recording only the first 100")
                     continue
                 raw_payload = part.get_payload()
                 if isinstance(raw_payload, str) and len(raw_payload) > 14 * 1024 * 1024:
                     size: int | None = None
-                    warnings.append(f"附件 {filename} 过大，未解码")
+                    warnings.append(f"Attachment {filename} too large; not decoded")
                 else:
                     size = len(part.get_payload(decode=True) or b"")
                 attachments.append(
@@ -58,7 +60,7 @@ class EmailParser(ArtifactParser):
                         body_parts.append(payload.decode("utf-8", errors="replace"))
         text = "\n".join(body_parts)
         if len(text) > 200_000:
-            warnings.append("邮件正文超过 200000 字符，已截断")
+            warnings.append("Email body exceeds 200000 chars; truncated")
             text = text[:200_000]
         chunks = [
             EvidenceChunk(

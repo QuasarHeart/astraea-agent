@@ -1,4 +1,4 @@
-"""显式阶段状态机与生命周期事件。"""
+"""Explicit phase state machine and lifecycle events."""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ class TaskKernel:
         else:
             allowed = target in _ALLOWED.get(self.phase, set())
         if not allowed:
-            raise RuntimeError(f"非法阶段迁移: {self.phase.value} -> {target.value}")
+            raise RuntimeError(f"Illegal phase transition: {self.phase.value} -> {target.value}")
         previous = self.phase
         self.phase = target
         self.observer.emit("phase.changed", previous=previous.value, phase=target.value)

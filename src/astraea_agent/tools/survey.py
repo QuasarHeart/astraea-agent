@@ -1,4 +1,4 @@
-"""仓库结构与版本信号勘察。"""
+"""Repository structure and version-signal survey."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ async def survey_repository(args: dict[str, Any], ctx: ToolContext) -> tuple[str
         timeout_sec=ctx.budget.clipped_timeout(60),
     )
     if result.get("exit_code") != 0:
-        raise RuntimeError(f"仓库勘察失败: {result.get('output', '')}")
+        raise RuntimeError(f"Repository survey failed: {result.get('output', '')}")
 
     entries: list[RepositoryEntry] = []
     for line in str(result.get("output", "")).splitlines():
@@ -93,9 +93,9 @@ async def survey_repository(args: dict[str, Any], ctx: ToolContext) -> tuple[str
         counts[entry.kind] = counts.get(entry.kind, 0) + 1
     version_candidates = [entry.path for entry in entries if entry.version_signals]
     summary = [
-        f"仓库条目: {len(entries)}",
-        f"类型统计: {counts}",
-        f"版本线索: {len(version_candidates)}",
+        f"Repository entries: {len(entries)}",
+        f"Type counts: {counts}",
+        f"Version clues: {len(version_candidates)}",
         *[f"version_signal: {path}" for path in version_candidates[:50]],
     ]
     return "\n".join(summary), {

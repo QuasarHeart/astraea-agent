@@ -1,4 +1,4 @@
-"""元数据优先的可观测性实现。"""
+"""Metadata-first observability implementation."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ class Event:
 
 
 class Observer:
-    """只记录元数据；观测失败不会影响 Agent 主流程。"""
+    """Record metadata only; observability failures never affect the agent loop."""
 
     def __init__(
         self,
@@ -51,7 +51,7 @@ class Observer:
                 self._sink(event)
             logger.info("astraea_event=%s", name, extra={"event_data": data})
         except Exception:
-            logger.debug("观测 sink 失败，已忽略", exc_info=True)
+            logger.debug("Observability sink failed; ignored", exc_info=True)
 
     def events(self) -> tuple[Event, ...]:
         return tuple(self._events)
@@ -64,7 +64,7 @@ class Observer:
 
 
 class SecretRedactor:
-    """对诊断元数据做保守脱敏。"""
+    """Conservatively redact diagnostic metadata."""
 
     _keys = ("authorization", "api_key", "apikey", "token", "password", "secret")
 

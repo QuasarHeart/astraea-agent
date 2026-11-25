@@ -1,4 +1,4 @@
-"""IFC 与 DXF CAD 文件解析。"""
+"""IFC and DXF CAD file parsing."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class IFCParser(ArtifactParser):
         try:
             import ifcopenshell
         except ImportError:
-            return summary(path, self.kind, "unsupported", data, warnings=["缺少 ifcopenshell"])
+            return summary(path, self.kind, "unsupported", data, warnings=["Missing ifcopenshell"])
         temporary_path = ""
         try:
             with tempfile.NamedTemporaryFile(suffix=".ifc", delete=False) as handle:
@@ -47,7 +47,7 @@ class IFCParser(ArtifactParser):
             for entity in model:
                 scanned += 1
                 if scanned > 200_000:
-                    warnings.append("IFC 实体超过 200000，仅统计前 200000 个")
+                    warnings.append("IFC entities exceed 200000; counting only the first 200000")
                     break
                 counts[entity.is_a()] += 1
                 if len(sample) < 300 and entity.is_a() in structural_types:
@@ -85,7 +85,7 @@ class IFCParser(ArtifactParser):
                 warnings=warnings,
             )
         except Exception as exc:
-            return summary(path, self.kind, "failed", data, warnings=[f"IFC 解析失败: {exc}"])
+            return summary(path, self.kind, "failed", data, warnings=[f"IFC parsing failed: {exc}"])
         finally:
             if temporary_path:
                 try:
@@ -102,7 +102,7 @@ class DXFParser(ArtifactParser):
         try:
             import ezdxf
         except ImportError:
-            return summary(path, self.kind, "unsupported", data, warnings=["缺少 ezdxf"])
+            return summary(path, self.kind, "unsupported", data, warnings=["Missing ezdxf"])
         temporary_path = ""
         try:
             with tempfile.NamedTemporaryFile(suffix=".dxf", delete=False) as handle:
@@ -115,7 +115,7 @@ class DXFParser(ArtifactParser):
             for entity in document.modelspace():
                 scanned += 1
                 if scanned > 200_000:
-                    warnings.append("DXF 实体超过 200000，仅统计前 200000 个")
+                    warnings.append("DXF entities exceed 200000; counting only the first 200000")
                     break
                 counts[entity.dxftype()] += 1
             layers = [
@@ -123,15 +123,13 @@ class DXFParser(ArtifactParser):
                 for layer in document.layers
             ]
             if len(layers) > 500:
-                warnings.append("DXF 图层超过 500，仅记录前 500 个")
+                warnings.append("DXF layers exceed 500; recording only the first 500")
                 layers = layers[:500]
             units = document.header.get("$INSUNITS")
             chunks = [
                 EvidenceChunk(
                     id=f"{path}:modelspace",
-                    text="\n".join(
-                        f"{name}: {count}" for name, count in counts.most_common(100)
-                    ),
+                    text="\n".join(f"{name}: {count}" for name, count in counts.most_common(100)),
                     source_ref="dxf:modelspace",
                     metadata={"entity_counts": dict(counts)},
                 )
@@ -153,7 +151,7 @@ class DXFParser(ArtifactParser):
                 warnings=warnings,
             )
         except Exception as exc:
-            return summary(path, self.kind, "failed", data, warnings=[f"DXF 解析失败: {exc}"])
+            return summary(path, self.kind, "failed", data, warnings=[f"DXF parsing failed: {exc}"])
         finally:
             if temporary_path:
                 try:
@@ -172,5 +170,5 @@ class DWGParser(ArtifactParser):
             self.kind,
             "unsupported",
             data,
-            warnings=["DWG 需要外部转换器；优先使用任务提供的 DXF/IFC 或 MCP"],
+            warnings=["DWG needs an external converter; prefer the task-provided DXF/IFC or MCP"],
         )

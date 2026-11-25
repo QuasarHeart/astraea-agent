@@ -1,4 +1,4 @@
-"""PLE WebSocket 双向传输与请求关联。"""
+"""PLE WebSocket bidirectional transport and request correlation."""
 
 from __future__ import annotations
 
@@ -13,19 +13,19 @@ MAX_FRAME_BYTES = 16 * 1024 * 1024
 
 
 class TransportClosed(RuntimeError):
-    """WebSocket 已关闭。"""
+    """WebSocket closed."""
 
 
 class TaskCancelled(Exception):
-    """评测端取消任务。"""
+    """Task cancelled by the evaluator."""
 
 
 class ToolTimeout(TimeoutError):
-    """工具请求超时。"""
+    """Tool request timed out."""
 
 
 class PLETransport:
-    """单连接传输客户端；所有发送经过同一个写入锁。"""
+    """Single-connection transport client; all sends go through one write lock."""
 
     def __init__(self, websocket: Any, observer: Observer, max_inflight: int = 4) -> None:
         self._ws = websocket
@@ -40,10 +40,10 @@ class PLETransport:
 
     async def _send(self, payload: dict[str, Any]) -> None:
         if self._closed.is_set():
-            raise TransportClosed("WebSocket 已关闭")
+            raise TransportClosed("WebSocket closed")
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if len(raw.encode("utf-8")) > MAX_FRAME_BYTES:
-            raise ValueError("出站帧超过 16 MiB")
+            raise ValueError("Outbound frame exceeds 16 MiB")
         async with self._writer_lock:
             await self._ws.send(raw)
 
@@ -84,7 +84,7 @@ class PLETransport:
             self._closed.set()
             for future in tuple(self._pending.values()):
                 if not future.done():
-                    future.set_exception(TransportClosed("WebSocket 已关闭"))
+                    future.set_exception(TransportClosed("WebSocket closed"))
 
     async def request(
         self,
@@ -115,7 +115,7 @@ class PLETransport:
                 self._observer.audit_event(
                     "ple.timeout", request_id=request_id, payload_type=payload.get("type")
                 )
-                raise ToolTimeout(f"请求超时: {payload.get('type')}") from exc
+                raise ToolTimeout(f"Request timed out: {payload.get('type')}") from exc
             finally:
                 self._pending.pop(request_id, None)
 
@@ -132,12 +132,12 @@ class PLETransport:
         cache_read_tokens: int = 0,
     ) -> None:
         payload = {
-                "type": "usage",
-                "model": model,
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "cache_read_tokens": cache_read_tokens,
-            }
+            "type": "usage",
+            "model": model,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cache_read_tokens": cache_read_tokens,
+        }
         self._observer.audit_event("ple.message", payload=payload)
         await self._send(payload)
 

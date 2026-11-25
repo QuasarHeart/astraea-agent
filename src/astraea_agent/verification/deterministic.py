@@ -1,4 +1,4 @@
-"""单位、量纲、标准、需求和交付的确定性检查。"""
+"""Deterministic checks for units, dimensions, standards, requirements, and deliveries."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class DeterministicVerifier:
                 ValidationIssue(
                     "error" if requires_files else "warning",
                     "no_deliveries",
-                    "未登记交付文件",
+                    "No deliveries registered",
                     "delivery_manifest",
                 )
             )
@@ -40,7 +40,7 @@ class DeterministicVerifier:
                     ValidationIssue(
                         "error",
                         "delivery_missing",
-                        f"交付文件不可用: {delivery.path}",
+                        f"Delivery file unavailable: {delivery.path}",
                         delivery.path,
                     )
                 )
@@ -51,7 +51,7 @@ class DeterministicVerifier:
                     ValidationIssue(
                         "error",
                         "artifact_parse_failed",
-                        f"文件解析失败: {delivery.path}",
+                        f"File parsing failed: {delivery.path}",
                         delivery.path,
                     )
                 )
@@ -60,7 +60,7 @@ class DeterministicVerifier:
                     ValidationIssue(
                         "warning",
                         "artifact_unsupported",
-                        f"文件类型暂不支持结构化解析: {delivery.path}",
+                        f"File type not yet supported for structured parsing: {delivery.path}",
                         delivery.path,
                     )
                 )
@@ -72,7 +72,7 @@ class DeterministicVerifier:
                     ValidationIssue(
                         "error",
                         "unknown_unit",
-                        f"计算 {calculation.id} 使用未知单位: {calculation.quantity.unit}",
+                        f"Calculation {calculation.id} unknown unit: {calculation.quantity.unit}",
                         calculation.id,
                     )
                 )
@@ -81,7 +81,7 @@ class DeterministicVerifier:
                     ValidationIssue(
                         "error",
                         "dimension_mismatch",
-                        f"计算 {calculation.id} 的单位与量纲不一致",
+                        f"Calculation {calculation.id} has inconsistent units/dimensions",
                         calculation.id,
                     )
                 )
@@ -90,7 +90,7 @@ class DeterministicVerifier:
                     ValidationIssue(
                         "warning",
                         "missing_source",
-                        f"计算 {calculation.id} 缺少来源",
+                        f"Calculation {calculation.id} lacks a source",
                         calculation.id,
                     )
                 )
@@ -99,7 +99,7 @@ class DeterministicVerifier:
                     ValidationIssue(
                         "error",
                         "calculation_failed",
-                        f"计算 {calculation.id} 验证失败",
+                        f"Calculation {calculation.id} failed validation",
                         calculation.id,
                     )
                 )
@@ -112,7 +112,7 @@ class DeterministicVerifier:
                     ValidationIssue(
                         "warning",
                         "missing_acceptance",
-                        f"硬需求 {requirement.id} 缺少验收条件",
+                        f"Hard requirement {requirement.id} lacks acceptance criteria",
                         requirement.source,
                     )
                 )
@@ -134,7 +134,7 @@ class DeterministicVerifier:
                     ValidationIssue(
                         "warning",
                         "incomplete_standard",
-                        f"标准 {standard.code} 缺少 {', '.join(missing)}",
+                        f"Standard {standard.code} missing {', '.join(missing)}",
                         standard.source,
                     )
                 )
@@ -143,8 +143,7 @@ class DeterministicVerifier:
 
 def format_issues(issues: list[ValidationIssue]) -> str:
     if not issues:
-        return "确定性检查未发现问题"
+        return "Deterministic checks found no issues"
     return "\n".join(
-        f"- [{issue.severity}] {issue.code}: {issue.message} ({issue.source})"
-        for issue in issues
+        f"- [{issue.severity}] {issue.code}: {issue.message} ({issue.source})" for issue in issues
     )

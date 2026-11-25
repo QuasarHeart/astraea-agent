@@ -1,4 +1,4 @@
-"""模型网关。"""
+"""Model gateway."""
 
 from .gateway import IncompleteStream, ModelGateway, ModelProtocolError
 from .profiles import ModelProfile, profile_for

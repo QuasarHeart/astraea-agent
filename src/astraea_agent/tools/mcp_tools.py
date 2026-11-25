@@ -1,4 +1,4 @@
-"""MCP 元工具。"""
+"""MCP meta-tools."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ async def mcp_describe(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dic
 async def mcp_call(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     arguments = args.get("arguments", {})
     if not isinstance(arguments, dict):
-        raise ValueError("arguments 必须是对象")
+        raise ValueError("arguments must be an object")
     content = await ctx.mcp.call_tool(str(args["server"]), str(args["name"]), arguments)
     return content, {"server": args["server"], "name": args["name"]}
 

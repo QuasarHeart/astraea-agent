@@ -108,7 +108,7 @@ def test_excel_over_limit_is_partial() -> None:
     workbook.save(stream)
     result = _service().parse("/app/large.xlsx", stream.getvalue())
     assert result.status == "partial"
-    assert any("500 行" in warning for warning in result.warnings)
+    assert any("exceeds 500 rows" in warning for warning in result.warnings)
 
 
 @pytest.mark.asyncio

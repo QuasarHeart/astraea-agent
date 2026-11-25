@@ -50,14 +50,8 @@ def test_compaction_preserves_original_instruction_and_tool_pairs() -> None:
         messages.append({"role": "tool", "tool_call_id": call_id, "content": "x" * 5000})
     compacted = builder.compact(state, messages)
     assert compacted[1]["content"] == "原始指令必须保留"
-    call_ids = {
-        call["id"]
-        for message in compacted
-        for call in message.get("tool_calls", [])
-    }
-    result_ids = {
-        message["tool_call_id"] for message in compacted if message.get("role") == "tool"
-    }
+    call_ids = {call["id"] for message in compacted for call in message.get("tool_calls", [])}
+    result_ids = {message["tool_call_id"] for message in compacted if message.get("role") == "tool"}
     assert call_ids == result_ids
     assert state.context_generation == 1
 
@@ -67,3 +61,20 @@ async def test_budget_uses_monotonic_deadline() -> None:
     budget = Budget(3600)
     assert budget.reserve_sec == 180
     assert 3590 <= budget.remaining_sec <= 3600
+
+
+def test_estimate_tokens_weights_cjk_heavier_than_ascii() -> None:
+    chinese = "工程" * 100
+    estimated = estimate_tokens([{"role": "user", "content": chinese}])
+    assert estimated >= len(chinese) * 0.9
+
+
+def test_prompt_summary_preserves_early_hard_constraints() -> None:
+    import json
+
+    state = _state()
+    for index in range(60):
+        state.contract.hard_constraints.append(f"hard-{index}")
+    summary = json.loads(state.prompt_summary())
+    assert summary["contract"]["hard_constraints"][0] == "hard-0"
+    assert len(summary["contract"]["hard_constraints"]) == 60

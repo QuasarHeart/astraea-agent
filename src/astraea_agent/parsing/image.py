@@ -1,4 +1,4 @@
-"""PNG/JPG 图片元数据与可选 OCR。"""
+"""PNG/JPG image metadata and optional OCR."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ class ImageParser(ArtifactParser):
         try:
             from PIL import Image
         except ImportError:
-            return summary(path, self.kind, "unsupported", data, warnings=["缺少 Pillow"])
+            return summary(path, self.kind, "unsupported", data, warnings=["Missing Pillow"])
         try:
             image = Image.open(BytesIO(data))
             metadata = {
@@ -31,7 +31,7 @@ class ImageParser(ArtifactParser):
             warnings: list[str] = []
             pixels = image.width * image.height
             if pixels > 20_000_000:
-                warnings.append("图片超过 2000 万像素，跳过 OCR")
+                warnings.append("Image exceeds 20M pixels; skipping OCR")
             else:
                 try:
                     import pytesseract  # type: ignore[import-untyped]
@@ -49,9 +49,9 @@ class ImageParser(ArtifactParser):
                             )
                         )
                     else:
-                        warnings.append("OCR 未识别到文本")
+                        warnings.append("OCR recognized no text")
                 except Exception as exc:
-                    warnings.append(f"OCR 不可用: {type(exc).__name__}")
+                    warnings.append(f"OCR unavailable: {type(exc).__name__}")
             return summary(
                 path,
                 self.kind,
@@ -62,4 +62,6 @@ class ImageParser(ArtifactParser):
                 warnings=warnings,
             )
         except Exception as exc:
-            return summary(path, self.kind, "failed", data, warnings=[f"图片解析失败: {exc}"])
+            return summary(
+                path, self.kind, "failed", data, warnings=[f"Image parsing failed: {exc}"]
+            )

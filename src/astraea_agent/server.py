@@ -1,4 +1,4 @@
-"""PLE WebSocket 服务入口。"""
+"""PLE WebSocket service entry point."""
 
 from __future__ import annotations
 
@@ -38,10 +38,10 @@ async def handle_connection(websocket: Any, settings: Settings) -> None:
         summary = await runner.run()
         await transport.done(summary)
     except Exception as exc:
-        logger.exception("PLE 任务异常终止")
+        logger.exception("PLE task terminated abnormally")
         if transport is not None:
             try:
-                await transport.error(f"Astraea Agent 宿主错误: {type(exc).__name__}")
+                await transport.error(f"Astraea Agent host error: {type(exc).__name__}")
             except Exception:
                 pass
     finally:
@@ -65,7 +65,7 @@ async def serve(settings: Settings | None = None) -> None:
         max_size=16 * 1024 * 1024,
         ping_interval=None,
     ):
-        logger.info("Astraea Agent 正在监听 0.0.0.0:%s", port)
+        logger.info("Astraea Agent listening on 0.0.0.0:%s", port)
         await asyncio.Future()
 
 

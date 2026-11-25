@@ -1,4 +1,4 @@
-"""PDF 文本与元数据解析。"""
+"""PDF text and metadata parsing."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ class PDFParser(ArtifactParser):
         try:
             from pypdf import PdfReader
         except ImportError:
-            return summary(path, self.kind, "unsupported", data, warnings=["缺少 pypdf"])
+            return summary(path, self.kind, "unsupported", data, warnings=["Missing pypdf"])
         try:
             reader = PdfReader(BytesIO(data))
             if reader.is_encrypted:
-                return summary(path, self.kind, "failed", data, warnings=["PDF 已加密"])
+                return summary(path, self.kind, "failed", data, warnings=["PDF is encrypted"])
             chunks: list[EvidenceChunk] = []
             warnings: list[str] = []
             empty_pages = 0
@@ -28,7 +28,7 @@ class PDFParser(ArtifactParser):
                 try:
                     text = page.extract_text() or ""
                 except Exception as exc:
-                    warnings.append(f"第 {index + 1} 页提取失败: {type(exc).__name__}")
+                    warnings.append(f"Page {index + 1} extraction failed: {type(exc).__name__}")
                     continue
                 if not text.strip():
                     empty_pages += 1
@@ -42,9 +42,9 @@ class PDFParser(ArtifactParser):
                     )
                 )
             if empty_pages:
-                warnings.append(f"{empty_pages} 页无文本，可能是扫描件")
+                warnings.append(f"{empty_pages} pages have no text; likely scans")
             if len(reader.pages) > 200:
-                warnings.append("PDF 超过 200 页，仅解析前 200 页")
+                warnings.append("PDF exceeds 200 pages; parsing only the first 200")
             metadata = {
                 "pages": len(reader.pages),
                 "encrypted": reader.is_encrypted,
@@ -63,4 +63,4 @@ class PDFParser(ArtifactParser):
                 warnings=warnings,
             )
         except Exception as exc:
-            return summary(path, self.kind, "failed", data, warnings=[f"PDF 解析失败: {exc}"])
+            return summary(path, self.kind, "failed", data, warnings=[f"PDF parsing failed: {exc}"])

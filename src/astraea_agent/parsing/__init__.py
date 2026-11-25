@@ -1,4 +1,4 @@
-"""统一工程文件解析。"""
+"""Unified engineering file parsing."""
 
 from .models import ArtifactSummary, EvidenceChunk, ParseStatus
 from .service import ArtifactParsingService

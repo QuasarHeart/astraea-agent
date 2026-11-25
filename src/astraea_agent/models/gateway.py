@@ -1,4 +1,4 @@
-"""OpenAI Chat Completions 流式网关。"""
+"""OpenAI Chat Completions streaming gateway."""
 
 from __future__ import annotations
 
@@ -20,11 +20,11 @@ from .profiles import ModelProfile
 
 
 class ModelProtocolError(RuntimeError):
-    """模型响应无法转换为内部契约。"""
+    """Model response cannot be converted to the internal contract."""
 
 
 class IncompleteStream(RuntimeError):
-    """流式响应未正常结束。"""
+    """Streaming response ended abnormally."""
 
 
 def _field(value: Any, name: str, default: Any = None) -> Any:
@@ -72,15 +72,66 @@ class ModelGateway:
                 ]
         return marked
 
-    @staticmethod
-    def _is_transient(exc: Exception) -> bool:
+    # Retryable exception class names (exact match, no substring guessing).
+    _RETRYABLE_NAMES = frozenset(
+        {
+            "APIConnectionError",
+            "APITimeoutError",
+            "RateLimitError",
+            "InternalServerError",
+            "TimeoutError",
+            "ConnectionError",
+            "ConnectError",
+            "ReadTimeout",
+            "IncompleteStream",
+        }
+    )
+
+    @classmethod
+    def _is_transient(cls, exc: Exception) -> bool:
         status = getattr(exc, "status_code", None)
         if status is not None:
             return status == 429 or 500 <= status <= 599
         if isinstance(exc, (TimeoutError, ConnectionError, OSError, IncompleteStream)):
             return True
-        name = type(exc).__name__.lower()
-        return any(marker in name for marker in ("connection", "timeout", "stream", "ratelimit"))
+        return type(exc).__name__ in cls._RETRYABLE_NAMES
+
+    @staticmethod
+    def _is_context_overflow(exc: Exception) -> bool:
+        status = getattr(exc, "status_code", None)
+        if status != 400:
+            return False
+        text = str(exc).lower()
+        markers = (
+            "context length",
+            "context_length",
+            "maximum context",
+            "too long",
+            "max_tokens",
+            "prompt tokens",
+            "input tokens",
+            "exceeds",
+            "overflow",
+        )
+        return any(marker in text for marker in markers)
+
+    @staticmethod
+    def _shrink_for_overflow(
+        messages: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Emergency context-overflow shrink: keep system + last 5 messages."""
+        if len(messages) <= 6:
+            shrunk = copy.deepcopy(messages)
+            for message in shrunk:
+                if isinstance(message.get("content"), str):
+                    message["content"] = message["content"][:500]
+            return shrunk
+        head = copy.deepcopy(messages[:1])
+        tail = copy.deepcopy(messages[-5:])
+        for message in head + tail:
+            if isinstance(message.get("content"), str) and len(message["content"]) > 2000:
+                message["content"] = message["content"][:2000]
+        return head + tail
 
     async def call(
         self,
@@ -93,18 +144,19 @@ class ModelGateway:
         budget.ensure_active()
         self._model_calls += 1
         if self._model_calls > self.settings.max_model_calls:
-            raise BudgetExceeded("模型调用预算已耗尽")
+            raise BudgetExceeded("Model-call budget exhausted")
 
         timeout = budget.clipped_timeout(self.settings.model_call_timeout_sec, reserve=5)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
+        request_messages = messages
         for attempt in range(3):
             remaining = deadline - loop.time()
             if remaining <= 0:
-                raise BudgetExceeded("模型调用总截止时间已到")
+                raise BudgetExceeded("Model-call total deadline reached")
             call_task = asyncio.create_task(
                 self._call_once(
-                    messages,
+                    request_messages,
                     tools,
                     remaining,
                     effort or self.profile.default_effort,
@@ -121,12 +173,47 @@ class ModelGateway:
                 if cancel_task is not None and cancel_task in done:
                     call_task.cancel()
                     await asyncio.gather(call_task, return_exceptions=True)
-                    raise TaskCancelled("评测端取消")
+                    raise TaskCancelled("Cancelled by evaluator")
                 return await call_task
             except (TaskCancelled, BudgetExceeded):
                 raise
             except Exception as exc:
                 remaining = deadline - loop.time()
+                if (
+                    self._is_context_overflow(exc)
+                    and attempt < 2
+                    and remaining > 0
+                    and request_messages is messages
+                ):
+                    # Context overflow: retry once after emergency shrink.
+                    self.observer.audit_event(
+                        "model.context_recovery",
+                        model=self.model,
+                        attempt=attempt + 1,
+                        error=str(exc)[:500],
+                    )
+                    request_messages = self._shrink_for_overflow(messages)
+                    continue
+                if isinstance(exc, ModelProtocolError) and attempt < 2 and remaining > 0:
+                    # Format error: feed reason back for retry (request-scoped, unarchived).
+                    self.observer.audit_event(
+                        "model.protocol_retry",
+                        model=self.model,
+                        attempt=attempt + 1,
+                        error=str(exc),
+                    )
+                    request_messages = [
+                        *request_messages,
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Previous answer not parseable as tool calls ({exc})."
+                                "Answer again: tool arguments must be a complete JSON object;"
+                                "If the content is long, split it into multiple smaller tool calls."
+                            ),
+                        },
+                    ]
+                    continue
                 if attempt == 2 or not self._is_transient(exc) or remaining <= 0:
                     self.observer.audit_event(
                         "model.error",
@@ -136,7 +223,7 @@ class ModelGateway:
                         error=str(exc),
                     )
                     if remaining <= 0 and self._is_transient(exc):
-                        raise BudgetExceeded("模型调用总截止时间已到") from exc
+                        raise BudgetExceeded("Model-call total deadline reached") from exc
                     raise
                 delay = min(2**attempt, 8, remaining)
                 self.observer.emit(
@@ -160,7 +247,7 @@ class ModelGateway:
                 if cancel_task is not None and not cancel_task.done():
                     cancel_task.cancel()
                     await asyncio.gather(cancel_task, return_exceptions=True)
-        raise RuntimeError("模型重试逻辑未完成")
+        raise RuntimeError("Model retry logic did not complete")
 
     async def _call_once(
         self,
@@ -175,8 +262,9 @@ class ModelGateway:
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": self.profile.max_output_tokens,
-            "reasoning_effort": effort,
         }
+        if self.profile.supports_reasoning_effort:
+            kwargs["reasoning_effort"] = effort
         if tools:
             kwargs["tools"] = tools
         self.observer.audit_event(
@@ -241,18 +329,18 @@ class ModelGateway:
                     await close()
 
         if finish_reason is None:
-            raise IncompleteStream("模型流缺少 finish_reason")
+            raise IncompleteStream("Model stream missing finish_reason")
         tool_calls: list[ToolCall] = []
         for index in sorted(tool_parts):
             part = tool_parts[index]
             if not part["id"] or not part["name"]:
-                raise ModelProtocolError("模型工具调用缺少 id 或 name")
+                raise ModelProtocolError("Model tool call missing id or name")
             try:
                 arguments = json.loads(part["arguments"] or "{}")
             except json.JSONDecodeError as exc:
-                raise ModelProtocolError("模型工具参数不是合法 JSON") from exc
+                raise ModelProtocolError("Model tool arguments are not valid JSON") from exc
             if not isinstance(arguments, dict):
-                raise ModelProtocolError("模型工具参数必须是对象")
+                raise ModelProtocolError("Model tool arguments must be an object")
             tool_calls.append(ToolCall(id=part["id"], name=part["name"], arguments=arguments))
 
         turn = ModelTurn(

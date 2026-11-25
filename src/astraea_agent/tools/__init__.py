@@ -1,4 +1,4 @@
-"""统一工具注册、策略与执行管道。"""
+"""Unified tool registry, policy, and execution pipeline."""
 
 from .executor import ToolExecutor
 from .registry import ToolBudget, ToolContext, ToolDefinition, ToolRegistry

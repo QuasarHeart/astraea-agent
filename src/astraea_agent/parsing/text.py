@@ -1,4 +1,4 @@
-"""文本、JSON、YAML 与 CSV 解析。"""
+"""Text, JSON, YAML, and CSV parsing."""
 
 from __future__ import annotations
 
@@ -26,9 +26,9 @@ class TextParser(ArtifactParser):
                 if isinstance(payload, dict):
                     metadata["top_level_keys"] = list(payload)[:100]
             except json.JSONDecodeError as exc:
-                warnings.append(f"JSON 解析失败: {exc}")
+                warnings.append(f"JSON parsing failed: {exc}")
         if len(text) > 200_000:
-            warnings.append("文本超过 200000 字符，仅索引前 200000 字符")
+            warnings.append("Text exceeds 200000 chars; indexing only the first 200000")
             text = text[:200_000]
         return summary(
             path,

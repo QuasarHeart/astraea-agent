@@ -1,4 +1,4 @@
-"""上下文投影与压缩。"""
+"""Context projection and compaction."""
 
 from .builder import ContextBuilder, estimate_tokens, load_prompt
 

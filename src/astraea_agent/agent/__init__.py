@@ -1,4 +1,4 @@
-"""Agent 执行闭环。"""
+"""Agent execution loop."""
 
 from .loop import AgentRunner
 from .verifier import Verifier

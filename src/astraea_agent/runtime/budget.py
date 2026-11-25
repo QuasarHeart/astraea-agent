@@ -1,4 +1,4 @@
-"""单调时钟预算与超时裁剪。"""
+"""Monotonic-clock budget and timeout trimming."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import math
 
 
 class BudgetExceeded(RuntimeError):
-    """软预算已耗尽。"""
+    """Soft budget exhausted."""
 
 
 class Budget:
@@ -16,13 +16,9 @@ class Budget:
         self._started = self._loop.time()
         self._deadline = None if timeout_sec is None else self._started + timeout_sec
         self.reserve_sec = (
-            0
-            if timeout_sec is None
-            else min(600, max(120, math.ceil(timeout_sec * 0.05)))
+            0 if timeout_sec is None else min(600, max(120, math.ceil(timeout_sec * 0.05)))
         )
-        self._soft_deadline = (
-            None if self._deadline is None else self._deadline - self.reserve_sec
-        )
+        self._soft_deadline = None if self._deadline is None else self._deadline - self.reserve_sec
 
     @property
     def remaining_sec(self) -> float | None:
@@ -42,11 +38,11 @@ class Budget:
 
     def ensure_active(self) -> None:
         if self.remaining_sec is not None and self.remaining_sec <= 2:
-            raise BudgetExceeded("任务硬截止时间已到")
+            raise BudgetExceeded("Task hard deadline reached")
 
     def ensure_soft_active(self) -> None:
         if self.soft_remaining_sec is not None and self.soft_remaining_sec <= 0:
-            raise BudgetExceeded("任务软截止时间已到")
+            raise BudgetExceeded("Task soft deadline reached")
 
     def clipped_timeout(self, requested: float, reserve: float = 2.0) -> float:
         remaining = self.remaining_sec

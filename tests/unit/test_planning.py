@@ -55,9 +55,7 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
     async def usage(_: ModelTurn) -> None:
         return None
 
-    planner = PlanningAgent(
-        state, gateway, build_registry(), context, settings, observer, usage
-    )
+    planner = PlanningAgent(state, gateway, build_registry(), context, settings, observer, usage)
     await planner.build_contract()
     await planner.build_plan()
     assert state.requirements

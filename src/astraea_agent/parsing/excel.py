@@ -1,4 +1,4 @@
-"""Excel 工作表、公式与缓存值解析。"""
+"""Excel sheet, formula, and cached-value parsing."""
 
 from __future__ import annotations
 
@@ -16,14 +16,14 @@ class ExcelParser(ArtifactParser):
         try:
             from openpyxl import load_workbook  # type: ignore[import-untyped]
         except ImportError:
-            return summary(path, self.kind, "unsupported", data, warnings=["缺少 openpyxl"])
+            return summary(path, self.kind, "unsupported", data, warnings=["Missing openpyxl"])
         if path.lower().endswith(".xls"):
             return summary(
                 path,
                 self.kind,
                 "unsupported",
                 data,
-                warnings=["旧版 .xls 需先转换为 .xlsx"],
+                warnings=["Legacy .xls must be converted to .xlsx first"],
             )
         try:
             workbook = load_workbook(BytesIO(data), data_only=False, read_only=True)
@@ -37,9 +37,11 @@ class ExcelParser(ArtifactParser):
                 max_row = int(sheet.max_row or 0)
                 max_column = int(sheet.max_column or 0)
                 if max_row > 500:
-                    warnings.append(f"{sheet.title} 超过 500 行，仅解析前 500 行")
+                    warnings.append(f"{sheet.title} exceeds 500 rows; parsing only the first 500")
                 if max_column > 100:
-                    warnings.append(f"{sheet.title} 超过 100 列，仅解析前 100 列")
+                    warnings.append(
+                        f"{sheet.title} exceeds 100 columns; parsing only the first 100"
+                    )
                 rows = sheet.iter_rows(max_row=min(max_row, 500), max_col=min(max_column, 100))
                 for row in rows:
                     for cell in row:
@@ -48,9 +50,7 @@ class ExcelParser(ArtifactParser):
                         value = cell.value
                         cached_value = cached_sheet.cell(cell.row, cell.column).value
                         if isinstance(value, str) and value.startswith("="):
-                            lines.append(
-                                f"{cell.coordinate}={cached_value!r} [formula:{value}]"
-                            )
+                            lines.append(f"{cell.coordinate}={cached_value!r} [formula:{value}]")
                         else:
                             lines.append(f"{cell.coordinate}={value!r}")
                 sheet_meta.append(
@@ -64,7 +64,7 @@ class ExcelParser(ArtifactParser):
                 if lines:
                     text = "\n".join(lines)
                     if len(text) > 30_000:
-                        warnings.append(f"{sheet.title} 文本超过 30000 字符，已截断")
+                        warnings.append(f"{sheet.title} text exceeds 30000 chars; truncated")
                         text = text[:30_000]
                     chunks.append(
                         EvidenceChunk(
@@ -75,9 +75,9 @@ class ExcelParser(ArtifactParser):
                         )
                     )
             if len(workbook.worksheets) > 50:
-                warnings.append("工作簿超过 50 个工作表，仅解析前 50 个")
+                warnings.append("Workbook exceeds 50 sheets; parsing only the first 50")
             if getattr(workbook, "_external_links", []):
-                warnings.append("工作簿包含外部链接")
+                warnings.append("Workbook contains external links")
             metadata = {
                 "sheets": sheet_meta,
                 "defined_names": list(workbook.defined_names)[:100],
@@ -94,4 +94,6 @@ class ExcelParser(ArtifactParser):
                 warnings=warnings,
             )
         except Exception as exc:
-            return summary(path, self.kind, "failed", data, warnings=[f"Excel 解析失败: {exc}"])
+            return summary(
+                path, self.kind, "failed", data, warnings=[f"Excel parsing failed: {exc}"]
+            )

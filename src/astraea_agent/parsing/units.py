@@ -1,4 +1,4 @@
-"""工程单位、量纲与显式数值提取。"""
+"""Engineering units, dimensions, and explicit value extraction."""
 
 from __future__ import annotations
 
@@ -152,9 +152,9 @@ def convert_value(value: float, from_unit: str, to_unit: str) -> float:
     source = unit_spec(from_unit)
     target = unit_spec(to_unit)
     if source is None or target is None:
-        raise ValueError("未知单位")
+        raise ValueError("Unknown unit")
     if source.dimension != target.dimension:
-        raise ValueError("单位量纲不一致")
+        raise ValueError("Unit dimensions are inconsistent")
     if from_unit in {"°C", "K"} and to_unit in {"°C", "K"}:
         if from_unit == to_unit:
             return value

@@ -1,4 +1,4 @@
-"""工具执行管道：校验、策略、并发、回执。"""
+"""Tool execution pipeline: validation, policy, concurrency, receipts."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ class ToolExecutor:
                 content, metadata = await tool.handler(call.arguments, context)
             raw_content = content
             if len(content) > self.settings.max_tool_output_chars:
-                content = content[: self.settings.max_tool_output_chars] + "\n...[输出已截断]"
+                content = content[: self.settings.max_tool_output_chars] + "\n...[output truncated]"
                 metadata = {**metadata, "truncated": True}
             self.observer.emit("tool.completed", tool=call.name, ok=True, metadata=metadata)
             result = ToolResult(
@@ -73,10 +73,10 @@ class ToolExecutor:
             )
             raise
         except ValidationError as exc:
-            content = f"工具参数不合法: {exc.message}"
+            content = f"Invalid tool arguments: {exc.message}"
             error_name = "ValidationError"
         except Exception as exc:
-            content = f"工具执行失败: {type(exc).__name__}: {exc}"
+            content = f"Tool execution failed: {type(exc).__name__}: {exc}"
             error_name = type(exc).__name__
         self.observer.emit("tool.failed", tool=call.name, error=error_name)
         result = ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=content)

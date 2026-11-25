@@ -1,9 +1,10 @@
-"""本地调试用的完整审计日志。"""
+"""Full audit log for local debugging."""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import tempfile
 import threading
@@ -70,7 +71,7 @@ def jsonable(value: Any) -> Any:
 
 
 class AuditLogger:
-    """写入临时 JSONL，并镜像到 stdout 供 Harbor 的 serve.log 捕获。"""
+    """Write temp JSONL and mirror to stdout for Harbor serve.log capture."""
 
     def __init__(
         self,
@@ -80,7 +81,14 @@ class AuditLogger:
     ) -> None:
         self.run_id = run_id
         self.enabled = enabled
-        self.path = path or Path(tempfile.gettempdir()) / "astraea-audit" / f"{run_id}.jsonl"
+        # Defaults to the serve-container /tmp, but ASTRAEA_AUDIT_DIR can move it elsewhere;
+        # Task-container /tmp and serve-container /tmp are different filesystems.
+        audit_dir = os.environ.get("ASTRAEA_AUDIT_DIR")
+        self.path = (
+            path or Path(audit_dir) / f"{run_id}.jsonl"
+            if audit_dir
+            else path or Path(tempfile.gettempdir()) / "astraea-audit" / f"{run_id}.jsonl"
+        )
         self._sequence = 0
         self._lock = threading.Lock()
         if self.enabled:
@@ -105,4 +113,4 @@ class AuditLogger:
                     handle.write(line + "\n")
                 logger.info("ASTRAEA_AUDIT=%s", line)
         except Exception:
-            logger.exception("完整审计写入失败: %s", name)
+            logger.exception("Full audit write failed: %s", name)

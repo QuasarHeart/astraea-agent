@@ -1,4 +1,4 @@
-"""需求契约与规划阶段。"""
+"""Requirement contract and planning stages."""
 
 from __future__ import annotations
 
@@ -12,7 +12,13 @@ from ..observability import Observer
 from ..runtime import BudgetExceeded
 from ..state import PlanStep, TaskState
 from ..tools import ToolContext, ToolDefinition, ToolExecutor, ToolRegistry
-from .loop_helpers import append_assistant_turn, append_tool_result
+from .loop_helpers import (
+    MAX_TOOL_CALLS_PER_TURN,
+    append_assistant_turn,
+    append_skipped_tool_results,
+    append_tool_result,
+    execute_tool_calls,
+)
 
 UsageCallback = Callable[[ModelTurn], Awaitable[None]]
 
@@ -71,11 +77,20 @@ class PlanningAgent:
                 last_text = turn.text
             if not turn.tool_calls:
                 break
+            executable = turn.tool_calls[:MAX_TOOL_CALLS_PER_TURN]
+            results = await execute_tool_calls(
+                executable, self.executor, self.context, self.registry
+            )
             updated_state = False
-            for call in turn.tool_calls[:20]:
-                result = await self.executor.execute(call, self.context)
+            for call, result in zip(executable, results, strict=True):
                 append_tool_result(messages, result)
                 updated_state = updated_state or call.name == "update_task_state"
+            if len(turn.tool_calls) > len(executable):
+                append_skipped_tool_results(
+                    messages,
+                    turn.tool_calls[len(executable) :],
+                    f"At most {MAX_TOOL_CALLS_PER_TURN} tool calls/turn; batch your calls",
+                )
             if updated_state:
                 break
         return last_text
@@ -90,35 +105,40 @@ class PlanningAgent:
         }
         await self._run(
             "contract",
-            f"原始任务：\n{self.state.instruction}\n\n仓库线索：\n{repository}",
+            f"Original task:\n{self.state.instruction}\n\nRepository clues:\n{repository}",
         )
         if not self.state.requirements:
             self.state.add_requirement(
-                title="原始任务目标",
+                title="Original task objective",
                 statement=self.state.instruction,
                 source="task_instruction",
                 status="active",
-                acceptance_test="按原始指令完成交付",
+                acceptance_test="Complete the delivery per the original instruction",
                 confidence="explicit",
             )
         if not self.state.contract.deliverables:
-            self.state.contract.deliverables = ["按原始任务指令生成交付物"]
+            self.state.contract.deliverables = [
+                "Produce deliverables per the original task instruction"
+            ]
 
     async def build_plan(self) -> None:
         await self._run(
             "planning",
-            f"原始任务：\n{self.state.instruction}\n\n当前任务状态：\n{self.state.prompt_summary()}",
+            (
+                f"Original task:\n{self.state.instruction}\n\n"
+                f"Current task state:\n{self.state.prompt_summary()}"
+            ),
         )
         if not self.state.plan:
             self.state.plan.append(
                 PlanStep(
                     id="s1",
-                    title="分析输入并生成交付物",
-                    verification="独立验证交付文件、单位、约束和标准",
+                    title="Analyze inputs and produce deliverables",
+                    verification="Verify deliverables, units, constraints, standards",
                 )
             )
         for step in self.state.plan[:24]:
             if not step.verification:
-                step.verification = "检查产出文件与关键结论"
+                step.verification = "Check output files and key conclusions"
         if len(self.state.plan) > 24:
             self.state.plan = self.state.plan[:24]

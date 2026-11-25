@@ -63,11 +63,7 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
                     id="plan-1",
                     name="update_task_state",
                     arguments={
-                        "update": {
-                            "plan": [
-                                {"title": "生成报告", "verification": "检查文件存在"}
-                            ]
-                        }
+                        "update": {"plan": [{"title": "生成报告", "verification": "检查文件存在"}]}
                     },
                 )
             ],
@@ -106,20 +102,16 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
 
     assert runner.kernel.phase == Phase.DONE
     assert transport.files["/app/report.md"].decode().startswith("# 工程报告")
-    assert runner.state.deliveries["/app/report.md"].status == "verified"
+    assert runner.state.deliveries["/app/report.md"].status == "packaged"
     assert "独立验证通过" in summary
     assert len(client.calls) == 5
     verifier_messages = json.dumps(client.calls[-1]["messages"], ensure_ascii=False)
     assert "已生成工程报告并完成文件检查" not in verifier_messages
 
     call_ids = {
-        call["id"]
-        for message in runner.state.archive
-        for call in message.get("tool_calls", [])
+        call["id"] for message in runner.state.archive for call in message.get("tool_calls", [])
     }
     result_ids = {
-        message["tool_call_id"]
-        for message in runner.state.archive
-        if message.get("role") == "tool"
+        message["tool_call_id"] for message in runner.state.archive if message.get("role") == "tool"
     }
     assert call_ids == result_ids

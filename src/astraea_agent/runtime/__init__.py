@@ -1,4 +1,4 @@
-"""Agent 控制核。"""
+"""Agent control kernel."""
 
 from .budget import Budget, BudgetExceeded
 from .kernel import Phase, TaskKernel

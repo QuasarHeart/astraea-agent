@@ -1,4 +1,4 @@
-"""框架内部与 PLE 边界共用的类型化契约。"""
+"""Typed contracts shared by the framework and the PLE boundary."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class MCPServer(BaseModel):
     @classmethod
     def validate_url(cls, value: str) -> str:
         if not value.startswith(("http://", "https://")):
-            raise ValueError("MCP URL 必须使用 http 或 https")
+            raise ValueError("MCP URL must use http or https")
         return value
 
 
@@ -46,9 +46,9 @@ class TaskEnvelope(BaseModel):
     @classmethod
     def validate_workdir(cls, value: str) -> str:
         if not value.startswith("/"):
-            raise ValueError("workdir 必须是绝对路径")
+            raise ValueError("workdir must be an absolute path")
         if "\x00" in value or "\\" in value:
-            raise ValueError("workdir 包含非法字符")
+            raise ValueError("workdir contains illegal characters")
         return value.rstrip("/") or "/"
 
 

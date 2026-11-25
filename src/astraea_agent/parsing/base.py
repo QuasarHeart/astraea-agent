@@ -1,4 +1,4 @@
-"""解析器协议与公共辅助函数。"""
+"""Parser protocol and shared helper functions."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class ArtifactParser(ABC):
 
     @abstractmethod
     def parse(self, path: str, data: bytes) -> ArtifactSummary:
-        """解析文件字节。"""
+        """Parse file bytes."""
 
 
 def summary(

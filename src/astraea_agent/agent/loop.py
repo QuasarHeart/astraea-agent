@@ -1,4 +1,4 @@
-"""PLE 工程 Agent 主闭环。"""
+"""PLE engineering agent main loop."""
 
 from __future__ import annotations
 
@@ -21,9 +21,15 @@ from ..tools import ToolBudget, ToolContext, ToolExecutor
 from ..tools.catalog import build_registry
 from ..tools.workspace import refresh_delivery_metadata
 from ..verification import DeterministicVerifier, ValidationIssue, format_issues
-from .loop_helpers import append_assistant_turn, append_tool_result
+from .loop_helpers import (
+    MAX_TOOL_CALLS_PER_TURN,
+    append_assistant_turn,
+    append_skipped_tool_results,
+    append_tool_result,
+    execute_tool_calls,
+)
 from .planning import PlanningAgent
-from .verifier import Verifier
+from .verifier import Verifier, parse_verdict
 
 
 class AgentRunner:
@@ -42,7 +48,11 @@ class AgentRunner:
         self.state = TaskState.from_envelope(envelope)
         self.budget = Budget(envelope.limits.agent_timeout_sec)
         self.kernel = TaskKernel(observer)
-        self.profile = profile_for(os.environ.get("MODEL_NAME", "unknown-model"), settings)
+        # Keep the same precedence as ModelGateway to avoid profile/model mismatch.
+        model_name = os.environ.get("ASTRAEA_MODEL_NAME") or os.environ.get(
+            "MODEL_NAME", "unknown-model"
+        )
+        self.profile = profile_for(model_name, settings)
         self.gateway = gateway or ModelGateway(settings, self.profile, observer)
         self.context_builder = ContextBuilder(settings, self.profile)
         self.mcp = MCPClient(transport, observer)
@@ -65,6 +75,7 @@ class AgentRunner:
         self.tool_calls = 0
         self.brief_store: TaskBriefStore | None = None
         self.last_issues: list[ValidationIssue] = []
+        self.model_needs_repair = False
 
     async def _report_usage(self, turn: Any) -> None:
         try:
@@ -107,7 +118,7 @@ class AgentRunner:
         self.state.add_evidence(
             "file",
             self.envelope.workdir,
-            "工作区勘察完成",
+            "Workspace survey complete",
             content=result.content,
             metadata={"ok": result.ok},
         )
@@ -118,11 +129,14 @@ class AgentRunner:
                 await self.mcp.initialize(self.envelope.mcp_servers)
             except Exception as exc:
                 self.observer.emit("mcp.initialize_failed", error=type(exc).__name__)
-                await self.transport.log("MCP 初始化失败，继续使用文件与命令工具")
+                await self.transport.log("MCP init failed; continuing with file and command tools")
 
     async def _execute_loop(self) -> str:
         prompt = load_prompt("execution")
         last_text = ""
+        successful_tools = 0
+        no_progress_turns = 0
+        last_snapshot: tuple[int, int, int, int] | None = None
         while (
             self.model_calls < self.settings.max_model_calls
             and self.tool_calls < self.settings.max_tool_calls
@@ -143,16 +157,56 @@ class AgentRunner:
             if turn.text:
                 last_text = turn.text
             if not turn.tool_calls:
-                return turn.text or last_text or "任务执行结束，但模型未提供摘要"
-            for call in turn.tool_calls[:20]:
-                if self.tool_calls >= self.settings.max_tool_calls:
-                    break
-                self.tool_calls += 1
-                result = await self.executor.execute(call, self.tool_context)
+                return turn.text or last_text or "Task finished but the model provided no summary"
+            budget_remaining = self.settings.max_tool_calls - self.tool_calls
+            executable_limit = min(MAX_TOOL_CALLS_PER_TURN, max(0, budget_remaining))
+            executable = turn.tool_calls[:executable_limit]
+            skipped = turn.tool_calls[executable_limit:]
+            self.tool_calls += len(executable)
+            results = (
+                await execute_tool_calls(
+                    executable, self.executor, self.tool_context, self.registry
+                )
+                if executable
+                else []
+            )
+            for call, result in zip(executable, results, strict=True):
                 append_tool_result(self.state.archive, result)
+                if result.ok:
+                    successful_tools += 1
                 if call.name == "record_lesson" and self.brief_store is not None:
                     self.brief_store.sync()
-        return last_text or "已达到调用预算，停止扩展并整理已有成果"
+            if skipped:
+                append_skipped_tool_results(
+                    self.state.archive,
+                    skipped,
+                    f"At most {MAX_TOOL_CALLS_PER_TURN} tool calls/turn, or tool budget exhausted,"
+                    "please batch your calls",
+                )
+            # No-progress detection: converge after rounds with no successful tools
+            # and no new deliveries/evidence/constraints.
+            snapshot = (
+                successful_tools,
+                len(self.state.deliveries),
+                len(self.state.evidence),
+                len(self.state.constraints),
+            )
+            if last_snapshot is not None and snapshot == last_snapshot:
+                no_progress_turns += 1
+                if no_progress_turns >= self.settings.max_no_progress_turns:
+                    self.observer.audit_event(
+                        "execute.no_progress_detected",
+                        turns=no_progress_turns,
+                        snapshot=list(snapshot),
+                    )
+                    return (
+                        last_text
+                        or "No new progress for consecutive rounds; stop and organize results"
+                    )
+            else:
+                no_progress_turns = 0
+            last_snapshot = snapshot
+        return last_text or "Call budget reached; stop expanding and organize existing results"
 
     async def _verify(self) -> None:
         self.kernel.transition(Phase.VERIFY)
@@ -171,9 +225,15 @@ class AgentRunner:
             self._report_usage,
         )
         model_report = await verifier.run(self.last_issues)
+        verdict = parse_verdict(model_report)
+        # No verdict must not default to pass: treat as needs-repair,
+        # bounded by the repair-round cap.
+        self.model_needs_repair = verdict is not False
+        if verdict is None:
+            self.observer.audit_event("verification.verdict_missing")
         self.state.verifier_summary = (
-            f"## 确定性检查\n{format_issues(self.last_issues)}\n\n"
-            f"## 独立模型验证\n{model_report}"
+            f"## Deterministic checks\n{format_issues(self.last_issues)}\n\n"
+            f"## Independent model verification\n{model_report}"
         )
         self.observer.audit_event(
             "verification.model_report",
@@ -184,8 +244,7 @@ class AgentRunner:
     def _needs_repair(self) -> bool:
         if any(issue.severity == "error" for issue in self.last_issues):
             return True
-        report = self.state.verifier_summary.lower()
-        return any(marker in report for marker in ("violated", "未满足", "不通过", "failed"))
+        return self.model_needs_repair
 
     async def _repair(self) -> str:
         self.kernel.transition(Phase.REPAIR)
@@ -193,9 +252,9 @@ class AgentRunner:
             {
                 "role": "user",
                 "content": (
-                    "请修复以下验证问题，保留已满足的硬约束：\n"
+                    "Fix these verification issues, preserving satisfied hard constraints:\n"
                     f"{format_issues(self.last_issues)}\n\n"
-                    f"验证报告：\n{self.state.verifier_summary}"
+                    f"Verification report:\n{self.state.verifier_summary}"
                 ),
             }
         )
@@ -209,48 +268,54 @@ class AgentRunner:
             try:
                 metadata = await refresh_delivery_metadata(path, self.tool_context)
                 current = self.state.deliveries[path]
-                current.status = "verified"
+                current.status = "packaged"
                 current.size = metadata["size"]
                 current.sha256 = metadata["sha256"]
                 current.metadata = metadata
+            except TaskCancelled:
+                raise
             except Exception:
                 item.status = "invalid"
         self.state.add_evidence(
             "derived",
             "delivery-manifest",
-            f"交付审计完成，共 {len(self.state.deliveries)} 个文件",
+            f"Delivery audit complete: {len(self.state.deliveries)} files",
         )
         self.observer.audit_event(
             "package.deliveries",
-            deliveries={
-                path: jsonable(item) for path, item in self.state.deliveries.items()
-            },
+            deliveries={path: jsonable(item) for path, item in self.state.deliveries.items()},
         )
 
     def _final_summary(self, execution_summary: str) -> str:
-        lines = ["# PLE 任务交付摘要", "", "## 执行结果", execution_summary.strip(), ""]
+        lines = [
+            "# PLE Task Delivery Summary",
+            "",
+            "## Execution result",
+            execution_summary.strip(),
+            "",
+        ]
         if self.state.verifier_summary:
-            lines.extend(["## 独立验证", self.state.verifier_summary.strip(), ""])
-        lines.append("## 交付文件")
+            lines.extend(["## Independent verification", self.state.verifier_summary.strip(), ""])
+        lines.append("## Deliveries")
         if self.state.deliveries:
             for item in self.state.deliveries.values():
-                size = f"{item.size} bytes" if item.size is not None else "大小未知"
+                size = f"{item.size} bytes" if item.size is not None else "unknown size"
                 lines.append(f"- `{item.path}`：{item.status}，{size}")
         else:
-            lines.append("- 未登记交付文件")
+            lines.append("- No deliveries registered")
         unresolved = [
             item.text for item in self.state.constraints.values() if item.status != "satisfied"
         ]
         if unresolved:
-            lines.extend(["", "## 未完全验证的约束"])
+            lines.extend(["", "## Not fully verified constraints"])
             lines.extend(f"- {text}" for text in unresolved[:20])
         summary = "\n".join(lines)
         return summary[: self.settings.max_final_message_chars]
 
     def _fallback_summary(self, reason: str) -> str:
         self.state.final_summary = (
-            f"任务因 {reason} 提前收敛。已登记 {len(self.state.deliveries)} 个交付文件；"
-            "评测端将按已有成果评分。"
+            f"Task converged early ({reason}). {len(self.state.deliveries)} deliveries registered;"
+            "The evaluator will grade on the work done so far."
         )
         return self.state.final_summary
 
@@ -290,7 +355,9 @@ class AgentRunner:
                     await self._verify()
             else:
                 self.kernel.transition(Phase.VERIFY)
-                self.state.verifier_summary = "预算不足，跳过独立验证"
+                self.state.verifier_summary = (
+                    "Budget insufficient; skipped independent verification"
+                )
             await self._package()
             if self.brief_store is not None:
                 self.brief_store.sync()
@@ -303,7 +370,7 @@ class AgentRunner:
         except TaskCancelled:
             self.observer.audit_event("task.cancelled", reason=self.transport.cancel_reason)
             self.kernel.transition(Phase.CANCELLED)
-            return self._fallback_summary("评测端取消")
+            return self._fallback_summary("Cancelled by evaluator")
         except BudgetExceeded as exc:
             self.observer.audit_event("task.budget_exceeded", error=str(exc))
             if self.kernel.phase not in {Phase.CANCELLED, Phase.ABORTED, Phase.DONE}:
@@ -312,7 +379,22 @@ class AgentRunner:
                     await self._package()
                 except Exception:
                     pass
-            return self._fallback_summary("时间或调用预算耗尽")
+            return self._fallback_summary("Time or call budget exhausted")
+        except Exception as exc:
+            # Generic fallback: package existing deliveries, return degraded summary
+            # instead of erroring the whole task.
+            self.observer.audit_event(
+                "task.unexpected_error",
+                error_type=type(exc).__name__,
+                error=str(exc)[:1000],
+            )
+            if self.kernel.phase not in {Phase.CANCELLED, Phase.ABORTED, Phase.DONE}:
+                try:
+                    self.kernel.transition(Phase.PACKAGE)
+                    await self._package()
+                except Exception:
+                    pass
+            return self._fallback_summary(f"Host error {type(exc).__name__}")
         finally:
             if self.brief_store is not None:
                 self.brief_store.cleanup()

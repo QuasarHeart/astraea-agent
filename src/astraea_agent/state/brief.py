@@ -1,4 +1,4 @@
-"""任务级 Markdown 投影与临时目录管理。"""
+"""Task-level Markdown projection and temp-dir management."""
 
 from __future__ import annotations
 
@@ -25,15 +25,13 @@ def _cell(value: object) -> str:
 
 
 class TaskBriefStore:
-    """只写 serve 容器临时目录，不进入任务工作区或 artifacts。"""
+    """Write only to the serve container temp dir, never the task workspace or artifacts."""
 
     def __init__(self, state: TaskState) -> None:
         self.state = state
         parent = Path("/tmp/astraea")
         parent.mkdir(parents=True, exist_ok=True)
-        self.root = Path(
-            tempfile.mkdtemp(prefix=f"{_safe_session(state.session)}-", dir=parent)
-        )
+        self.root = Path(tempfile.mkdtemp(prefix=f"{_safe_session(state.session)}-", dir=parent))
         self._write("task_brief.md", self._task_brief())
         state.brief_path = str(self.root / "task_brief.md")
 

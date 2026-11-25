@@ -1,4 +1,4 @@
-"""解析器统一输出模型。"""
+"""Unified parser output model."""
 
 from __future__ import annotations
 
@@ -53,11 +53,9 @@ class ArtifactSummary:
         for warning in self.warnings:
             lines.append(f"warning: {warning}")
         lines.append("--- content ---")
-        body = "\n\n".join(
-            f"[{chunk.source_ref}]\n{chunk.text}" for chunk in self.chunks
-        )
+        body = "\n\n".join(f"[{chunk.source_ref}]\n{chunk.text}" for chunk in self.chunks)
         if len(body) > limit:
-            body = body[:limit] + "\n...[内容已截断]"
+            body = body[:limit] + "\n...[content truncated]"
         lines.append(body)
         return "\n".join(lines)
 

@@ -20,9 +20,7 @@ from tests.fakes import FakeTransport
 
 
 class TruncatedTransport(FakeTransport):
-    async def request(
-        self, payload: dict, timeout_sec: float | None = None
-    ) -> dict:
+    async def request(self, payload: dict, timeout_sec: float | None = None) -> dict:
         if payload.get("type") == "read_file" and payload.get("path") == "/app/input.txt":
             return {
                 "ok": True,
@@ -91,9 +89,7 @@ async def test_append_preserves_existing_content() -> None:
 @pytest.mark.asyncio
 async def test_write_file_returns_unit_metadata() -> None:
     ctx = _context()
-    _, metadata = await write_file(
-        {"path": "report.md", "content": "计算结果：F=45 kN"}, ctx
-    )
+    _, metadata = await write_file({"path": "report.md", "content": "计算结果：F=45 kN"}, ctx)
     assert metadata["artifact"]["quantities"][0]["unit"] == "kN"
     assert ctx.state.deliveries["/app/report.md"].metadata["artifact"]["quantities"]
 
@@ -115,7 +111,7 @@ async def test_tool_executor_returns_typed_errors() -> None:
         ToolCall(id="2", name="read_file", arguments={"path": 123}), ctx
     )
     assert not invalid.ok
-    assert "参数不合法" in invalid.content
+    assert "Invalid tool arguments" in invalid.content
 
 
 @pytest.mark.asyncio
@@ -136,3 +132,27 @@ async def test_tool_budget_is_shared() -> None:
     await executor.execute(ToolCall(id="1", name="inspect_workspace", arguments={}), ctx)
     with pytest.raises(BudgetExceeded):
         await executor.execute(ToolCall(id="2", name="inspect_workspace", arguments={}), ctx)
+
+
+@pytest.mark.asyncio
+async def test_large_write_spans_chunks_without_overwriting() -> None:
+    ctx = _context()
+    content = "a" * (8 * 1024 * 1024) + "tail"
+    await write_file({"path": "big.txt", "content": content}, ctx)
+    assert ctx.transport.files["/app/big.txt"] == content.encode("utf-8")
+
+
+@pytest.mark.asyncio
+async def test_run_command_blocks_path_escape_outside_roots() -> None:
+    ctx = _context()
+    with pytest.raises(ValueError):
+        await run_command({"command": "cat /etc/passwd"}, ctx)
+    with pytest.raises(ValueError):
+        await run_command({"command": "cat ../secret.txt"}, ctx)
+
+
+@pytest.mark.asyncio
+async def test_run_command_allows_workdir_paths() -> None:
+    ctx = _context()
+    content, _metadata = await run_command({"command": "cat /app/input.txt"}, ctx)
+    assert content == "ok\n"  # FakeTransport 对未知 exec 返回 ok

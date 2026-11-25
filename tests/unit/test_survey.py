@@ -41,7 +41,7 @@ async def test_survey_repository_classifies_files_and_versions() -> None:
     assert state.repository["/app/README_REV2.md"].kind == "version_document"
     assert "rev" in state.repository["/app/README_REV2.md"].version_signals
     assert metadata["entries"] == 3
-    assert "版本线索" in summary
+    assert "Version clues" in summary
 
 
 def test_classify_common_engineering_files() -> None:

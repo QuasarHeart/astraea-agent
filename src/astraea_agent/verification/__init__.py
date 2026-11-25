@@ -1,4 +1,4 @@
-"""确定性验证与干净模型验证。"""
+"""Deterministic verification and clean model verification."""
 
 from .deterministic import DeterministicVerifier, ValidationIssue, format_issues
 
