@@ -36,6 +36,7 @@ class MCPClient:
         self._session_ids: dict[str, str] = {}
         self._versions: dict[str, str] = {}
         self._tools: dict[str, list[MCPTool]] = {}
+        self.write_ledger: list[dict[str, Any]] = []
 
     async def initialize(self, servers: list[MCPServer]) -> None:
         self._servers = {server.name: server for server in servers}
@@ -197,7 +198,10 @@ class MCPClient:
         return tools
 
     def search(self, query: str, server: str | None = None, limit: int = 20) -> list[MCPTool]:
-        terms = [term.lower() for term in query.split() if term.strip()]
+        raw_terms = [
+            term.strip().lower() for term in query.replace("_", " ").split() if term.strip()
+        ]
+        terms = [term for term in raw_terms if term]
         candidates = [
             tool
             for name, tools in self._tools.items()
@@ -206,12 +210,39 @@ class MCPClient:
         ]
         scored = []
         for tool in candidates:
-            text = f"{tool.name} {tool.description}".lower()
+            name_text = tool.name.lower().replace("_", " ")
+            text = f"{name_text} {tool.description.lower()}"
             score = sum(1 for term in terms if term in text)
+            # Fuzzy fall-back: every underscore token of a query term may
+            # match a name token (handles mail vs email style variants).
+            if terms and score == 0:
+                name_tokens = [part for part in tool.name.lower().split("_") if part]
+                score = sum(
+                    1
+                    for term in terms
+                    if any(tok.startswith(term) or term in tok for tok in name_tokens)
+                )
             if score or not terms:
                 scored.append((score, tool))
         scored.sort(key=lambda item: (-item[0], item[1].server, item[1].name))
         return [tool for _, tool in scored[:limit]]
+
+    def domain_summary(self) -> str:
+        if not self._tools:
+            return "No MCP servers initialized."
+        lines: list[str] = []
+        for server in sorted(self._tools):
+            tools = self._tools[server]
+            prefixes: dict[str, int] = {}
+            for tool in tools:
+                prefix = tool.name.split("_", 1)[0] if "_" in tool.name else tool.name
+                prefixes[prefix] = prefixes.get(prefix, 0) + 1
+            prefix_text = ", ".join(f"{name}:{count}" for name, count in sorted(prefixes.items()))
+            lines.append(f"- {server}: {len(tools)} tools ({prefix_text})")
+        return "MCP application map:\n" + "\n".join(lines)
+
+    def describe_batch(self, server: str, names: list[str]) -> list[MCPTool]:
+        return [self.describe(server, name) for name in names]
 
     def describe(self, server: str, name: str) -> MCPTool:
         for tool in self._tools.get(server, []):
@@ -221,10 +252,25 @@ class MCPClient:
 
     async def call_tool(self, server: str, name: str, arguments: dict[str, Any]) -> str:
         self.describe(server, name)
-        response = await self._rpc(server, "tools/call", {"name": name, "arguments": arguments})
+        try:
+            response = await self._rpc(server, "tools/call", {"name": name, "arguments": arguments})
+        except Exception as exc:
+            self.write_ledger.append(
+                {
+                    "server": server,
+                    "name": name,
+                    "ok": False,
+                    "error": f"{type(exc).__name__}: {exc}"[:500],
+                }
+            )
+            raise
         result = response.get("rpc_result", {})
         if result.get("isError"):
+            self.write_ledger.append(
+                {"server": server, "name": name, "ok": False, "error": "isError"}
+            )
             return f"MCP tool returned an error: {json.dumps(result, ensure_ascii=False)[:12000]}"
+        self.write_ledger.append({"server": server, "name": name, "ok": True})
         content = result.get("content", [])
         parts: list[str] = []
         for item in content if isinstance(content, list) else []:

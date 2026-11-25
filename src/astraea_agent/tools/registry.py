@@ -48,7 +48,7 @@ class ToolContext:
     exec_timeout_sec: int
     max_output_bytes: int
     max_write_bytes: int = 10_000_000
-    tool_budget: ToolBudget = field(default_factory=lambda: ToolBudget(240))
+    tool_budget: ToolBudget = field(default_factory=lambda: ToolBudget(1200))
     read_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 

@@ -39,6 +39,9 @@ def append_assistant_turn(archive: list[dict], turn: ModelTurn) -> None:
 
 def _metadata_preview(metadata: dict) -> str:
     cleaned = SecretRedactor.clean(metadata)
+    # Vision payloads are projected as separate multimodal blocks; never
+    # inline megabytes of base64 into the text preview.
+    cleaned.pop("image_b64", None)
     artifact = cleaned.get("artifact")
     if isinstance(artifact, dict):
         cleaned["artifact"] = {
@@ -60,6 +63,21 @@ def _metadata_preview(metadata: dict) -> str:
             cleaned["artifact"]["quantities"] = quantities[:20]
     text = json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
     return text[:4000] + "...[metadata truncated]" if len(text) > 4000 else text
+
+
+def _vision_block(result: ToolResult) -> dict | None:
+    image_b64 = (result.metadata or {}).get("image_b64")
+    if not isinstance(image_b64, str) or not image_b64:
+        return None
+    mime = str((result.metadata or {}).get("image_mime", "image/png"))
+    path = str((result.metadata or {}).get("path", "viewport"))
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": f"[Visual attachment from view_image: {path}]"},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
+        ],
+    }
 
 
 async def execute_tool_calls(
@@ -113,6 +131,33 @@ def append_skipped_tool_results(
         )
 
 
+def append_tool_results_batch(messages: list[dict], results: Sequence[ToolResult]) -> None:
+    """Append a full turn of tool results, then any vision blocks.
+
+    Vision blocks are deferred until after the last tool message so the
+    assistant(tool_calls) -> tool* pairing stays contiguous for strict
+    providers.
+    """
+    visions: list[dict] = []
+    for result in results:
+        prefix = "" if result.ok else "[tool failed] "
+        content = prefix + result.content
+        if result.metadata:
+            content += f"\n\n[tool_metadata]\n{_metadata_preview(result.metadata)}"
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": result.tool_call_id,
+                "name": result.name,
+                "content": content,
+            }
+        )
+        vision = _vision_block(result)
+        if vision is not None:
+            visions.append(vision)
+    messages.extend(visions)
+
+
 def append_tool_result(messages: list[dict], result: ToolResult) -> None:
     prefix = "" if result.ok else "[tool failed] "
     content = prefix + result.content
@@ -126,3 +171,6 @@ def append_tool_result(messages: list[dict], result: ToolResult) -> None:
             "content": content,
         }
     )
+    vision = _vision_block(result)
+    if vision is not None:
+        messages.append(vision)

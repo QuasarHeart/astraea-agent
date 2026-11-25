@@ -26,8 +26,8 @@ _CONVERGE = {Phase.PACKAGE, Phase.ABORTED}
 
 _ALLOWED = {
     Phase.RECEIVED: {Phase.SURVEY, Phase.ABORTED, Phase.PACKAGE},
-    Phase.SURVEY: {Phase.CONTRACT, Phase.ABORTED, Phase.PACKAGE},
-    Phase.CONTRACT: {Phase.PLAN, Phase.ABORTED, Phase.PACKAGE},
+    Phase.SURVEY: {Phase.CONTRACT, Phase.PLAN, Phase.EXECUTE, Phase.ABORTED, Phase.PACKAGE},
+    Phase.CONTRACT: {Phase.PLAN, Phase.EXECUTE, Phase.ABORTED, Phase.PACKAGE},
     Phase.PLAN: {Phase.EXECUTE, Phase.ABORTED, Phase.PACKAGE},
     Phase.EXECUTE: {Phase.EXECUTE, Phase.REPAIR, Phase.VERIFY, Phase.ABORTED, Phase.PACKAGE},
     Phase.REPAIR: {Phase.EXECUTE, Phase.VERIFY, Phase.ABORTED, Phase.PACKAGE},

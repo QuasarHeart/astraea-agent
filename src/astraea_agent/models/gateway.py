@@ -22,6 +22,10 @@ from .profiles import ModelProfile
 class ModelProtocolError(RuntimeError):
     """Model response cannot be converted to the internal contract."""
 
+    def __init__(self, message: str, finish_reason: str | None = None) -> None:
+        super().__init__(message)
+        self.finish_reason = finish_reason
+
 
 class IncompleteStream(RuntimeError):
     """Streaming response ended abnormally."""
@@ -31,6 +35,28 @@ def _field(value: Any, name: str, default: Any = None) -> Any:
     if isinstance(value, dict):
         return value.get(name, default)
     return getattr(value, name, default)
+
+
+def _strip_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Replace multimodal blocks with a text placeholder (vision fallback)."""
+    stripped = copy.deepcopy(messages)
+    for message in stripped:
+        content = message.get("content")
+        if isinstance(content, list):
+            parts: list[dict[str, Any]] = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") in {"image_url", "image"}:
+                    parts.append(
+                        {"type": "text", "text": "[image omitted: model rejected vision input]"}
+                    )
+                elif isinstance(part, dict) and part.get("type") == "input_image":
+                    parts.append(
+                        {"type": "text", "text": "[image omitted: model rejected vision input]"}
+                    )
+                else:
+                    parts.append(part)
+            message["content"] = parts
+    return stripped
 
 
 class ModelGateway:
@@ -53,12 +79,22 @@ class ModelGateway:
             max_retries=0,
         )
         self._model_calls = 0
+        self._no_reasoning_effort = False
+        self._no_vision = False
 
     def _marked_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         marked = copy.deepcopy(messages)
         if not self.profile.explicit_cache:
             return marked
-        for index in {0, len(marked) - 1}:
+        # Stable-prefix breakpoints: system + frozen Turn-0 (+ last archive
+        # entry before the dynamic tail). Never pin the volatile tail, which
+        # carries budget/milestone text that changes every turn.
+        indices: set[int] = {0}
+        if len(marked) >= 2:
+            indices.add(1)
+        if len(marked) > 3:
+            indices.add(len(marked) - 2)
+        for index in indices:
             if index < 0 or index >= len(marked):
                 continue
             content = marked[index].get("content")
@@ -112,6 +148,25 @@ class ModelGateway:
             "input tokens",
             "exceeds",
             "overflow",
+        )
+        return any(marker in text for marker in markers)
+
+    @staticmethod
+    def _is_param_unsupported(exc: Exception) -> bool:
+        status = getattr(exc, "status_code", None)
+        if status != 400:
+            return False
+        text = str(exc).lower()
+        markers = (
+            "reasoning_effort",
+            "reasoning",
+            "image_url",
+            "vision",
+            "tool_choice",
+            "temperature",
+            "top_p",
+            "thinking",
+            "cache_control",
         )
         return any(marker in text for marker in markers)
 
@@ -236,6 +291,8 @@ class ModelGateway:
                     raise TaskCancelled("Cancelled by evaluator")
                 turn = await call_task
                 if request_messages is not messages:
+                    # Commit recovery only after a successful call, to this
+                    # request's list (owned by the current task loop).
                     messages[:] = copy.deepcopy(request_messages)
                 return turn
             except (TaskCancelled, BudgetExceeded):
@@ -247,25 +304,65 @@ class ModelGateway:
                     and context_recovery_attempts < 2
                     and remaining > 0
                 ):
-                    # Context overflow: retry once after emergency shrink.
+                    # Context overflow: retry with a smaller task-local projection.
+                    context_recovery_attempts += 1
                     self.observer.audit_event(
                         "model.context_recovery",
                         model=self.model,
-                        attempt=attempt + 1,
+                        attempt=context_recovery_attempts,
                         error=str(exc)[:500],
                     )
-                    context_recovery_attempts += 1
                     hard_input = min(
-                        max(1, self.profile.max_context_tokens - self.profile.effective_max_output_tokens),
-                        int(self.profile.max_context_tokens * self.settings.context_emergency_ratio),
+                        max(
+                            1,
+                            self.profile.max_context_tokens
+                            - self.profile.effective_max_output_tokens,
+                        ),
+                        int(
+                            self.profile.max_context_tokens
+                            * self.settings.context_emergency_ratio
+                        ),
                     )
                     target_input = max(1, int(hard_input * (0.5 ** context_recovery_attempts)))
                     request_messages = self._shrink_for_overflow(
                         request_messages, tools, target_input
                     )
                     continue
+                if self._is_param_unsupported(exc) and attempt < 3 and remaining > 0:
+                    self.observer.audit_event(
+                        "model.param_fallback",
+                        model=self.model,
+                        attempt=attempt + 1,
+                        error=str(exc)[:800],
+                    )
+                    text = str(exc).lower()
+                    if any(marker in text for marker in ("reasoning", "thinking")):
+                        self._no_reasoning_effort = True
+                    if any(marker in text for marker in ("image", "vision")):
+                        self._no_vision = True
+                        if request_messages is messages:
+                            request_messages = _strip_images(messages)
+                        else:
+                            request_messages = _strip_images(request_messages)
+                    # If neither flag matched, still drop reasoning effort as a
+                    # safe degradation for unknown 400s mentioning verbosity.
+                    if not self._no_reasoning_effort and not self._no_vision:
+                        self._no_reasoning_effort = True
+                    continue
                 if isinstance(exc, ModelProtocolError) and attempt < 2 and remaining > 0:
-                    # Format error: feed reason back for retry (request-scoped, unarchived).
+                    # Length-truncated tool JSON is not a format error to retry
+                    # blindly; the loop's length hook handles it. Only retry
+                    # genuine non-length protocol failures.
+                    if getattr(exc, "finish_reason", None) in {"length", "max_tokens"}:
+                        self.observer.audit_event(
+                            "model.length_truncated",
+                            model=self.model,
+                            attempt=attempt + 1,
+                            error=str(exc),
+                        )
+                        # Re-raise is not desired; _call_once already returns a
+                        # turn for length. This branch is defensive.
+                        raise
                     self.observer.audit_event(
                         "model.protocol_retry",
                         model=self.model,
@@ -284,7 +381,14 @@ class ModelGateway:
                         },
                     ]
                     continue
-                if attempt == 2 or not self._is_transient(exc) or remaining <= 0:
+                # FIX: a single slow call must NOT be misread as global budget
+                # exhaustion. `remaining` here is the *call* deadline, not the
+                # 6h task budget. Retry transient failures while the global
+                # budget still has time; BudgetExceeded is reserved for the
+                # real task deadline (budget.ensure_active raises it).
+                _global_left = budget.remaining_sec
+                _global_ok = _global_left is None or _global_left > 120
+                if attempt == 3 or not self._is_transient(exc):
                     self.observer.audit_event(
                         "model.error",
                         model=self.model,
@@ -292,10 +396,21 @@ class ModelGateway:
                         error_type=type(exc).__name__,
                         error=str(exc),
                     )
-                    if remaining <= 0 and self._is_transient(exc):
-                        raise BudgetExceeded("Model-call total deadline reached") from exc
+                    if isinstance(exc, TimeoutError) and _global_ok:
+                        # Single-call timeout with global time left:
+                        # retry instead of killing the whole run.
+                        self.observer.audit_event(
+                            "model.timeout_retry",
+                            model=self.model,
+                            attempt=attempt + 1,
+                        )
+                        delay = min(2**attempt, 8, 10)
+                        await asyncio.sleep(delay)
+                        continue
+                    if remaining <= 0 and self._is_transient(exc) and not _global_ok:
+                        raise BudgetExceeded("Task budget exhausted") from exc
                     raise
-                delay = min(2**attempt, 8, remaining)
+                delay = max(1, min(2**attempt, 8, remaining))
                 self.observer.emit(
                     "model.retry",
                     attempt=attempt + 1,
@@ -333,7 +448,7 @@ class ModelGateway:
             "stream_options": {"include_usage": True},
             "max_tokens": self.profile.effective_max_output_tokens,
         }
-        if self.profile.supports_reasoning_effort:
+        if self.profile.supports_reasoning_effort and not self._no_reasoning_effort:
             kwargs["reasoning_effort"] = effort
         if tools:
             kwargs["tools"] = tools
@@ -349,6 +464,7 @@ class ModelGateway:
             tool_parts: dict[int, dict[str, str]] = {}
             finish_reason: str | None = None
             usage = ModelUsage()
+            reasoning_chars = 0
             try:
                 while True:
                     try:
@@ -375,9 +491,49 @@ class ModelGateway:
                         delta = _field(choice, "delta")
                         if delta is None:
                             continue
+                        for reasoning_name in ("reasoning_content", "thinking", "reasoning"):
+                            reasoning_delta = _field(delta, reasoning_name)
+                            if isinstance(reasoning_delta, str) and reasoning_delta:
+                                reasoning_chars += len(reasoning_delta)
                         content = _field(delta, "content")
                         if content:
                             text_parts.append(content)
+                        # Soft reasoning cap (IDE TodoWrite idea): if hidden
+                        # reasoning grows past the cap with no visible output
+                        # and no tool call yet, pause the stream early so the
+                        # loop can nudge "emit a tool now" instead of burning
+                        # the whole call timeout on pure thought. This does
+                        # NOT truncate max_tokens; it only switches the turn
+                        # into a planning pause (finish_reason=reasoning_cap).
+                        if (
+                            reasoning_chars > 60000
+                            and not text_parts
+                            and not tool_parts
+                            and not finish_reason
+                        ):
+                            try:
+                                close_fn = _field(stream, "close")
+                                if close_fn is not None:
+                                    await close_fn()
+                            finally:
+                                pass
+                            self.observer.audit_event(
+                                "model.reasoning_cap",
+                                model=self.model,
+                                reasoning_chars=reasoning_chars,
+                            )
+                            _cap_turn = ModelTurn(
+                                text="",
+                                tool_calls=[],
+                                finish_reason="reasoning_cap",
+                                usage=usage,
+                            )
+                            self.observer.audit_event(
+                                "model.response",
+                                model=self.model,
+                                response=_cap_turn.model_dump(),
+                            )
+                            return _cap_turn
                         for item in _field(delta, "tool_calls", []) or []:
                             index = int(_field(item, "index", 0))
                             part = tool_parts.setdefault(
@@ -398,20 +554,62 @@ class ModelGateway:
                 if close is not None:
                     await close()
 
+        if reasoning_chars:
+            self.observer.emit(
+                "model.reasoning",
+                reasoning_chars=reasoning_chars,
+                finish_reason=finish_reason,
+            )
+            self.observer.audit_event(
+                "model.reasoning",
+                reasoning_chars=reasoning_chars,
+                finish_reason=finish_reason,
+            )
         if finish_reason is None:
             raise IncompleteStream("Model stream missing finish_reason")
+        is_length = finish_reason in {"length", "max_tokens"}
         tool_calls: list[ToolCall] = []
-        for index in sorted(tool_parts):
-            part = tool_parts[index]
-            if not part["id"] or not part["name"]:
-                raise ModelProtocolError("Model tool call missing id or name")
-            try:
-                arguments = json.loads(part["arguments"] or "{}")
-            except json.JSONDecodeError as exc:
-                raise ModelProtocolError("Model tool arguments are not valid JSON") from exc
-            if not isinstance(arguments, dict):
-                raise ModelProtocolError("Model tool arguments must be an object")
-            tool_calls.append(ToolCall(id=part["id"], name=part["name"], arguments=arguments))
+        try:
+            for index in sorted(tool_parts):
+                part = tool_parts[index]
+                if not part["id"] or not part["name"]:
+                    raise ModelProtocolError("Model tool call missing id or name", finish_reason)
+                try:
+                    arguments = json.loads(part["arguments"] or "{}")
+                except json.JSONDecodeError as exc:
+                    raise ModelProtocolError(
+                        "Model tool arguments are not valid JSON", finish_reason
+                    ) from exc
+                if not isinstance(arguments, dict):
+                    raise ModelProtocolError(
+                        "Model tool arguments must be an object", finish_reason
+                    )
+                tool_calls.append(ToolCall(id=part["id"], name=part["name"], arguments=arguments))
+        except ModelProtocolError:
+            if is_length:
+                # Truncated output budget: never fabricate a partial tool call.
+                # Return the length marker so the loop can inject a recovery
+                # prompt instead of treating the turn as a clean stop.
+                turn = ModelTurn(
+                    text="".join(text_parts),
+                    tool_calls=[],
+                    finish_reason=finish_reason,
+                    usage=usage,
+                )
+                self.observer.emit(
+                    "model.completed",
+                    finish_reason=finish_reason,
+                    tool_calls=0,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                )
+                self.observer.audit_event(
+                    "model.response",
+                    model=self.model,
+                    response=turn.model_dump(),
+                )
+                return turn
+            raise
 
         turn = ModelTurn(
             text="".join(text_parts),

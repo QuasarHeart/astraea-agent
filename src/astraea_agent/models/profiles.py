@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from ..config import Settings
@@ -9,18 +10,31 @@ from ..config import Settings
 
 @dataclass(frozen=True, slots=True)
 class ModelProfile:
-    max_context_tokens: int = 65_536
-    max_output_tokens: int = 8_192
-    default_effort: str = "medium"
+    max_context_tokens: int = 131_072
+    max_output_tokens: int = 32_768
+    default_effort: str = "high"
     explicit_cache: bool = False
     # Only send reasoning_effort for models whose official docs explicitly support it,
     # Avoid 400s from unknown parameters on Gemma/Llama-style models.
     supports_reasoning_effort: bool = False
+    supports_vision: bool = True
+    max_output_ceiling: int = 65_536
 
     @property
     def effective_max_output_tokens(self) -> int:
         """Keep output reserve valid for deliberately small/custom context profiles."""
         return min(max(1, self.max_output_tokens), max(1, self.max_context_tokens // 4))
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 def profile_for(model_name: str, settings: Settings) -> ModelProfile:
@@ -32,6 +46,8 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
             default_effort="max",
             explicit_cache=True,
             supports_reasoning_effort=True,
+            supports_vision=True,
+            max_output_ceiling=64_000,
         )
     if "gemini-4-argon" in name:
         return ModelProfile(
@@ -39,20 +55,87 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
             max_output_tokens=65_536,
             default_effort="high",
             supports_reasoning_effort=True,
+            supports_vision=True,
+            max_output_ceiling=65_536,
         )
-    if "gemini" in name:
+    if "gemini-4" in name or "gemini-3" in name or "gemini" in name:
         return ModelProfile(
+            max_context_tokens=1_048_576,
+            max_output_tokens=65_536,
+            default_effort="high",
+            supports_reasoning_effort=True,
+            supports_vision=True,
+            max_output_ceiling=65_536,
+        )
+    if "gpt-oss" in name:
+        return ModelProfile(
+            max_context_tokens=131_072,
             max_output_tokens=32_768,
             default_effort="high",
             supports_reasoning_effort=True,
+            supports_vision=False,
+            max_output_ceiling=32_768,
         )
-    if any(marker in name for marker in ("gpt-oss", "glm", "deepseek", "gpt-6")):
+    if "deepseek" in name:
+        # Server-reported for deepseek-flash (DeepSeek-V4.1-Flash):
+        # context_window=1048576, max_output_tokens=393216,
+        # effort supported levels low/high/max (default high).
+        # Context is opened to the full window; output is capped at 65536
+        # per turn (well below the 393k ceiling) to bound cost/latency.
         return ModelProfile(
+            max_context_tokens=1_048_576,
+            max_output_tokens=65_536,
+            default_effort="high",
+            supports_reasoning_effort=True,
+            supports_vision=True,
+            max_output_ceiling=65_536,
+        )
+    if "glm-5" in name or "glm" in name:
+        return ModelProfile(
+            max_context_tokens=200_000,
             max_output_tokens=32_768,
             default_effort="high",
             supports_reasoning_effort=True,
+            supports_vision=True,
+            max_output_ceiling=32_768,
         )
+    if "llama-4" in name or "llama" in name:
+        return ModelProfile(
+            max_context_tokens=131_072,
+            max_output_tokens=32_768,
+            default_effort="high",
+            supports_reasoning_effort=False,
+            supports_vision=True,
+            max_output_ceiling=32_768,
+        )
+    if "gemma-4" in name or "gemma" in name:
+        return ModelProfile(
+            max_context_tokens=131_072,
+            max_output_tokens=32_768,
+            default_effort="high",
+            supports_reasoning_effort=False,
+            supports_vision=True,
+            max_output_ceiling=32_768,
+        )
+    if "openai-compatible" in name or "compatible" in name:
+        ctx = _env_int("ASTRAEA_MAX_CONTEXT_TOKENS", 131_072)
+        out = _env_int("ASTRAEA_MAX_OUTPUT_TOKENS", settings.max_output_tokens)
+        return ModelProfile(
+            max_context_tokens=ctx,
+            max_output_tokens=out,
+            default_effort="high",
+            supports_reasoning_effort=True,
+            supports_vision=True,
+            max_output_ceiling=65_536,
+        )
+    # Unknown / local model: honor settings but never fall back to tiny windows.
+    ctx = _env_int("ASTRAEA_MAX_CONTEXT_TOKENS", 131_072)
+    out = _env_int("ASTRAEA_MAX_OUTPUT_TOKENS", max(settings.max_output_tokens, 32_768))
     return ModelProfile(
-        max_output_tokens=settings.max_output_tokens,
+        max_context_tokens=ctx,
+        max_output_tokens=out,
         default_effort=settings.reasoning_effort,
+        supports_reasoning_effort=True,
+        supports_vision=True,
+        max_output_ceiling=65_536,
     )

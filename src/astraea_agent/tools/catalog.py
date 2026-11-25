@@ -13,15 +13,21 @@ from .mcp_tools import (
 from .playbook import RECORD_LESSON_SCHEMA, record_lesson
 from .registry import ToolDefinition, ToolRegistry
 from .survey import SURVEY_SCHEMA, survey_repository
+from .vision import VIEW_SCHEMA, view_image
+from .workboard import WORKBOARD_SCHEMA, manage_workboard
 from .workspace import (
     COMMAND_SCHEMA,
+    EDIT_SCHEMA,
     INSPECT_SCHEMA,
     READ_SCHEMA,
+    SEARCH_SCHEMA,
     STATE_SCHEMA,
     WRITE_SCHEMA,
+    edit_file,
     inspect_workspace,
     read_file,
     run_command,
+    search_workspace,
     update_task_state,
     write_file,
 )
@@ -50,9 +56,18 @@ def build_registry() -> ToolRegistry:
     registry.register(
         ToolDefinition(
             "read_file",
-            "Read a text file or binary metadata from the task container",
+            "Read a file with line/page/sheet pagination. Obvious docs extracted. ",
             READ_SCHEMA,
             read_file,
+            "read",
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "view_image",
+            "View an image or PDF page as a multimodal viewport. Crop zoom + grid overlay.",
+            VIEW_SCHEMA,
+            view_image,
             "read",
         )
     )
@@ -65,6 +80,24 @@ def build_registry() -> ToolRegistry:
             WRITE_SCHEMA,
             write_file,
             "write",
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "edit_file",
+            "Apply precise multi-block text replacements without rewriting the whole file.",
+            EDIT_SCHEMA,
+            edit_file,
+            "write",
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "search_workspace",
+            "Search text/code in the workspace, incl. PDFs and Office docs.",
+            SEARCH_SCHEMA,
+            search_workspace,
+            "read",
         )
     )
     registry.register(
@@ -87,6 +120,15 @@ def build_registry() -> ToolRegistry:
     )
     registry.register(
         ToolDefinition(
+            "manage_workboard",
+            "Maintain the engineering workboard: deliverables, constraints, checklist.",
+            WORKBOARD_SCHEMA,
+            manage_workboard,
+            "state",
+        )
+    )
+    registry.register(
+        ToolDefinition(
             "record_lesson",
             "Record an in-task pitfall, root cause, fix, and verification method",
             RECORD_LESSON_SCHEMA,
@@ -102,7 +144,7 @@ def build_registry() -> ToolRegistry:
     registry.register(
         ToolDefinition(
             "mcp_describe",
-            "Get the full schema of a single MCP tool",
+            "Get the full schema of one or more MCP tools",
             MCP_DESCRIBE_SCHEMA,
             mcp_describe,
             "read",

@@ -36,7 +36,29 @@ async def mcp_search(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
 
 
 async def mcp_describe(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
-    tool = ctx.mcp.describe(str(args["server"]), str(args["name"]))
+    server = str(args["server"])
+    names = args.get("names")
+    if names is not None:
+        if not isinstance(names, list) or not names:
+            raise ValueError("names must be a non-empty list")
+        tools = ctx.mcp.describe_batch(server, [str(name) for name in names])
+        return (
+            json.dumps(
+                [
+                    {
+                        "server": tool.server,
+                        "name": tool.name,
+                        "description": tool.description,
+                        "schema": tool.schema,
+                    }
+                    for tool in tools
+                ],
+                ensure_ascii=False,
+                indent=2,
+            ),
+            {"server": server, "names": [str(name) for name in names]},
+        )
+    tool = ctx.mcp.describe(server, str(args["name"]))
     return (
         json.dumps(
             {
@@ -69,8 +91,12 @@ MCP_SEARCH_SCHEMA = _schema(
     [],
 )
 MCP_DESCRIBE_SCHEMA = _schema(
-    {"server": {"type": "string"}, "name": {"type": "string"}},
-    ["server", "name"],
+    {
+        "server": {"type": "string"},
+        "name": {"type": "string"},
+        "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20},
+    },
+    ["server"],
 )
 MCP_CALL_SCHEMA = _schema(
     {

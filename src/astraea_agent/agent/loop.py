@@ -1,35 +1,63 @@
-"""PLE engineering agent main loop."""
+"""PLE engineering agent main loop (single continuous timeline)."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from typing import Any
 
 from ..audit import jsonable
 from ..config import Settings
-from ..context import ContextBuilder, load_prompt
-from ..contracts import TaskEnvelope, ToolCall
+from ..context import ContextBudgetExceeded, ContextBuilder, load_prompt
+from ..contracts import TaskEnvelope, ToolResult
 from ..mcp import MCPClient
 from ..models import ModelGateway, profile_for
 from ..observability import Observer
 from ..ple import PLETransport, TaskCancelled
-from ..runtime import Budget, BudgetExceeded, Phase, TaskKernel
+from ..runtime import (
+    BootstrapProbe,
+    Budget,
+    BudgetExceeded,
+    DeliverableSnapshotManager,
+    DeliverableTracker,
+    Phase,
+    TaskKernel,
+)
 from ..security import RemotePathPolicy
 from ..state import TaskState
 from ..state.brief import TaskBriefStore
 from ..tools import ToolBudget, ToolContext, ToolExecutor
 from ..tools.catalog import build_registry
 from ..tools.workspace import refresh_delivery_metadata
-from ..verification import DeterministicVerifier, ValidationIssue, format_issues
+from ..verification import (
+    ContainerDeterministicGate,
+    DeterministicVerifier,
+    ValidationIssue,
+    format_issues,
+)
 from .loop_helpers import (
     MAX_TOOL_CALLS_PER_TURN,
     append_assistant_turn,
     append_skipped_tool_results,
-    append_tool_result,
+    append_tool_results_batch,
     execute_tool_calls,
 )
-from .planning import PlanningAgent
 from .verifier import Verifier, parse_verdict
+
+_LENGTH_NOTICE = (
+    "[Runtime Notice] Your previous turn hit the single-turn output token limit "
+    "(finish_reason=length) before emitting a complete tool call. Do NOT attempt to derive "
+    "every equation or inline a massive file in a single response. Instead: (1) write a "
+    "Python script in /tmp/astraea_work/ to compute/generate artifacts programmatically "
+    "via run_command, or (2) write/edit files incrementally with write_file/edit_file."
+)
+_EARLY_BASELINE_NOTICE = (
+    "[Milestone Alert] Significant budget elapsed and no deliverable file has been "
+    "created or updated on disk yet under the tracked deliverables. Write an initial "
+    "COMPLETE, schema-valid baseline deliverable first (even with conservative, compliant "
+    "baseline choices), verify it parses cleanly, and then iterate in place."
+)
 
 
 class AgentRunner:
@@ -48,7 +76,6 @@ class AgentRunner:
         self.state = TaskState.from_envelope(envelope)
         self.budget = Budget(envelope.limits.agent_timeout_sec)
         self.kernel = TaskKernel(observer)
-        # Keep the same precedence as ModelGateway to avoid profile/model mismatch.
         model_name = os.environ.get("ASTRAEA_MODEL_NAME") or os.environ.get(
             "MODEL_NAME", "unknown-model"
         )
@@ -76,6 +103,15 @@ class AgentRunner:
         self.brief_store: TaskBriefStore | None = None
         self.last_issues: list[ValidationIssue] = []
         self.model_needs_repair = False
+        self.snapshot: Any = None
+        self._tracker = DeliverableTracker(observer)
+        self._snapshots = DeliverableSnapshotManager(observer)
+        self._gate = ContainerDeterministicGate(observer)
+        self._early_baseline_sent = False
+        self._gate_interceptions = 0
+        self._board_gate_interceptions = 0
+        self._recent_calls: list[tuple[str, str, bool]] = []
+        self._loop_warned = False
 
     async def _report_usage(self, turn: Any) -> None:
         try:
@@ -89,52 +125,73 @@ class AgentRunner:
             self.observer.emit("usage.report_failed")
 
     async def _survey(self) -> None:
+        # Backward-compatible alias (older runners called this survey).
+        await self._bootstrap()
+
+    async def _bootstrap(self) -> None:
         self.kernel.transition(Phase.SURVEY)
-        result = await self.executor.execute(
-            ToolCall(
-                id="survey",
-                name="survey_repository",
-                arguments={"path": ".", "max_depth": 4, "max_entries": 1000},
-            ),
-            self.tool_context,
-        )
-        self.state.archive.append(
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": "survey",
-                        "type": "function",
-                        "function": {
-                            "name": "survey_repository",
-                            "arguments": '{"path": ".", "max_depth": 4, "max_entries": 1000}',
-                        },
-                    }
-                ],
-            }
-        )
-        append_tool_result(self.state.archive, result)
-        self.state.add_evidence(
-            "file",
-            self.envelope.workdir,
-            "Workspace survey complete",
-            content=result.content,
-            metadata={"ok": result.ok},
-        )
-        if self.brief_store is not None:
-            self.brief_store.sync()
         if self.envelope.mcp_servers:
             try:
                 await self.mcp.initialize(self.envelope.mcp_servers)
             except Exception as exc:
                 self.observer.emit("mcp.initialize_failed", error=type(exc).__name__)
                 await self.transport.log("MCP init failed; continuing with file and command tools")
+        probe = BootstrapProbe(self.observer)
+        self.snapshot = await probe.run(self.envelope, self.tool_context)
+        self.snapshot.mcp_catalog_summary = self.mcp.domain_summary()
+        # Turn-0 is frozen: original instruction verbatim + harness map.
+        self.state.archive = [
+            {"role": "user", "content": self.snapshot.render_turn0(self.state.instruction)}
+        ]
+        self.state.add_evidence(
+            "file",
+            self.envelope.workdir,
+            "Bootstrap probe complete",
+            metadata={
+                "tree": len(self.snapshot.tree_lines),
+                "hashes": len(self.snapshot.initial_hashes),
+            },
+        )
+        if self.brief_store is not None:
+            self.brief_store.sync()
+
+    async def _pre_completion_check(self) -> str | None:
+        """Return a blocking reason, or None when the stop may proceed."""
+        audit = await self._tracker.audit(self.state, self.snapshot, self.tool_context)
+        shells = self._tracker.empty_shells(self.state, self.snapshot)
+        issues = DeterministicVerifier().run(self.state)
+        errors = [issue for issue in issues if issue.severity == "error"]
+        blocking: list[str] = []
+        if audit["missing"]:
+            blocking.append(f"Missing deliverables: {', '.join(audit['missing'][:5])}")
+        if shells:
+            shells_text = ", ".join(shells[:5])
+            blocking.append(f"Deliverables unchanged shells: {shells_text}")
+        if not self.state.deliveries:
+            expects_files = any(
+                token in self.state.instruction.lower()
+                for token in (
+                    "submission",
+                    "output/",
+                    "deliver",
+                    "file",
+                    "report",
+                    "model",
+                    "zip",
+                    "memo",
+                )
+            )
+            if expects_files:
+                blocking.append("No deliverable files on disk yet")
+        if errors:
+            blocking.append("Deterministic errors: " + format_issues(errors)[:800])
+        if not blocking:
+            return None
+        return "\n".join(f"- {item}" for item in blocking)
 
     async def _execute_loop(self) -> str:
         prompt = load_prompt("execution")
         last_text = ""
-        successful_tools = 0
         no_progress_turns = 0
         last_snapshot: tuple[int, int, int, int] | None = None
         while (
@@ -149,15 +206,16 @@ class AgentRunner:
                 )
             except ContextBudgetExceeded as exc:
                 self.observer.audit_event(
-                    "context.budget_exceeded", phase=self.kernel.phase.value, error=str(exc)
+                    "context.budget_exceeded",
+                    phase=self.kernel.phase.value,
+                    error=str(exc),
                 )
                 return last_text or str(exc)
-            effort = "high" if self.model_calls < 3 else "medium"
             turn = await self.gateway.call(
                 messages,
                 tools,
                 self.budget,
-                effort=effort,
+                effort=self.profile.default_effort,
                 cancel_event=self.transport.cancelled,
             )
             self.model_calls += 1
@@ -165,18 +223,90 @@ class AgentRunner:
             self.context_builder.note_usage(turn.usage.input_tokens)
             await self._report_usage(turn)
             if turn.finish_reason in {"length", "max_tokens"}:
+                # Do not persist potentially unpaired tool calls from a truncated
+                # assistant response. Preserve any complete visible text only.
                 if turn.text:
                     self.state.archive.append({"role": "assistant", "content": turn.text})
             else:
                 append_assistant_turn(self.state.archive, turn)
             if turn.text:
                 last_text = turn.text
+
+            # Hook 1a: reasoning soft-cap pause (same recovery path as length).
+            if turn.finish_reason == "reasoning_cap":
+                self.state.archive.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[Planning pause] This turn spent too long on hidden reasoning "
+                            "with no tool call. Stop deliberating: call manage_workboard "
+                            "(or the next checklist tool) NOW with what you have, then "
+                            "continue next turn. Do not re-derive the whole design."
+                        ),
+                    }
+                )
+                self.observer.audit_event("execute.reasoning_cap_recovery", turn=self.model_calls)
+                continue
+            # Hook 1: length-truncation recovery (never exit mid-task).
+            if turn.finish_reason in {"length", "max_tokens"}:
+                self.state.archive.append({"role": "user", "content": _LENGTH_NOTICE})
+                self.observer.audit_event("execute.length_recovery", turn=self.model_calls)
+                continue
+
             if not turn.tool_calls:
+                # Hook 3: pre-completion gate (stop with no tools).
+                reason = await self._pre_completion_check()
+                if reason is not None and self._gate_interceptions < 3:
+                    self._gate_interceptions += 1
+                    self.state.archive.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[Pre-completion gate] Stopped before delivery.\n"
+                                f"{reason}\nContinue now: create or fix the listed deliverables, "
+                                "verify them, and only stop when the gate passes."
+                            ),
+                        }
+                    )
+                    self.observer.audit_event("execute.precompletion_blocked", reason=reason[:500])
+                    continue
                 return turn.text or last_text or "Task finished but the model provided no summary"
+
+            # Board-first gate (IDE TodoWrite pattern): the first write/exec tool
+            # is blocked until a workboard/checklist exists, at most 3 times to
+            # avoid deadlock. This forces planning into one short tool call.
+            _WRITE_TOOLS = {"write_file", "edit_file", "run_command"}
+            _board_empty = not (self.state.constraints or self.state.plan)
+            _blocked: list[Any] = []
+            if _board_empty and self._board_gate_interceptions < 3:
+                _blocked = [c for c in turn.tool_calls if c.name in _WRITE_TOOLS]
+            if _blocked:
+                _blocked_ids = {c.id for c in _blocked}
+                self._board_gate_interceptions += 1
+                self.state.archive.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[Board-first gate] Write/exec blocked: call manage_workboard "
+                            "FIRST with deliverables, hard_constraints (with sources) and "
+                            "a 4-7 item checklist in order. You may still read files "
+                            "this turn. Do not reason the whole design in one block."
+                        ),
+                    }
+                )
+                self.observer.audit_event(
+                    "execute.board_first_blocked",
+                    names=[c.name for c in _blocked],
+                )
             budget_remaining = self.settings.max_tool_calls - self.tool_calls
             executable_limit = min(MAX_TOOL_CALLS_PER_TURN, max(0, budget_remaining))
-            executable = turn.tool_calls[:executable_limit]
-            skipped = turn.tool_calls[executable_limit:]
+            _candidates = (
+                [call for call in turn.tool_calls if call.id not in _blocked_ids]
+                if _blocked
+                else list(turn.tool_calls)
+            )
+            executable = _candidates[:executable_limit]
+            skipped = _candidates[executable_limit:]
             self.tool_calls += len(executable)
             results = (
                 await execute_tool_calls(
@@ -185,10 +315,18 @@ class AgentRunner:
                 if executable
                 else []
             )
-            for call, result in zip(executable, results, strict=True):
-                append_tool_result(self.state.archive, result)
-                if result.ok:
-                    successful_tools += 1
+            if _blocked:
+                for call in _blocked:
+                    results.append(
+                        ToolResult(
+                            tool_call_id=call.id,
+                            name=call.name,
+                            ok=False,
+                            content="Blocked by board-first gate; call manage_workboard first.",
+                        )
+                    )
+            append_tool_results_batch(self.state.archive, results)
+            for call, _result in zip(executable, results, strict=True):
                 if call.name == "record_lesson" and self.brief_store is not None:
                     self.brief_store.sync()
             if skipped:
@@ -198,10 +336,56 @@ class AgentRunner:
                     f"At most {MAX_TOOL_CALLS_PER_TURN} tool calls/turn, or tool budget exhausted,"
                     "please batch your calls",
                 )
-            # No-progress detection: converge after rounds with no successful tools
-            # and no new deliveries/evidence/constraints.
+
+            # Hook 4: exact-repetition loop detector.
+            for call, result in zip(executable, results, strict=True):
+                try:
+                    args_hash = hashlib.sha256(
+                        json.dumps(call.arguments, sort_keys=True, ensure_ascii=False).encode()
+                    ).hexdigest()[:12]
+                except Exception:
+                    args_hash = "unhashable"
+                self._recent_calls.append((call.name, args_hash, result.ok))
+            if len(self._recent_calls) > 10:
+                self._recent_calls = self._recent_calls[-10:]
+            if (
+                not self._loop_warned
+                and len(self._recent_calls) >= 3
+                and self._recent_calls[-1] == self._recent_calls[-2] == self._recent_calls[-3]
+                and not self._recent_calls[-1][2]
+            ):
+                self._loop_warned = True
+                self.state.archive.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[Loop detector] Identical failing call repeated 3 times. "
+                            "Strategy: inspect paths and outputs, edit script, or inform "
+                            "the model of the root cause before retrying."
+                        ),
+                    }
+                )
+                self.observer.audit_event("execute.loop_detected")
+            elif (
+                self._loop_warned
+                and len(self._recent_calls) >= 2
+                and self._recent_calls[-1] != self._recent_calls[-2]
+            ):
+                self._loop_warned = False
+
+            # Hook 2: early complete baseline reminder (once).
+            if (
+                not self._early_baseline_sent
+                and self.model_calls >= 35
+                and not self.state.deliveries
+            ):
+                self._early_baseline_sent = True
+                self.state.archive.append({"role": "user", "content": _EARLY_BASELINE_NOTICE})
+                self.observer.audit_event("execute.early_baseline")
+
+            # No-progress detection: generous threshold; only exact stalls count.
             snapshot = (
-                successful_tools,
+                sum(1 for _, _, ok in self._recent_calls if ok) + self.model_calls,
                 len(self.state.deliveries),
                 len(self.state.evidence),
                 len(self.state.constraints),
@@ -225,7 +409,10 @@ class AgentRunner:
 
     async def _verify(self) -> None:
         self.kernel.transition(Phase.VERIFY)
+        await self._snapshots.backup(self.state, self.tool_context)
         self.last_issues = DeterministicVerifier().run(self.state)
+        container_issues = await self._gate.check(self.state, self.tool_context)
+        self.last_issues = [*self.last_issues, *container_issues]
         self.observer.audit_event(
             "verification.deterministic",
             issues=[jsonable(issue) for issue in self.last_issues],
@@ -241,8 +428,6 @@ class AgentRunner:
         )
         model_report = await verifier.run(self.last_issues)
         verdict = parse_verdict(model_report)
-        # No verdict must not default to pass: treat as needs-repair,
-        # bounded by the repair-round cap.
         self.model_needs_repair = verdict is not False
         if verdict is None:
             self.observer.audit_event("verification.verdict_missing")
@@ -340,21 +525,6 @@ class AgentRunner:
         self.brief_store = TaskBriefStore(self.state)
         try:
             await self._survey()
-            self.kernel.transition(Phase.CONTRACT)
-            planner = PlanningAgent(
-                self.state,
-                self.gateway,
-                self.registry,
-                self.tool_context,
-                self.settings,
-                self.observer,
-                self._report_usage,
-            )
-            await planner.build_contract()
-            if self.brief_store is not None:
-                self.brief_store.sync()
-            self.kernel.transition(Phase.PLAN)
-            await planner.build_plan()
             if self.brief_store is not None:
                 self.brief_store.sync()
             self.kernel.transition(Phase.EXECUTE)
@@ -388,6 +558,11 @@ class AgentRunner:
             return self._fallback_summary("Cancelled by evaluator")
         except BudgetExceeded as exc:
             self.observer.audit_event("task.budget_exceeded", error=str(exc))
+            # Restore the last vetted deliverables if a repair left them broken.
+            try:
+                await self._snapshots.restore(self.state, self.tool_context)
+            except Exception:
+                pass
             if self.kernel.phase not in {Phase.CANCELLED, Phase.ABORTED, Phase.DONE}:
                 try:
                     self.kernel.transition(Phase.PACKAGE)
@@ -396,8 +571,6 @@ class AgentRunner:
                     pass
             return self._fallback_summary("Time or call budget exhausted")
         except Exception as exc:
-            # Generic fallback: package existing deliveries, return degraded summary
-            # instead of erroring the whole task.
             self.observer.audit_event(
                 "task.unexpected_error",
                 error_type=type(exc).__name__,

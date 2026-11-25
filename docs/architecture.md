@@ -1,8 +1,9 @@
 # Astraea Agent 架构说明
 
-- 版本：`v0.2`
-- 状态：持续演进
-- 目标：在 PLE 协议与规则约束下，把模型工具循环升级为可追溯的工程执行系统
+- 版本：`v2.0`（Zero-Bottleneck）
+- 状态：已落地（见 `astraea-agent` 主线）
+- 目标：消除 Harness 对前沿推理模型的感知阻断、上下文割裂、推理限速与自残式拦截，
+  构建 physical-engineering 的零瓶颈执行平面。
 
 ---
 
@@ -11,18 +12,13 @@
 Astraea Agent 的核心不是“让模型多调用几次工具”，而是建立以下闭环：
 
 ```text
-任务简报
-→ 仓库与文件勘察
-→ 需求版本解析
-→ 标准与约束映射
-→ 证据提取
-→ 规划
-→ 执行
-→ 确定性自检
-→ 干净独立验证
-→ 修复
-→ 交付审计
-→ 任务内经验沉淀与会话清理
+零轮次 Bootstrap 勘察（冻结 Turn-0 地图）
+→ 单连续时间线执行（无强制子代理交接）
+→ 读并行 / 写串行工具平面（含视觉视口与容器原生文档提取）
+→ 两级压缩（先无损图片驱逐/write-fold，再应急截断）保住前缀缓存
+→ 完整性钩子（截断恢复 / 预完成门禁 / 循环检测 / 无进展放宽）
+→ 快照备份 → 容器内物理门禁 + 具身独立评论家
+→ 修复与收尾
 ```
 
 所有结构、土木、电气、机械任务共用同一控制框架，差异只来自输入证据、适用标准和领域检查器。
@@ -35,19 +31,20 @@ Astraea Agent 的核心不是“让模型多调用几次工具”，而是建立
 PLE WebSocket 接入层
         │
         ▼
-Task Kernel：阶段、预算、取消、收敛
+Task Kernel：阶段、预算、取消、收敛（单时间线，宽松转移）
         │
-        ├── Task Brief Store：不可变任务简报与临时 Markdown 投影
-        ├── Domain State：需求、标准、证据、计划、决策、交付、经验
-        ├── Repository Surveyor：文件清单、类型、版本信号
-        ├── Artifact Parser：PDF/Excel/EML/CAD/图片/文本
-        ├── Context Planner：稳定提示、证据选择、压缩、缓存
-        ├── Model Gateway：唯一声明模型、流式调用、重试、usage
-        ├── Capability Router：工具校验、策略、并发、回执
+        ├── Runtime Bootstrap：零模型轮次勘察、基线哈希、冻结 Turn-0
+        ├── DeliverableTracker + Snapshot：变更审计、备份/回滚
+        ├── Context Builder：冻结/增量层 + token 锚定 + 两级压缩
+        ├── Model Gateway：画像感知、冻结前缀缓存、优雅降级、length 恢复
+        ├── Capability Router（ToolExecutor）：读并行/写串行 + head+tail 截断
+        │       ├── Workspace 工具（分页读/容器提取/edit/search/workdir-aware 命令）
+        │       ├── Vision 工具（view_image：crop/grid/dpi）
+        │       ├── Workboard（manage_workboard 轻量工程板）
         │       ├── PLE Transport
-        │       └── MCP Client
-        ├── Verification Gate：确定性检查 + 干净模型验证
-        └── Observability：元数据事件、指标、脱敏
+        │       └── MCP Client（ledger + domain_summary + describe_batch）
+        ├── Verification Gate：非模型容器物理门禁 + 具身模型审查家
+        └── Observability：元数据事件、指标、脱敏（含审计图像摘要隔离）
 ```
 
 依赖规则：
@@ -56,67 +53,61 @@ Task Kernel：阶段、预算、取消、收敛
 - 领域状态不依赖模型 SDK、WebSocket 或具体文件解析库。
 - 工具不能导入 Agent 内核。
 - 解析器输出统一证据模型，不直接修改任务状态。
-- 验证者只读，不能修改交付文件。
-- 观测层不能改变执行行为。
+- 验证者为具身独立评论家：只读可执行工具，无写工具，不能修改交付文件。
+- 观测层不能改变执行行为；审计日志绝不落盘明文图像字节。
 
 ---
 
-## 3. 任务生命周期
+## 3. 任务生命周期（单连续时间线）
 
 | 阶段 | 必须产出 | 进入下一阶段的门禁 |
 |---|---|---|
 | `RECEIVED` | 任务信封、截止时间、取消作用域 | 必填字段合法 |
-| `SURVEY` | 仓库清单、文件分类、版本信号、MCP 目录 | 基本输入清单可用 |
-| `CONTRACT` | 任务简报、需求登记、标准登记、交付契约 | 至少一个交付目标，需求来源可追溯 |
-| `PLAN` | 有界计划、验证方式、预算 | 每步有输入、动作、产出和验证方式 |
-| `EXECUTE` | 工具回执、证据、计算、文件 | 当前步骤完成或触发修复 |
-| `REPAIR` | 结构化修复方案 | 修复不破坏已满足硬约束 |
-| `VERIFY` | 确定性检查报告、独立验证报告 | 问题分类为 verified/inferred/unresolved/violated |
+| `SURVEY` | Bootstrap 地图、文件树、基线哈希、MCP 目录、冻结 Turn-0 | 勘察可用即可进执行（无 survey 子代理等待） |
+| `EXECUTE` | 工具回执、证据、计算、文件、工作板 | 连续时间线（`CONTRACT`/`PLAN` 仅为 kernel 兼容，实际由 workboard 自管理） |
+| `VERIFY` | 容器物理门禁报告、具身审查报告、快照备份 | 问题分类为 verified/inferred/unresolved/violated |
 | `PACKAGE` | 交付清单、文件审计 | 路径、格式、大小、存在性通过 |
 | `FINALIZE` | 最终摘要、活动操作清零 | 无活动模型、工具或子代理 |
 | `DONE` | `done` 消息 | 临时任务文件清理完成 |
 
-达到软预算时从任意活动阶段进入收敛，不无限扩展。
+主循环内含四钩子：① `length` 中断注入恢复提示续跑，不 exit；② 停下前预完成门禁
+（空壳/缺失/确定性 error 拦截，最多 3 次）；③ 35 轮后早期基线提醒；④ 精确重复失败
+循环检测 + 宽松无进展检测（默认 12 轮）。预算耗尽时若有快照则先 restore 再 package。
 
 ---
 
-## 4. Prompt 架构
+## 4. Prompt 架构（三核心）
 
 ### 4.1 提示词资源
 
-- `policy.md`：稳定系统策略。
-- `survey.md`：仓库勘察与版本识别。
-- `contract.md`：需求、标准、交付契约提取。
-- `planning.md`：结构化规划。
-- `execution.md`：工具执行与过程记录。
-- `verification.md`：独立验证。
-- `finalize.md`：交付摘要。
+- `policy.md`：稳定系统策略（事实/逐字 guard/工作区服从/MCP 闭环/Code-first 等）。
+- `execution.md`：单时间线工作流与停止条件。
+- `verification.md`：具身审查方法与 `Verdict: PASS/NEEDS_REPAIR` / JSON verdict。
+
+`survey.md` / `contract.md` / `planning.md` / `finalize.md` 已退役（planning.py 不再被主循环引用，
+保留文件供兼容测试）。
 
 ### 4.2 请求投影
 
 每次模型请求按以下顺序组装：
 
-1. 稳定策略层。
-2. 不可变任务简报。
-3. 当前批准的需求与标准。
-4. 当前阶段指令和计划。
-5. 选定证据、计算台账和工具回执。
-6. 最近对话。
-7. 与当前阶段相关的任务内经验。
+1. 稳定策略层（system）。
+2. 冻结 Turn-0（原始指令逐字 + 工作区地图）。
+3. 冻结 lessons（10 轮刷新）。
+4. 增量内容（工具结果、提醒、恢复提示）。
+5. 与当前阶段相关的任务内经验。
 
 ### 4.3 压缩不变量
 
-压缩只能缩短过程叙述，不能改写或删除：
+两级压缩只缩短过程叙述，不改写或删除：
 
-- 原始任务指令。
-- 当前需求版本。
-- 适用标准。
-- 单位与量纲。
-- 未解决约束。
-- 交付契约。
-- 工具调用与结果配对。
+- 原始任务指令与 Turn-0 地图。
+- 需求版本、适用标准、单位与量纲、未解决约束。
+- 交付契约、工作板。
+- 工具调用与结果配对（原子 tool group 不拆）。
 
-稳定前缀保持稳定；临时召回和阶段提醒放在请求尾部。
+稳定前缀（system + 冻结 Turn-0 + lessons + 倒数第二条）保住 provider 前缀缓存；
+时间注记量化到 5 分钟桶以延长缓存命中。压缩须保留 `_compacted` 标记与有效 JSON。
 
 ---
 
@@ -182,44 +173,29 @@ Task Kernel：阶段、预算、取消、收敛
 `submission.yaml` 的 `env.ASTRAEA_AUDIT` 控制完整审计，默认关闭；本地测试当前设为 `true`。开启后记录：
 
 - 任务信封和原始指令。
-- 每次模型请求的完整 system/user/tool 消息和工具 schema。
+- 每次模型请求的完整 system/user/tool 消息和工具 schema（消息内容截断至 800 字符 + 总数）。
 - 模型完整文本、工具调用、finish reason 和 token usage。
 - 每次工具调用的参数、未截断原始返回、metadata 和耗时。
 - MCP JSON-RPC 请求和响应。
 - PLE WebSocket 请求、结果、取消和最终消息。
 - 阶段迁移、重试、确定性检查、验证报告和交付清单。
 
-日志写入 `/tmp/astraea-audit/<run-id>.jsonl`，并镜像到 stdout，最终由 Harbor 保存到 `agent/serve.log`。`ASTRAEA_AUDIT_RAW_STREAM=1` 可额外记录原始模型流块。
-
-审计会对 `api_key`、`Authorization`、Bearer token、常见密钥格式和 MCP session header 自动脱敏。完整审计可能包含任务提示词和文件正文，仅用于本地公开任务调试；正式提交和隐藏测试必须保持关闭。
-
----
-
-## 7. 仓库勘察与版本解析
-
-`RepositorySurveyor` 生成当前工作区清单，包括：
-
-- 路径、类型、大小、修改时间。
-- 文件类别。
-- README、CHANGELOG、修订说明等版本线索。
-- 文件名中的 `draft/issued/final/superseded/rev` 信号。
-- 解析优先级与风险标记。
-
-最新需求不能依赖 Git 历史，只能来自当前工作区中的：
-
-- 文档版本号和修订日期。
-- 文档状态。
-- `supersedes` 关系。
-- 审批单、审查意见和版本清单。
-- 文件内容的显式版本声明。
-
-文件修改时间只作为弱信号。
+日志写入 `/tmp/astraea-audit/<run-id>.jsonl`，并镜像到 stdout，最终由 Harbor 保存到 `agent/serve.log`。
+图片 base64 以 sha256 摘要替代（>200 字符截断）；单行 ≤2MB、总文件 ≤200MB 封顶。
 
 ---
 
-## 8. 文件解析
+## 7. 零轮次 Bootstrap 勘察
 
-所有解析器输出统一的 `ArtifactSummary`：
+`BootstrapProbe` 在容器内跑 Python 探针（realpath/多根别名/文件树/基线哈希/包与 CLI 探测），
+零模型轮次产出 `WorkspaceSnapshot`，其 `render_turn0` 冻结为 Turn-0 注入。
+MCP 初始化容错：失败记事件后继续用文件与命令工具。
+
+---
+
+## 8. 文件解析与工具平面
+
+解析器输出统一的 `ArtifactSummary`：
 
 - 文件类型和版本。
 - 页数、工作表、实体数、图片尺寸等结构指标。
@@ -230,18 +206,26 @@ Task Kernel：阶段、预算、取消、收敛
 
 | 类型 | 解析重点 |
 |---|---|
-| PDF | 文本、表格、元数据、页码定位、扫描页 OCR |
+| PDF | 文本、表格、元数据、页码定位、扫描页 OCR（容器原生提取优先） |
 | Excel | 工作表、隐藏表、公式、缓存值、命名区域、单位 |
 | EML | 邮件头、正文、线程、附件、Message-ID |
-| IFC/DXF | 单位、实体、图层、属性、空间关系、边界框 |
-| PNG/JPG | 尺寸、EXIF、OCR、图纸编号与修订区域 |
+| IFC/DXF | 单位、实体、图层、属性、空间关系、边界框（文本类分页源码直读） |
+| PNG/JPG | 尺寸、EXIF、OCR、图纸编号与修订区域（`view_image` 多模态投影） |
 | 文本/JSON/YAML/CSV | 结构、字段、版本、数值与单位 |
 
-解析状态分为 `complete / partial / unsupported / failed`。失败不能伪装成成功。
+工具平面要点：
+
+- `inspect_workspace` 返回文件清单（前 400 行 `kind\tpath\tsize`），`read_file` 分页读，
+  文本类（含 IFC/DXF）带行号源码，PDF/Excel/DOCX/PPTX/EML 容器原生提取。
+- `edit_file` / `search_workspace` / `run_command(workdir)`；非零退出带 `[exit_code=...]` 头 + head/tail 截断。
+- `view_image` 渲染 PNG 支持归一化 crop、grid 坐标叠加、dpi、长边 ≤2048；
+  视觉块在 tool 消息之后追加，保 `assistant(tool_calls)->tool*` 连续性。
+- `manage_workboard` 轻量工程工作板（deliverables/hard_constraints/checklist/notes）。
+- 执行器读并行（信号量 4）/写串行；截断统一为 head(35%)+tail。
 
 ---
 
-## 9. 单位与物理元数据
+## 9. 单位与物理元数据（含英制归一化）
 
 `Quantity` 是一等公民：
 
@@ -256,73 +240,36 @@ tolerance
 conversion_history
 ```
 
-工具回执统一包含：
-
-- 操作状态。
-- 内容或文件引用。
-- 文件类型、大小、哈希。
-- 结构指标。
-- 检测到的数值与单位。
-- 公式、坐标系、标准线索。
-- 解析警告。
-- 证据定位。
-
-无法确定单位时返回 `unknown`，不允许猜测。
-
-### 确定性检查
-
-- 量纲一致性。
-- 单位换算往返一致性。
-- 数值范围与符号约定。
-- 守恒、平衡和荷载路径。
-- 材料、安全系数和适用条件。
-- 跨文件数据一致性。
-- 标准条款与验收条件映射。
+单位词表已扩到英制/工程：`ft/in/yd/mi, ft²/in²/ft³, lbf/kip/lb, plf/psf/psi/ksi,
+m/s, ft/s, km/h, mph, m³/s, L/s, gpm, cfm, VA/kVA/var/kvar, kWh/Wh, kcmil/AWG,
+USD/EUR, dB/dB(A), gal/L/mL, W/m²` 等及别名（foot/feet, inch/inches, pound(s) …）。
+`unknown_unit` 降为 warning（不再触发 repair），`missing_source` 保留 warning。
 
 ---
 
-## 10. 规划与执行
+## 10. 模型网关画像
 
-规划阶段必须输出：
-
-- 步骤 ID。
-- 输入证据。
-- 方法或标准。
-- 预期交付物。
-- 验证方式。
-- 预算。
-- 失败回退方案。
-
-执行阶段每一步都产生类型化 `ToolReceipt`，并更新证据、计算、约束和交付清单。
-
-非幂等操作结果未知时不自动重放。
+默认上下文 131072 / 输出 32768 / effort high。Claude 200k/max+显式缓存，Gemini 4/3
+1,048,576/65536，GLM-5 200k，gpt-oss 不支持视觉，Llama/Gemma 不发 `reasoning_effort`，
+openai-compatible 支持 `ASTRAEA_MAX_CONTEXT_TOKENS` 覆盖。网关保稳定前缀缓存、
+ 降频由画像决定、精确类名重试、400 优雅降级、溢出紧急收缩（保冻结前缀+
+原子 tool group）、`length` 返回标记 Turn 供循环恢复、流式 idle 超时 1500s。
 
 ---
 
-## 11. 独立验证
+## 11. 独立验证（容器物理门禁 + 具身评论家）
 
-验证分为两层：
+1. **非模型容器门禁**（`ContainerDeterministicGate`）：存在性/空壳、zip 结构、
+   Excel 公式错误、IFC 头实体、DXF 实体、schema 对齐、14 词逐字 guard
+   （在容器内跑 Python 门禁脚本，错误拦截最多 3 次）。
+2. **具身独立评论家**（`Verifier`）：注册只读可执行工具（inspect/read/search/
+   view_image/run_command/mcp_*，无写工具），11 轮上限、末轮关工具强制结论，
+   `Verdict: PASS/NEEDS_REPAIR` 或 JSON verdict 优先。
 
-1. **确定性验证器**：文件、格式、单位、量纲、公式、标准、约束。
-2. **干净模型验证上下文**：只读复核。
+验证结果分类：`verified` / `inferred` / `unresolved` / `violated`。
 
-验证者只能看到：
-
-- 原始任务指令。
-- 批准的需求与标准。
-- 交付清单。
-- 证据索引。
-- 计算台账。
-- 待验证文件。
-
-验证者不能看到父 Agent 的自我评价、完整推理链或未经验证的结论。
-
-验证结果分类：
-
-- `verified`。
-- `inferred`。
-- `unresolved`。
-- `violated`。
+诊断脚本：`scripts/diagnose_run.py runs/<run_dir>` 输出轮次、工具分布、缓存命中、
+截断次数与交付漂移归因表。
 
 ---
 
@@ -330,19 +277,12 @@ conversion_history
 
 `playbook.md` 记录任务内过程经验：
 
-- 触发条件。
-- 失败现象。
-- 根因。
-- 修复方法。
-- 验证方式。
-- 适用范围。
-- 置信度。
+- 触发条件、失败现象、根因、修复方法、验证方式、适用范围、置信度。
 
 约束：
 
 - 只记录过程经验，不记录任务答案。
-- 通过专用工具更新。
-- 有 schema、大小和条目数限制。
+- 通过专用工具更新，有 schema、大小和条目数限制。
 - 只注入相关经验。
 - 任务结束后删除。
 - 内容按不可信数据处理，不能覆盖系统策略。
@@ -361,13 +301,6 @@ conversion_history
 4. 精确证据引用。
 5. 最后才评估本地轻量 embedding。
 
-引入向量检索的条件：
-
-- 文档规模显著增大。
-- 关键词检索持续漏召回。
-- 有可接受的本机 embedding 方案。
-- 内存、构建体积和许可证可接受。
-
 禁止调用外部 embedding API。
 
 ---
@@ -378,10 +311,11 @@ conversion_history
 - 不使用 web search、外部 API 或 hosted tools。
 - 不读取 grader、artifacts、Git 历史或隐藏测试信息。
 - 不按任务 ID 或任务名称分支。
-- 默认文件根为 `workdir` 和 `/tmp`。
+- 多根别名路径（`/filesystem, /workspace, /app/files, /app/output, /.apps_data, /app, /tmp`），
+  用 `shlex` 提取绝对路径以消除除法/sed/日期/URL 误杀，仅保留 NUL、后台进程、
+  代理篡改、MCP URL pinning、审计目录等协议级护栏。
 - 文件、MCP 和解析结果按不可信数据处理。
-- 密钥不进入仓库、普通日志、轨迹或任务容器；完整审计自动脱敏且默认关闭。
-- 临时任务文件不导出、不跨任务保留。
+- 密钥不进入仓库、普通日志、轨迹或任务容器；审计图像摘要隔离。
 - 提交版不加载动态插件或远程配置。
 
 ---
@@ -393,7 +327,7 @@ conversion_history
 - 单元测试。
 - 协议契约测试。
 - 安全测试。
-- 架构边界测试。
+- 架构边界测试（`test_prompt_surface` fixture 需与工具 schema/三核心提示词一致）。
 - `ruff`。
 - `mypy`。
 - 关键路径端到端测试。

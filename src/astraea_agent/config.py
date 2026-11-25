@@ -11,22 +11,22 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class Settings:
-    max_model_calls: int = 80
-    max_tool_calls: int = 240
-    max_repair_rounds: int = 3
-    max_no_progress_turns: int = 6
+    max_model_calls: int = 400
+    max_tool_calls: int = 1200
+    max_repair_rounds: int = 2
+    max_no_progress_turns: int = 12
     model_call_timeout_sec: int = 900
-    stream_idle_timeout_sec: int = 600
-    summary_timeout_sec: int = 90
-    max_output_tokens: int = 8192
-    context_soft_ratio: float = 0.65
+    stream_idle_timeout_sec: int = 300
+    summary_timeout_sec: int = 120
+    max_output_tokens: int = 32768
+    context_soft_ratio: float = 0.78
     context_emergency_ratio: float = 0.85
-    context_target_ratio: float = 0.40
-    max_inflight_requests: int = 4
+    context_target_ratio: float = 0.45
+    max_inflight_requests: int = 6
     max_read_concurrency: int = 4
-    max_tool_output_chars: int = 65_536
-    max_final_message_chars: int = 65_536
-    reasoning_effort: str = "medium"
+    max_tool_output_chars: int = 131_072
+    max_final_message_chars: int = 131072
+    reasoning_effort: str = "high"
     verification_enabled: bool = True
     audit_enabled: bool = False
     audit_raw_stream: bool = False

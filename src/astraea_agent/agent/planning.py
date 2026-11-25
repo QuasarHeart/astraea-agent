@@ -60,18 +60,24 @@ class PlanningAgent:
         ]
         last_text = ""
         for _ in range(max_calls):
+            tools = self.registry.schemas()
             try:
-                messages = self.context_builder.compact(self.state, messages)
+                messages = self.context_builder.compact(self.state, messages, tools=tools)
                 turn = await self.gateway.call(
                     messages,
-                    self.registry.schemas(),
+                    tools,
                     self.context.budget,
                     effort="high",
                     cancel_event=self.context.transport.cancelled,
                 )
             except BudgetExceeded:
                 break
+            self.context_builder.note_usage(turn.usage.input_tokens)
             await self.usage_callback(turn)
+            if turn.finish_reason in {"length", "max_tokens"}:
+                if turn.text:
+                    messages.append({"role": "assistant", "content": turn.text})
+                break
             append_assistant_turn(messages, turn)
             if turn.text:
                 last_text = turn.text

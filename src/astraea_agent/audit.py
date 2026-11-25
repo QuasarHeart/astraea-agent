@@ -1,7 +1,8 @@
-"""Full audit log for local debugging."""
+"""Full audit log for local debugging (bounded, image-redacted)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -32,11 +33,21 @@ _SECRET_PATTERNS = (
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
 )
 
+_MAX_AUDIT_BYTES = 200 * 1024 * 1024
+_IMAGE_RE = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
+
 
 def _redact_text(value: str) -> str:
     for pattern in _SECRET_PATTERNS:
         value = pattern.sub("[REDACTED]", value)
-    return value
+
+    def _image_stub(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        # Never log megabytes of pixels; keep a fingerprint stub instead.
+        digest = hashlib.sha256(raw.encode("ascii", errors="ignore")).hexdigest()[:12]
+        return f"<image_b64 sha256={digest} bytes={len(raw)}>"
+
+    return _IMAGE_RE.sub(_image_stub, value)
 
 
 def redact(value: Any) -> Any:
@@ -46,6 +57,9 @@ def redact(value: Any) -> Any:
             lowered = str(key).lower()
             if lowered in _SENSITIVE_KEYS or lowered.endswith("_api_key"):
                 cleaned[str(key)] = "[REDACTED]"
+            elif lowered == "image_b64" and isinstance(item, str) and len(item) > 200:
+                digest = hashlib.sha256(item.encode("ascii", errors="ignore")).hexdigest()[:12]
+                cleaned[str(key)] = f"<image_b64 sha256={digest} bytes={len(item)}>"
             else:
                 cleaned[str(key)] = redact(item)
         return cleaned
@@ -71,7 +85,7 @@ def jsonable(value: Any) -> Any:
 
 
 class AuditLogger:
-    """Write temp JSONL and mirror to stdout for Harbor serve.log capture."""
+    """Write temp JSONL and mirror to stdout for serve.log capture."""
 
     def __init__(
         self,
@@ -81,8 +95,6 @@ class AuditLogger:
     ) -> None:
         self.run_id = run_id
         self.enabled = enabled
-        # Defaults to the serve-container /tmp, but ASTRAEA_AUDIT_DIR can move it elsewhere;
-        # Task-container /tmp and serve-container /tmp are different filesystems.
         audit_dir = os.environ.get("ASTRAEA_AUDIT_DIR")
         self.path = (
             path or Path(audit_dir) / f"{run_id}.jsonl"
@@ -100,15 +112,43 @@ class AuditLogger:
             return
         try:
             with self._lock:
+                if self.path.exists() and self.path.stat().st_size > _MAX_AUDIT_BYTES:
+                    return
                 self._sequence += 1
+                payload = redact(jsonable(data))
+                # Keep per-event lines bounded; large histories are already
+                # visible incrementally across turns.
+                if name == "model.request" and "request" in payload:
+                    request: Any = payload["request"]
+                    if isinstance(request, dict) and isinstance(request.get("messages"), list):
+                        # Summarize incremental growth instead of re-dumping prefix.
+                        messages = request["messages"]
+                        request["messages"] = [
+                            {
+                                **m,
+                                "content": (
+                                    str(m.get("content"))[:800]
+                                    if isinstance(m.get("content"), str)
+                                    and len(str(m.get("content", ""))) > 800
+                                    else m.get("content")
+                                ),
+                            }
+                            if isinstance(m, dict)
+                            else m
+                            for m in messages
+                        ]
+                        request["messages_total"] = len(messages)
+                        payload["request"] = request
                 record = {
                     "seq": self._sequence,
                     "ts": time.time(),
                     "run_id": self.run_id,
                     "event": name,
-                    "data": redact(jsonable(data)),
+                    "data": payload,
                 }
                 line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+                if len(line.encode("utf-8")) > 2 * 1024 * 1024:
+                    line = line[: 2 * 1024 * 1024] + " ...[audit line truncated]"
                 with self.path.open("a", encoding="utf-8") as handle:
                     handle.write(line + "\n")
                 logger.info("ASTRAEA_AUDIT=%s", line)

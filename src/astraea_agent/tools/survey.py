@@ -92,11 +92,15 @@ async def survey_repository(args: dict[str, Any], ctx: ToolContext) -> tuple[str
     for entry in entries:
         counts[entry.kind] = counts.get(entry.kind, 0) + 1
     version_candidates = [entry.path for entry in entries if entry.version_signals]
+    listing = [f"{entry.kind}\t{entry.path}\t{entry.size} bytes" for entry in entries[:400]]
     summary = [
         f"Repository entries: {len(entries)}",
         f"Type counts: {counts}",
         f"Version clues: {len(version_candidates)}",
         *[f"version_signal: {path}" for path in version_candidates[:50]],
+        "File listing (first 400):",
+        *listing,
+        *[f"... and {len(entries) - 400} more entries" if len(entries) > 400 else ""],
     ]
     return "\n".join(summary), {
         "entries": len(entries),

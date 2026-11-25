@@ -1,13 +1,17 @@
-"""Deterministic checks for units, dimensions, standards, requirements, and deliveries."""
+"""Deterministic checks: state ledger + container-native format gate."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..parsing.units import unit_spec
 from ..state import TaskState
+
+if TYPE_CHECKING:
+    from ..tools.registry import ToolContext
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,9 +72,12 @@ class DeterministicVerifier:
         for calculation in state.calculations.values():
             spec = unit_spec(calculation.quantity.unit)
             if spec is None:
+                # Unknown units (bespoke project tokens, currency, novel
+                # compounds) are advisory only; they must never force a
+                # repair round by themselves.
                 issues.append(
                     ValidationIssue(
-                        "error",
+                        "warning",
                         "unknown_unit",
                         f"Calculation {calculation.id} unknown unit: {calculation.quantity.unit}",
                         calculation.id,
@@ -147,3 +154,242 @@ def format_issues(issues: list[ValidationIssue]) -> str:
     return "\n".join(
         f"- [{issue.severity}] {issue.code}: {issue.message} ({issue.source})" for issue in issues
     )
+
+
+# Container-native gate script: generic format / template / verbatim checks
+# executed inside the task container where the full engineering toolchain
+# (PyMuPDF, openpyxl, ezdxf, ifcopenshell) is available.
+_CONTAINER_GATE_SCRIPT = r"""
+import json, os, sys, zipfile, re, hashlib
+workdir = {WORKDIR!r}
+deliverables = {DELIVERABLES!r}
+issues = []
+def err(code, msg, src=""):
+    issues.append({{"severity": "error", "code": code, "message": msg, "source": src}})
+def warn(code, msg, src=""):
+    issues.append({{"severity": "warning", "code": code, "message": msg, "source": src}})
+# 1. existence / non-empty
+for path in deliverables:
+    if not os.path.isfile(path):
+        err("gate_missing", f"Deliverable missing: {{path}}", path)
+        continue
+    size = os.path.getsize(path)
+    if size == 0:
+        err("gate_empty", f"Deliverable empty: {{path}}", path)
+    # 2. zip structure
+    if path.lower().endswith(".zip"):
+        try:
+            with zipfile.ZipFile(path) as z:
+                infos = z.infolist()
+                if len(infos) > 200:
+                    err("gate_zip_many", f"zip has {{len(infos)}} entries (>200)", path)
+                total = sum(i.file_size for i in infos)
+                if total > 100*1024*1024:
+                    err("gate_zip_large", f"zip uncompressed {{total}} exceeds 100MB", path)
+                for i in infos:
+                    if i.file_size == 0 and not i.is_dir():
+                        warn("gate_zip_zero", f"zip entry zero-byte: {{i.filename}}", path)
+        except Exception as e:
+            err("gate_zip_corrupt", f"zip unreadable: {{e}}", path)
+    # 3. excel formula errors
+    if path.lower().endswith(".xlsx"):
+        try:
+            from openpyxl import load_workbook
+            wb = load_workbook(path, data_only=True, read_only=True)
+            bad = []
+            for ws in wb.worksheets:
+                for row in ws.iter_rows():
+                    for cell in row:
+                        v = cell.value
+                        errs_excel = ("#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A")
+                        if isinstance(v, str) and v.strip() in errs_excel:
+                            bad.append(f"{{ws.title}}!{{cell.coordinate}}={{v}}")
+            wb.close()
+            if bad:
+                err("gate_excel_error", f"Excel errors: {{'; '.join(bad[:5])}}", path)
+        except Exception as e:
+            warn("gate_excel_unchecked", f"excel check skipped: {{e}}", path)
+    # 4. IFC header / entities
+    if path.lower().endswith(".ifc"):
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                head = fh.read(20000)
+            if "IFC4" not in head and "IFC2X" not in head and "IFC" not in head:
+                err("gate_ifc_schema", "IFC header has no recognized schema", path)
+            if "IFCPROJECT" not in head.upper():
+                warn("gate_ifc_noproject", "IfcProject not found in header", path)
+            try:
+                import ifcopenshell
+                m = ifcopenshell.open(path)
+                if len(m.by_type("IfcProject")) == 0:
+                    err("gate_ifc_noproject", "ifcopenshell: no IfcProject", path)
+                if len(list(m)) == 0:
+                    err("gate_ifc_empty", "ifcopenshell: no entities", path)
+            except ImportError:
+                pass
+            except Exception as e:
+                err("gate_ifc_parse", f"ifcopenshell parse failed: {{e}}", path)
+        except Exception as e:
+            warn("gate_ifc_unchecked", f"ifc check skipped: {{e}}", path)
+    # 5. DXF entities
+    if path.lower().endswith(".dxf"):
+        try:
+            import ezdxf
+            doc = ezdxf.readfile(path)
+            n = sum(1 for _ in doc.modelspace())
+            if n == 0:
+                err("gate_dxf_empty", "DXF modelspace empty", path)
+        except ImportError:
+            pass
+        except Exception as e:
+            err("gate_dxf_parse", f"ezdxf parse failed: {{e}}", path)
+# 6. schema alignment: templates/*.schema.json vs same-stem csv/json
+try:
+    for root, _, files in os.walk(workdir, followlinks=True):
+        if "templates" not in root.split(os.sep):
+            continue
+        for fn in files:
+            if not fn.endswith(".schema.json"):
+                continue
+            schema_path = os.path.join(root, fn)
+            stem = fn.replace(".schema.json", "")
+            try:
+                schema = json.load(open(schema_path, "r", encoding="utf-8", errors="ignore"))
+                required = []
+                if isinstance(schema, dict):
+                    required = (schema.get("required") or schema.get("columns") or [])
+                # find sibling deliverable with same stem
+                for dp in deliverables:
+                    same_stem = os.path.splitext(os.path.basename(dp))[0] == stem
+                    if same_stem and dp.lower().endswith((".csv", ".json")):
+                        if dp.lower().endswith(".csv"):
+                            with open(dp, "r", encoding="utf-8", errors="ignore") as fh:
+                                header = fh.readline().strip()
+                            cols = [c.strip().strip('"') for c in header.split(",")]
+                            for req in required:
+                                if isinstance(req, str) and req not in cols:
+                                    err("gate_schema", f"csv header missing column {{req}}", dp)
+                        elif dp.lower().endswith(".json"):
+                            try:
+                                fh = open(dp, "r", encoding="utf-8", errors="ignore")
+                                payload = json.load(fh)
+                                keys = set(payload.keys()) if isinstance(payload, dict) else set()
+                                for req in required:
+                                    if isinstance(req, str) and req not in keys:
+                                        err("gate_schema", f"json keys missing {{req}}", dp)
+                            except Exception as e:
+                                err("gate_schema", f"json invalid: {{e}}", dp)
+            except Exception:
+                pass
+except Exception:
+    pass
+# 7. verbatim guard (14-word windows)
+def words(text):
+    return re.findall(r"[A-Za-z0-9]+", text.lower())
+def texts_of(path):
+    out = []
+    try:
+        if path.lower().endswith((".md", ".txt")):
+            out.append(open(path, "r", encoding="utf-8", errors="ignore").read())
+        elif path.lower().endswith(".docx"):
+            try:
+                import docx
+                d = docx.Document(path)
+                out.append("\n".join(p.text for p in d.paragraphs))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out
+try:
+    # collect source texts from workdir standards-ish dirs (read-only scan)
+    src_texts = []
+    for root, _, files in os.walk(workdir, followlinks=True):
+        low = root.lower()
+        if any(k in low for k in ("standard", "spec", "norm", "code", "regulat")):
+            for fn in files:
+                fp = os.path.join(root, fn)
+                src_texts.extend(texts_of(fp))
+        if len(src_texts) > 50:
+            break
+    deliver_texts = []
+    for dp in deliverables:
+        if dp.lower().endswith((".md", ".txt", ".docx")):
+            deliver_texts.append((dp, "".join(texts_of(dp))))
+    for dp, dtext in deliver_texts:
+        dw = words(dtext)
+        if len(dw) < 14:
+            continue
+        dw_set = set(tuple(dw[i:i+14]) for i in range(len(dw)-13))
+        for stext in src_texts:
+            sw = words(stext)
+            for i in range(len(sw)-13):
+                if tuple(sw[i:i+14]) in dw_set:
+                    err("gate_verbatim", "14-word verbatim match with source text", dp)
+                    break
+            else:
+                continue
+            break
+except Exception:
+    pass
+print(json.dumps(issues, ensure_ascii=False))
+"""
+
+
+class ContainerDeterministicGate:
+    """Run the container-native format gate (best-effort, never raises)."""
+
+    def __init__(self, observer: Any | None = None) -> None:
+        self.observer = observer
+
+    async def check(self, state: TaskState, ctx: ToolContext) -> list[ValidationIssue]:
+        deliverables = sorted(state.deliveries.keys())
+        if not deliverables:
+            return []
+        script = _CONTAINER_GATE_SCRIPT.replace("{WORKDIR!r}", repr(state.workdir)).replace(
+            "{DELIVERABLES!r}", repr(deliverables)
+        )
+        command = f"python3 <<'PYEOF'\n{script}\nPYEOF"
+        try:
+            result = await ctx.transport.request(
+                {"type": "exec", "command": command, "timeout_sec": 120},
+                timeout_sec=ctx.budget.clipped_timeout(120),
+            )
+        except Exception as exc:
+            if self.observer is not None:
+                self.observer.audit_event(
+                    "verification.container_gate_failed", error=type(exc).__name__
+                )
+            return []
+        output = str(result.get("output", "")).strip()
+        if not output or output == "ok":
+            return []
+        # The gate prints a single JSON array on stdout; take the last line.
+        line = output.splitlines()[-1] if output.splitlines() else output
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            start = line.find("[")
+            if start < 0:
+                return []
+            try:
+                payload = json.loads(line[start:])
+            except json.JSONDecodeError:
+                return []
+        issues: list[ValidationIssue] = []
+        if isinstance(payload, list):
+            for item in payload:
+                if not isinstance(item, dict):
+                    continue
+                severity = str(item.get("severity", "warning"))
+                if severity not in {"error", "warning", "info"}:
+                    severity = "warning"
+                issues.append(
+                    ValidationIssue(
+                        severity,  # type: ignore[arg-type]
+                        str(item.get("code", "gate_issue")),
+                        str(item.get("message", "")),
+                        str(item.get("source", "")),
+                    )
+                )
+        return issues

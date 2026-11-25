@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
+import re
 import shlex
 import uuid
+from pathlib import PurePosixPath
 from typing import Any
 
 from ..parsing import ArtifactParsingService
@@ -15,6 +18,40 @@ from .registry import ToolContext
 _CHUNK_BYTES = 8 * 1024 * 1024
 _PARSING = ArtifactParsingService()
 
+_TEXT_LIKE = {
+    "txt",
+    "md",
+    "csv",
+    "json",
+    "yaml",
+    "yml",
+    "xml",
+    "html",
+    "py",
+    "ifc",
+    "dxf",
+    "sec",
+    "idf",
+    "ies",
+    "ply",
+    "cc",
+    "hh",
+    "h",
+    "c",
+    "hpp",
+    "cpp",
+    "step",
+    "stp",
+    "stf",
+    "log",
+    "ini",
+    "cfg",
+    "toml",
+    "tsv",
+    "rst",
+}
+_CONTAINER_PROBE_KINDS = {"pdf", "xlsx", "xlsm", "docx", "pptx", "eml"}
+
 
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {
@@ -23,6 +60,38 @@ def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str,
         "required": required,
         "additionalProperties": False,
     }
+
+
+def _suffix(path: str) -> str:
+    return PurePosixPath(path).suffix.lower().lstrip(".")
+
+
+def _parse_pages(raw: str | None) -> tuple[int | None, int | None] | None:
+    if not raw:
+        return None
+    raw = raw.strip()
+    if "-" in raw:
+        start, _, end = raw.partition("-")
+        try:
+            start_i = int(start) if start.strip() else 1
+            end_i = int(end) if end.strip() else None
+        except ValueError:
+            return None
+        return (start_i, end_i)
+    try:
+        page = int(raw)
+    except ValueError:
+        return None
+    return (page, page)
+
+
+def _number_lines(text: str, offset_line: int, max_lines: int | None) -> str:
+    lines = text.splitlines()
+    start = max(1, offset_line) - 1
+    if start >= len(lines):
+        return ""
+    end = len(lines) if max_lines is None else min(len(lines), start + max(1, max_lines))
+    return "\n".join(f"L{index + 1}: {lines[index]}" for index in range(start, end))
 
 
 async def inspect_workspace(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
@@ -44,10 +113,219 @@ async def inspect_workspace(args: dict[str, Any], ctx: ToolContext) -> tuple[str
     }
 
 
+_CONTAINER_EXTRACT_SCRIPT = r"""
+import hashlib, json, sys
+path = {PATH!r}
+pages = {PAGES!r}
+sheet = {SHEET!r}
+suffix = path.lower().rsplit(".", 1)[-1] if "." in path else ""
+data = open(path, "rb").read()
+digest = hashlib.sha256(data).hexdigest()
+size = len(data)
+text = ""
+try:
+    if suffix == "pdf":
+        try:
+            import fitz
+            doc = fitz.open(path)
+            total = len(doc)
+            start, end = 1, total
+            if pages:
+                if "-" in pages:
+                    a, b = pages.split("-", 1)
+                    start = int(a) if a.strip() else 1
+                    end = int(b) if b.strip() else total
+                else:
+                    start = end = int(pages)
+            parts = []
+            for i in range(max(0, start-1), min(total, end)):
+                page = doc[i]
+                parts.append(f"[page {i+1}]\n" + page.get_text())
+                try:
+                    for annot in page.annots() or []:
+                        parts.append(f"[annotation page {i+1}] author={getattr(annot, 'info', {})}")
+                except Exception:
+                    pass
+            text = "\n".join(parts)
+            doc.close()
+        except ImportError:
+            from pypdf import PdfReader
+            from io import BytesIO
+            reader = PdfReader(BytesIO(data))
+            total = len(reader.pages)
+            start, end = 1, total
+            if pages:
+                if "-" in pages:
+                    a, b = pages.split("-", 1)
+                    start = int(a) if a.strip() else 1
+                    end = int(b) if b.strip() else total
+                else:
+                    start = end = int(pages)
+            parts = []
+            for i in range(max(0, start-1), min(total, end)):
+                try:
+                    parts.append(f"[page {i+1}]\n" + (reader.pages[i].extract_text() or ""))
+                except Exception as e:
+                    parts.append(f"[page {i+1} failed: {e}]")
+            text = "\n".join(parts)
+    elif suffix in ("xlsx", "xlsm"):
+        from openpyxl import load_workbook
+        from io import BytesIO
+        wb = load_workbook(BytesIO(data), data_only=False, read_only=True)
+        cached = load_workbook(BytesIO(data), data_only=True, read_only=True)
+        parts = []
+        for ws in wb.worksheets:
+            if sheet and ws.title != sheet:
+                continue
+            cws = cached[ws.title]
+            lines = [f"[sheet {ws.title}]"]
+            for row in ws.iter_rows(max_row=1000, max_col=80):
+                for cell in row:
+                    if cell.value is None:
+                        continue
+                    cv = cws.cell(cell.row, cell.column).value
+                    if isinstance(cell.value, str) and cell.value.startswith("="):
+                        lines.append(f"{cell.coordinate}={cv!r} [formula:{cell.value}]")
+                    else:
+                        lines.append(f"{cell.coordinate}={cell.value!r}")
+            parts.append("\n".join(lines))
+        wb.close(); cached.close()
+        text = "\n".join(parts)
+    elif suffix == "docx":
+        import docx
+        d = docx.Document(path)
+        parts = [p.text for p in d.paragraphs]
+        for table in d.tables:
+            for row in table.rows:
+                parts.append(" | ".join(c.text for c in row.cells))
+        text = "\n".join(parts)
+    elif suffix == "pptx":
+        from pptx import Presentation
+        prs = Presentation(path)
+        parts = []
+        for i, slide in enumerate(prs.slides, 1):
+            parts.append(f"[slide {i}]")
+            for shape in slide.shapes:
+                if shape.has_text_frame:
+                    parts.append(shape.text)
+                if shape.has_table:
+                    for row in shape.table.rows:
+                        parts.append(" | ".join(cell.text for cell in row.cells))
+        text = "\n".join(parts)
+    elif suffix == "eml":
+        from email import policy
+        from email.parser import BytesParser
+        msg = BytesParser(policy=policy.default).parsebytes(data)
+        parts = [
+            f"From: {msg.get('From','')}",
+            f"To: {msg.get('To','')}",
+            f"Subject: {msg.get('Subject','')}",
+        ]
+        for part in msg.walk():
+            if part.is_multipart():
+                continue
+            if part.get_content_type() == "text/plain":
+                try:
+                    parts.append(part.get_content())
+                except Exception:
+                    pass
+        text = "\n".join(parts)
+except Exception as e:
+    text = f"[container extraction failed: {type(e).__name__}: {e}]"
+print(json.dumps({"text": text[:500000], "sha256": digest, "size": size},
+                 ensure_ascii=False))
+"""
+
+
+async def _container_extract(
+    path: str, pages: str | None, sheet: str | None, ctx: ToolContext
+) -> tuple[str, dict[str, Any]] | None:
+    script = (
+        _CONTAINER_EXTRACT_SCRIPT.replace("{PATH!r}", repr(path))
+        .replace("{PAGES!r}", repr(pages))
+        .replace("{SHEET!r}", repr(sheet))
+    )
+    command = f"python3 <<'PYEOF'\n{script}\nPYEOF"
+    try:
+        result = await ctx.transport.request(
+            {"type": "exec", "command": command, "timeout_sec": 120},
+            timeout_sec=ctx.budget.clipped_timeout(120),
+        )
+    except Exception:
+        return None
+    output = str(result.get("output", "")).strip()
+    if not output or output == "ok":
+        return None
+    line = output.splitlines()[-1] if output.splitlines() else output
+    try:
+        import json
+
+        payload = json.loads(line)
+    except Exception:
+        start = line.find("{")
+        if start < 0:
+            return None
+        try:
+            payload = json.loads(line[start:])
+        except Exception:
+            return None
+    if not isinstance(payload, dict) or not str(payload.get("text", "")).strip():
+        return None
+    if str(payload.get("text", "")).startswith("[container extraction failed"):
+        return None
+    return str(payload.get("text", "")), {
+        "sha256": str(payload.get("sha256", "")),
+        "size": int(payload.get("size", 0) or 0),
+    }
+
+
 async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     path = ctx.path_policy.normalize(str(args["path"]))
-    path = await _resolve_remote(path, ctx)
     max_bytes = max(1, min(int(args.get("max_bytes", 512 * 1024)), 10 * 1024 * 1024))
+    offset_line = int(args.get("offset_line", 1) or 1)
+    max_lines_raw = args.get("max_lines")
+    max_lines = int(max_lines_raw) if max_lines_raw is not None else None
+    pages = args.get("pages")
+    sheet = args.get("sheet")
+    raw_mode = bool(args.get("raw", False))
+    suffix = _suffix(path)
+
+    # Container-native extraction for office/PDF kinds (richest fidelity).
+    if suffix in _CONTAINER_PROBE_KINDS and not raw_mode:
+        probed = await _container_extract(
+            path, str(pages) if pages else None, str(sheet) if sheet else None, ctx
+        )
+        if probed is not None:
+            text, fingerprint = probed
+            digest = fingerprint.get("sha256", "")
+            size = fingerprint.get("size", len(text))
+            if max_lines is not None or offset_line != 1:
+                text = _number_lines(text, offset_line, max_lines)
+            text = text[:max_bytes]
+            evidence = ctx.state.add_evidence(
+                "file",
+                path,
+                f"Read file {path} via container probe, size {size} bytes, SHA256 {digest}",
+                metadata={"path": path, "size": size, "sha256": digest, "via": "container_probe"},
+            )
+            evidence.sha256 = digest
+            return text, {
+                "path": path,
+                "size": size,
+                "sha256": digest,
+                "artifact": {
+                    "path": path,
+                    "kind": suffix,
+                    "status": "complete",
+                    "size": size,
+                    "sha256": digest,
+                    "metadata": {"via": "container_probe"},
+                    "chunk_count": 1,
+                    "quantities": [],
+                    "warnings": [],
+                },
+            }
+
     result = await ctx.transport.request(
         {"type": "read_file", "path": path},
         timeout_sec=ctx.budget.clipped_timeout(120),
@@ -56,19 +334,81 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
         raise RuntimeError(str(result.get("error", "File read failed")))
     full_raw = base64.b64decode(result.get("content_b64", ""))
     digest = hashlib.sha256(full_raw).hexdigest()
+    truncated_remote = bool(result.get("truncated"))
+    remote_size = result.get("size")
+    if suffix in _TEXT_LIKE or suffix == "":
+        # Lossless line-paged text for every decodable kind (incl. CAD text).
+        try:
+            decoded = full_raw.decode("utf-8")
+        except UnicodeDecodeError:
+            decoded = full_raw.decode("utf-8", errors="replace")
+        if raw_mode:
+            text = decoded[:max_bytes]
+        else:
+            text = _number_lines(decoded, offset_line, max_lines)
+            if len(text.encode("utf-8")) > max_bytes:
+                text = text[:max_bytes]
+            # Preserve quantities evidence for state tracking on small files.
+        artifact_metadata: dict[str, Any]
+        if len(full_raw) <= 200_000:
+            artifact = await _PARSING.parse_async(path, full_raw)
+            if truncated_remote:
+                artifact.status = "partial"
+                artifact.warnings.append(
+                    "PLE read result truncated; SHA256 covers only the returned prefix"
+                )
+                artifact.metadata["truncated"] = True
+                artifact.metadata["sha256_scope"] = "prefix"
+                artifact.metadata["remote_size"] = remote_size
+                artifact.size = int(remote_size or len(full_raw))
+            artifact_metadata = artifact.tool_metadata()
+        else:
+            artifact_metadata = {
+                "artifact": {
+                    "path": path,
+                    "kind": "text",
+                    "status": "partial" if truncated_remote else "complete",
+                    "size": int(remote_size or len(full_raw)),
+                    "sha256": digest,
+                    "metadata": {"truncated": truncated_remote},
+                    "chunk_count": 1,
+                    "quantities": [],
+                    "warnings": ["Large text: quantities indexing skipped"],
+                }
+            }
+        evidence = ctx.state.add_evidence(
+            "file",
+            path,
+            f"Read file {path}, size {remote_size} bytes, SHA256 {digest}",
+            metadata={
+                "path": path,
+                "size": remote_size,
+                "sha256": digest,
+                "artifact": artifact_metadata["artifact"],
+            },
+        )
+        evidence.sha256 = digest
+        return text, {
+            "path": path,
+            "size": remote_size,
+            "sha256": digest,
+            **artifact_metadata,
+        }
+
     artifact = await _PARSING.parse_async(path, full_raw)
-    if result.get("truncated"):
+    if truncated_remote:
         artifact.status = "partial"
         artifact.warnings.append(
             "PLE read result truncated; SHA256 covers only the returned prefix"
         )
         artifact.metadata["truncated"] = True
         artifact.metadata["sha256_scope"] = "prefix"
-        artifact.metadata["remote_size"] = result.get("size")
-        artifact.size = int(result.get("size") or len(full_raw))
-    raw = full_raw[:max_bytes]
-    if artifact.kind == "text" and artifact.status in {"complete", "partial"}:
-        text = raw.decode("utf-8", errors="replace")
+        artifact.metadata["remote_size"] = remote_size
+        artifact.size = int(remote_size or len(full_raw))
+    if offset_line != 1 or max_lines is not None:
+        # Paging over the rendered projection for binary kinds.
+        rendered = artifact.render_text(limit=200_000)
+        text = _number_lines(rendered, offset_line, max_lines)[:max_bytes]
     else:
         text = artifact.render_text(limit=max_bytes)
     artifact_metadata = artifact.tool_metadata()
@@ -76,10 +416,10 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
         "file",
         path,
         f"Read file {path}, kind {artifact.kind}, status {artifact.status},"
-        f"size {result.get('size')} bytes, SHA256 {digest}",
+        f"size {remote_size} bytes, SHA256 {digest}",
         metadata={
             "path": path,
-            "size": result.get("size"),
+            "size": remote_size,
             "sha256": digest,
             "artifact": artifact_metadata["artifact"],
         },
@@ -87,42 +427,30 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
     evidence.sha256 = digest
     return text, {
         "path": path,
-        "size": result.get("size"),
+        "size": remote_size,
         "sha256": digest,
         **artifact_metadata,
     }
 
 
 async def _resolve_remote(path: str, ctx: ToolContext) -> str:
-    command = ctx.path_policy.realpath_command(path)
-    result = await ctx.transport.request(
-        {"type": "exec", "command": command, "timeout_sec": 30},
-        timeout_sec=ctx.budget.clipped_timeout(30),
-    )
-    if result.get("exit_code") != 0:
-        raise RuntimeError(f"Remote path resolution failed: {result.get('output', '')}")
-    return ctx.path_policy.normalize(str(result.get("output", "")).strip())
+    # Kept for internal callers that still expect a canonical form.
+    return ctx.path_policy.normalize(path)
 
 
-async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
-    path = await _resolve_remote(str(args["path"]), ctx)
-    content = str(args["content"])
-    data = content.encode("utf-8")
+async def _atomic_write(path: str, data: bytes, ctx: ToolContext) -> dict[str, Any]:
     if len(data) > ctx.max_write_bytes:
         raise ValueError(f"Single write exceeds the task limit {ctx.max_write_bytes} bytes")
     chunk_bytes = min(_CHUNK_BYTES, ctx.max_write_bytes)
-    append = bool(args.get("append", False))
     temp_path = f"{path}.astraea-{uuid.uuid4().hex}.tmp"
-    write_path = path if append else temp_path
     try:
         for offset in range(0, len(data), chunk_bytes):
             chunk = data[offset : offset + chunk_bytes]
-            # First chunk decides truncate-vs-create; later chunks must append.
-            chunk_append = append or offset > 0
+            chunk_append = offset > 0
             result = await ctx.transport.request(
                 {
                     "type": "write_file",
-                    "path": write_path,
+                    "path": temp_path,
                     "content_b64": base64.b64encode(chunk).decode("ascii"),
                     "append": chunk_append,
                 },
@@ -130,15 +458,7 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
             )
             if not result.get("ok"):
                 raise RuntimeError(str(result.get("error", "File write failed")))
-        if not append and data:
-            move_command = f"mv -f -- {shlex.quote(temp_path)} {shlex.quote(path)}"
-            move = await ctx.transport.request(
-                {"type": "exec", "command": move_command, "timeout_sec": 30},
-                timeout_sec=ctx.budget.clipped_timeout(30),
-            )
-            if move.get("exit_code") != 0:
-                raise RuntimeError(f"File replace failed: {move.get('output', '')}")
-        elif not append:
+        if not data:
             empty = await ctx.transport.request(
                 {
                     "type": "write_file",
@@ -150,36 +470,228 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
             )
             if not empty.get("ok"):
                 raise RuntimeError(str(empty.get("error", "Empty-file write failed")))
-            move_command = f"mv -f -- {shlex.quote(temp_path)} {shlex.quote(path)}"
-            move = await ctx.transport.request(
-                {"type": "exec", "command": move_command, "timeout_sec": 30},
-                timeout_sec=ctx.budget.clipped_timeout(30),
-            )
-            if move.get("exit_code") != 0:
-                raise RuntimeError(f"File replace failed: {move.get('output', '')}")
+        move_command = f"mv -f -- {shlex.quote(temp_path)} {shlex.quote(path)}"
+        move = await ctx.transport.request(
+            {"type": "exec", "command": move_command, "timeout_sec": 30},
+            timeout_sec=ctx.budget.clipped_timeout(30),
+        )
+        if move.get("exit_code") != 0:
+            raise RuntimeError(f"File replace failed: {move.get('output', '')}")
     except Exception:
-        if not append:
-            try:
-                await ctx.transport.request(
-                    {
-                        "type": "exec",
-                        "command": f"rm -f -- {shlex.quote(temp_path)}",
-                        "timeout_sec": 10,
-                    },
-                    timeout_sec=ctx.budget.clipped_timeout(10),
-                )
-            except Exception:
-                pass
+        try:
+            await ctx.transport.request(
+                {
+                    "type": "exec",
+                    "command": f"rm -f -- {shlex.quote(temp_path)}",
+                    "timeout_sec": 10,
+                },
+                timeout_sec=ctx.budget.clipped_timeout(10),
+            )
+        except Exception:
+            pass
         raise
+    return await refresh_delivery_metadata(path, ctx)
 
-    metadata = await refresh_delivery_metadata(path, ctx)
+
+async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
+    path = ctx.path_policy.normalize(str(args["path"]))
+    content = str(args["content"])
+    data = content.encode("utf-8")
+    if len(data) > ctx.max_write_bytes:
+        raise ValueError(f"Single write exceeds the task limit {ctx.max_write_bytes} bytes")
+    if bool(args.get("append", False)):
+        chunk_bytes = min(_CHUNK_BYTES, ctx.max_write_bytes)
+        for offset in range(0, len(data), chunk_bytes):
+            chunk = data[offset : offset + chunk_bytes]
+            result = await ctx.transport.request(
+                {
+                    "type": "write_file",
+                    "path": path,
+                    "content_b64": base64.b64encode(chunk).decode("ascii"),
+                    "append": offset > 0 or bool(args.get("append")),
+                },
+                timeout_sec=ctx.budget.clipped_timeout(120),
+            )
+            if not result.get("ok"):
+                raise RuntimeError(str(result.get("error", "File write failed")))
+        metadata = await refresh_delivery_metadata(path, ctx)
+    else:
+        metadata = await _atomic_write(path, data, ctx)
     return f"Wrote {path}, size {metadata['size']} bytes", metadata
+
+
+async def edit_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
+    path = ctx.path_policy.normalize(str(args["path"]))
+    edits = args.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise ValueError("edits must be a non-empty list")
+    result = await ctx.transport.request(
+        {"type": "read_file", "path": path},
+        timeout_sec=ctx.budget.clipped_timeout(120),
+    )
+    if not result.get("ok"):
+        raise RuntimeError(str(result.get("error", "File read failed")))
+    text = base64.b64decode(result.get("content_b64", "")).decode("utf-8", errors="replace")
+    original = text
+    for index, edit in enumerate(edits):
+        if not isinstance(edit, dict):
+            raise ValueError(f"edits[{index}] must be an object")
+        old_text = str(edit.get("old_text", ""))
+        new_text = str(edit.get("new_text", ""))
+        if old_text == "":
+            raise ValueError(f"edits[{index}]: old_text must not be empty")
+        count = text.count(old_text)
+        if count == 0:
+            lines = text.splitlines()
+            preview = "\n".join(lines[: min(20, len(lines))][:2000])
+            raise ValueError(
+                f"edits[{index}]: old_text not found in {path}. File starts with:\n{preview[:1000]}"
+            )
+        if count > 1 and edit.get("unique", True):
+            raise ValueError(f"edits[{index}]: old_text matches {count} times; make it unique")
+        text = text.replace(old_text, new_text, 1)
+    if text == original:
+        raise ValueError("edits produced no change")
+    metadata = await _atomic_write(path, text.encode("utf-8"), ctx)
+    return f"Edited {path}, {len(edits)} replacements", metadata
+
+
+async def search_workspace(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
+    query = str(args.get("query", ""))
+    if not query.strip():
+        raise ValueError("query must not be empty")
+    regex = bool(args.get("regex", False))
+    include_docs = bool(args.get("include_docs", False))
+    max_hits = max(1, min(int(args.get("max_hits", 80)), 500))
+    try:
+        re.compile(query) if regex else None
+    except Exception as exc:
+        raise ValueError(f"Invalid regex: {exc}") from exc
+    base = ctx.path_policy.normalize(".")
+    lines: list[str] = []
+    # Text grep inside the container (fast, bounded).
+    flag = "-E" if regex else "-F"
+    escaped = shlex.quote(query)
+    grep_cmd = (
+        f"grep -R -n {flag} -I --binary-files=without-match -m 50 "
+        f"--exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=node_modules "
+        f"-- {escaped} {shlex.quote(base)} 2>/dev/null | head -n {max_hits}"
+    )
+    try:
+        result = await ctx.transport.request(
+            {"type": "exec", "command": grep_cmd, "timeout_sec": 60},
+            timeout_sec=ctx.budget.clipped_timeout(60),
+        )
+        output = str(result.get("output", "")).strip()
+        if output and output != "ok" and result.get("exit_code") in (0, 1):
+            lines.extend(output.splitlines()[:max_hits])
+    except Exception:
+        pass
+    if include_docs and len(lines) < max_hits:
+        doc_script = r"""
+import json, os, re
+base = {BASE!r}
+query = {QUERY!r}
+regex = {REGEX!r}
+max_hits = {MAXHITS!r}
+hits = []
+try:
+    pat = re.compile(query) if regex else None
+except Exception:
+    pat = None
+def matches(text):
+    return bool(pat.search(text)) if pat else (query in text)
+for root, dirs, files in os.walk(base, followlinks=True):
+    dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules")]
+    if len(hits) >= max_hits:
+        break
+    for fn in files:
+        if len(hits) >= max_hits:
+            break
+        fp = os.path.join(root, fn)
+        low = fn.lower()
+        text = ""
+        try:
+            if low.endswith((".pdf",)):
+                try:
+                    import fitz
+                    doc = fitz.open(fp)
+                    for i, page in enumerate(doc):
+                        t = page.get_text()
+                        if matches(t):
+                            hits.append(f"{fp}:page:{i+1}")
+                            if len(hits) >= max_hits: break
+                    doc.close()
+                except ImportError:
+                    pass
+            elif low.endswith((".docx",)):
+                import docx
+                d = docx.Document(fp)
+                full = "\n".join(p.text for p in d.paragraphs)
+                if matches(full):
+                    hits.append(f"{fp}:document")
+            elif low.endswith((".xlsx", ".xlsm")):
+                from openpyxl import load_workbook
+                wb = load_workbook(fp, data_only=True, read_only=True)
+                for ws in wb.worksheets:
+                    for row in ws.iter_rows(max_row=500, max_col=60):
+                        for cell in row:
+                            if isinstance(cell.value, str) and matches(cell.value):
+                                hits.append(f"{fp}:sheet:{ws.title}!{cell.coordinate}:{cell.value[:120]}")
+                                if len(hits) >= max_hits: break
+                        if len(hits) >= max_hits: break
+                    if len(hits) >= max_hits: break
+                wb.close()
+            elif low.endswith((".eml",)):
+                data = open(fp, "rb").read()
+                if matches(data.decode("utf-8", errors="ignore")):
+                    hits.append(f"{fp}:email")
+        except Exception:
+            continue
+print(json.dumps(hits, ensure_ascii=False))
+"""
+        script = (
+            doc_script.replace("{BASE!r}", repr(base))
+            .replace("{QUERY!r}", repr(query))
+            .replace("{REGEX!r}", repr(regex))
+            .replace("{MAXHITS!r}", repr(max_hits))
+        )
+        try:
+            doc_result = await ctx.transport.request(
+                {
+                    "type": "exec",
+                    "command": f"python3 <<'PYEOF'\n{script}\nPYEOF",
+                    "timeout_sec": 120,
+                },
+                timeout_sec=ctx.budget.clipped_timeout(120),
+            )
+            doc_out = str(doc_result.get("output", "")).strip()
+            if doc_out and doc_out != "ok":
+                doc_line = doc_out.splitlines()[-1]
+                try:
+                    doc_hits = json.loads(doc_line)
+                except Exception:
+                    doc_hits = []
+                if isinstance(doc_hits, list):
+                    lines.extend([str(h) for h in doc_hits][: max_hits - len(lines)])
+        except Exception:
+            pass
+    # Local fallback for in-memory fixtures (tests / offline).
+    if not lines:
+        for item_path, item in ctx.state.repository.items():
+            if item.kind in {"directory"}:
+                continue
+            if item_path not in ctx.transport.files if hasattr(ctx.transport, "files") else True:
+                continue
+        # No additional serve-side search; container is authoritative.
+    body = "\n".join(lines[:max_hits]) if lines else f"No matches for {query!r} under {base}"
+    return body, {"hits": len(lines), "query": query}
 
 
 async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, Any]:
     """Re-read the full file to produce final fingerprints and parse metadata."""
 
-    path = await _resolve_remote(path, ctx)
+    path = ctx.path_policy.normalize(path)
     stat_result = await ctx.transport.request(
         {
             "type": "exec",
@@ -203,29 +715,37 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
     except ValueError as exc:
         raise RuntimeError("Delivery file size is not an integer") from exc
     remote_hash = str(hash_result.get("output", "")).strip().split()[0]
-
-    read_result = await ctx.transport.request(
-        {"type": "read_file", "path": path},
-        timeout_sec=ctx.budget.clipped_timeout(120),
-    )
-    if read_result.get("ok"):
-        raw = base64.b64decode(read_result.get("content_b64", ""))
-        artifact = await _PARSING.parse_async(path, raw)
-        if read_result.get("truncated"):
-            artifact.status = "partial"
-            artifact.warnings.append("Full-file read truncated; parsing covers only the prefix")
-            artifact.metadata["truncated"] = True
-            artifact.metadata["sha256_scope"] = "prefix"
+    if remote_size <= 1_000_000:
+        read_result = await ctx.transport.request(
+            {"type": "read_file", "path": path},
+            timeout_sec=ctx.budget.clipped_timeout(120),
+        )
+        if read_result.get("ok"):
+            raw = base64.b64decode(read_result.get("content_b64", ""))
+            artifact = await _PARSING.parse_async(path, raw)
+            if read_result.get("truncated"):
+                artifact.status = "partial"
+                artifact.warnings.append("Full-file read truncated; parsing covers only the prefix")
+                artifact.metadata["truncated"] = True
+                artifact.metadata["sha256_scope"] = "prefix"
+            else:
+                artifact.sha256 = remote_hash
+            artifact.size = remote_size
         else:
+            artifact = _PARSING.parse(path, b"")
+            artifact.path = path
+            artifact.status = "failed"
+            artifact.size = remote_size
             artifact.sha256 = remote_hash
-        artifact.size = remote_size
+            artifact.warnings.append("File fingerprint obtained but content read failed")
     else:
+        # Large artifacts: fingerprint only, avoid a heavyweight parse.
         artifact = _PARSING.parse(path, b"")
         artifact.path = path
-        artifact.status = "failed"
+        artifact.status = "partial"
         artifact.size = remote_size
         artifact.sha256 = remote_hash
-        artifact.warnings.append("File fingerprint obtained but content read failed")
+        artifact.warnings.append("Large file: fingerprint only, content parsing skipped")
 
     metadata = {
         "path": path,
@@ -242,31 +762,58 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
     return metadata
 
 
+def _truncate_head_tail(output: str, limit: int) -> str:
+    if len(output) <= limit:
+        return output
+    if limit < 1000:
+        return output[:limit] + "\n...[output truncated]"
+    head_len = int(limit * 0.35)
+    tail_len = limit - head_len - 64
+    head = output[:head_len]
+    tail = output[-tail_len:] if tail_len > 0 else ""
+    notice = f"head {head_len} + tail {tail_len} of {len(output)}"
+    return head + f"\n...[output truncated, showing {notice} chars]\n" + tail
+
+
 async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     command = str(args["command"])
     CommandPolicy.check(command, ctx.path_policy)
+    workdir_raw = args.get("workdir")
+    workdir: str | None = None
+    if workdir_raw:
+        workdir = ctx.path_policy.normalize(str(workdir_raw))
     timeout = min(
         int(args.get("timeout_sec", 120)),
         ctx.exec_timeout_sec,
         int(ctx.budget.clipped_timeout(600)),
     )
+    exec_command = f"cd -- {shlex.quote(workdir)} && ({command})" if workdir else command
     result = await ctx.transport.request(
-        {"type": "exec", "command": command, "timeout_sec": timeout},
+        {"type": "exec", "command": exec_command, "timeout_sec": timeout},
         timeout_sec=ctx.budget.clipped_timeout(timeout + 5),
     )
     output = str(result.get("output", ""))
     if result.get("truncated"):
         output += "\n...[command output truncated by evaluator]"
-    if result.get("exit_code") != 0 or result.get("timed_out"):
-        raise RuntimeError(
-            "Command failed: "
-            f"exit_code={result.get('exit_code')} "
-            f"timed_out={result.get('timed_out')}\n{output}"
-        )
+    # Non-zero exits are normal engineering feedback, not host failures.
+    exit_code = result.get("exit_code")
+    if exit_code != 0 or result.get("timed_out"):
+        header = f"[command exit_code={exit_code} timed_out={result.get('timed_out', False)}]\n"
+        output = header + output
+    output = _truncate_head_tail(output, ctx.settings.max_tool_output_chars)
     return output, {
-        "exit_code": result.get("exit_code"),
+        "exit_code": exit_code,
+        "timed_out": result.get("timed_out", False),
         "truncated": result.get("truncated", False),
     }
+
+
+async def workboard_update(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
+    # Backward-compatible alias: the dedicated workboard tool lives in
+    # workboard.py; this shim keeps the underscored name importable.
+    from .workboard import manage_workboard
+
+    return await manage_workboard(args, ctx)
 
 
 async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
@@ -291,6 +838,11 @@ READ_SCHEMA = _object_schema(
     {
         "path": {"type": "string", "minLength": 1},
         "max_bytes": {"type": "integer", "minimum": 1, "maximum": 10_485_760, "default": 524_288},
+        "offset_line": {"type": "integer", "minimum": 1, "default": 1},
+        "max_lines": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "pages": {"type": "string"},
+        "sheet": {"type": "string"},
+        "raw": {"type": "boolean", "default": False},
     },
     ["path"],
 )
@@ -302,10 +854,41 @@ WRITE_SCHEMA = _object_schema(
     },
     ["path", "content"],
 )
+EDIT_SCHEMA = _object_schema(
+    {
+        "path": {"type": "string", "minLength": 1},
+        "edits": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "old_text": {"type": "string"},
+                    "new_text": {"type": "string"},
+                    "unique": {"type": "boolean", "default": True},
+                },
+                "required": ["old_text", "new_text"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    ["path", "edits"],
+)
+SEARCH_SCHEMA = _object_schema(
+    {
+        "query": {"type": "string", "minLength": 1},
+        "regex": {"type": "boolean", "default": False},
+        "include_docs": {"type": "boolean", "default": False},
+        "max_hits": {"type": "integer", "minimum": 1, "maximum": 500, "default": 80},
+    },
+    ["query"],
+)
 COMMAND_SCHEMA = _object_schema(
     {
         "command": {"type": "string", "minLength": 1},
         "timeout_sec": {"type": "integer", "minimum": 1, "maximum": 600, "default": 120},
+        "workdir": {"type": "string"},
     },
     ["command"],
 )

@@ -47,7 +47,18 @@ class ToolExecutor:
                 content, metadata = await tool.handler(call.arguments, context)
             raw_content = content
             if len(content) > self.settings.max_tool_output_chars:
-                content = content[: self.settings.max_tool_output_chars] + "\n...[output truncated]"
+                limit = self.settings.max_tool_output_chars
+                if limit < 1000:
+                    content = content[:limit] + "\n...[output truncated]"
+                else:
+                    head_len = int(limit * 0.35)
+                    tail_len = limit - head_len - 64
+                    notice = f"head {head_len} + tail {tail_len} of {len(content)}"
+                    content = (
+                        content[:head_len]
+                        + f"\n...[output truncated, showing {notice} chars]\n"
+                        + (content[-tail_len:] if tail_len > 0 else "")
+                    )
                 metadata = {**metadata, "truncated": True}
             self.observer.emit("tool.completed", tool=call.name, ok=True, metadata=metadata)
             result = ToolResult(

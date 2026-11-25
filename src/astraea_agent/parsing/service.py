@@ -21,7 +21,27 @@ from .text import TextParser
 _MAX_PARSE_BYTES = int(os.environ.get("ASTRAEA_MAX_PARSE_BYTES", 25 * 1024 * 1024))
 _PARSE_TIMEOUT_SEC = float(os.environ.get("ASTRAEA_PARSE_TIMEOUT_SEC", 20))
 _WORKER_MEMORY_BYTES = int(os.environ.get("ASTRAEA_PARSE_WORKER_MEMORY", 1536 * 1024 * 1024))
-_TEXT_EXTENSIONS = {"txt", "md", "csv", "json", "yaml", "yml", "xml", "html", "py"}
+_TEXT_EXTENSIONS = {
+    "txt",
+    "md",
+    "csv",
+    "json",
+    "yaml",
+    "yml",
+    "xml",
+    "html",
+    "py",
+    "sec",
+    "idf",
+    "ies",
+    "ply",
+    "cc",
+    "hh",
+    "h",
+    "c",
+    "step",
+    "stp",
+}
 
 
 def _limit_worker_resources() -> None:
