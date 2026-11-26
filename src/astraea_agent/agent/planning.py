@@ -83,7 +83,7 @@ class PlanningAgent:
                     messages,
                     tools,
                     self.context.budget,
-                    effort="high",
+                    effort=None,
                     cancel_event=self.context.transport.cancelled,
                 )
             except BudgetExceeded:
