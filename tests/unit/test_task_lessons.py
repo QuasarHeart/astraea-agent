@@ -63,6 +63,47 @@ async def test_update_task_state_records_lessons() -> None:
 
 
 @pytest.mark.asyncio
+async def test_update_task_state_accepts_stringified_payload() -> None:
+    """Some models double-encode the update; accept JSON-string payloads."""
+    transport = FakeTransport()
+    observer = Observer()
+    state = TaskState(
+        session="s",
+        workdir="/app",
+        instruction="任务",
+        contract=TaskContract(goal="任务"),
+    )
+    ctx = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=Settings(),
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+    )
+    payload = json.dumps(
+        {
+            "requirements": [
+                {
+                    "title": "提交报告",
+                    "statement": "提交工程报告",
+                }
+            ],
+            "contract": {"deliverables": ["report.md"]},
+        }
+    )
+    content, metadata = await update_task_state({"update": payload}, ctx)
+    assert content == "Task state updated"
+    assert any(
+        req.title == "提交报告" for req in state.requirements.values()
+    )
+    assert state.contract.deliverables
+
+
+@pytest.mark.asyncio
 async def test_plan_updates_are_task_local() -> None:
     state = TaskState(
         session="s",

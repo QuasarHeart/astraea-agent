@@ -60,6 +60,47 @@ def _sanitize_transcript(archive: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sanitized
 
 
+def _flatten_for_review(archive: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Re-render a transcript as plain text for a tool-free request.
+
+    Sending tool_calls/tool-result messages without declaring tools makes
+    OpenAI-compatible servers reject the request (BadRequestError), and the
+    reviewer could still be tempted to emit tool calls. Flattening keeps the
+    evidence (names, arguments, error text) while making the request a pure
+    text conversation.
+    """
+    flattened: list[dict[str, Any]] = []
+    for message in archive:
+        role = str(message.get("role", "user"))
+        text_parts: list[str] = []
+        content = message.get("content")
+        if isinstance(content, str):
+            text_parts.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict):
+                    text_parts.append(str(part.get("text", "")))
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            text_parts.append(
+                f"tool_call: {function.get('name', '')} "
+                f"{str(function.get('arguments', ''))[:2000]}"
+            )
+        text = "\n".join(part for part in text_parts if part)
+        if role == "tool":
+            flattened.append(
+                {"role": "user", "content": f"tool result:\n{text[:4000]}"}
+            )
+        elif text:
+            flattened.append(
+                {
+                    "role": role if role in {"system", "user", "assistant"} else "user",
+                    "content": text[:6000],
+                }
+            )
+    return flattened
+
+
 def _redact_structured_secrets(value: Any) -> Any:
     if isinstance(value, dict):
         return SecretRedactor.clean(
@@ -112,9 +153,10 @@ class TaskSkillReviewer:
         """Review a detached transcript copy; never mutate the main archive or execute tools."""
         state_copy = copy.deepcopy(self.state)
         sanitized_copy = _sanitize_transcript(archive_copy)
+        transcript = _flatten_for_review(sanitized_copy)
         messages = [
             {"role": "system", "content": self.context_builder.policy},
-            *sanitized_copy,
+            *transcript,
             {"role": "user", "content": load_prompt("skill_review")},
         ]
         try:
@@ -123,7 +165,7 @@ class TaskSkillReviewer:
             soft_remaining = self.budget.soft_remaining_sec
             review_timeout = 30.0 if soft_remaining is None else min(30.0, soft_remaining - 5.0)
             if review_timeout <= 0:
-                self.observer.emit("skill_review.skipped", reason="insufficient_time")
+                self.observer.audit_event("skill_review.skipped", reason="insufficient_time")
                 return 0
             turn = await asyncio.wait_for(
                 self.gateway.call(
@@ -140,13 +182,15 @@ class TaskSkillReviewer:
         except TaskCancelled:
             raise
         except BudgetExceeded:
-            self.observer.emit("skill_review.skipped", reason="budget_exhausted")
+            self.observer.audit_event("skill_review.skipped", reason="budget_exhausted")
             return 0
         except TimeoutError:
-            self.observer.emit("skill_review.skipped", reason="review_timeout")
+            self.observer.audit_event("skill_review.skipped", reason="review_timeout")
             return 0
         except Exception as exc:
-            self.observer.emit("skill_review.failed", error=type(exc).__name__)
+            self.observer.audit_event(
+                "skill_review.failed", error=f"{type(exc).__name__}: {exc}"
+            )
             return 0
 
         if turn.tool_calls:
@@ -164,7 +208,9 @@ class TaskSkillReviewer:
         try:
             added = store.add_skills([item for item in skills if isinstance(item, dict)])
         except OSError as exc:
-            self.observer.emit("skill_review.store_failed", error=type(exc).__name__)
+            self.observer.audit_event(
+                "skill_review.store_failed", error=f"{type(exc).__name__}: {exc}"
+            )
             return 0
         self.observer.audit_event("skill_review.completed", added=added)
         return added

@@ -43,6 +43,23 @@ _TEXT_LIKE = {
     "step",
     "stp",
     "stf",
+    "geojson",
+    "svg",
+    "kml",
+    "tex",
+    "sql",
+    "sh",
+    "js",
+    "ts",
+    "java",
+    "go",
+    "rs",
+    "ruby",
+    "dat",
+    "asc",
+    "rtf",
+    "ics",
+    "properties",
     "log",
     "ini",
     "cfg",
@@ -50,7 +67,7 @@ _TEXT_LIKE = {
     "tsv",
     "rst",
 }
-_CONTAINER_PROBE_KINDS = {"pdf", "xlsx", "xlsm", "docx", "pptx", "eml"}
+_CONTAINER_PROBE_KINDS = {"pdf", "xlsx", "xlsm", "docx", "pptx", "eml", "zip", "fcstd"}
 
 
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -192,6 +209,36 @@ try:
                 except Exception:
                     pass
         text = "\n".join(parts)
+    elif suffix in ("zip", "fcstd"):
+        import zipfile
+        text_exts = (
+            ".txt", ".md", ".json", ".xml", ".csv",
+            ".htm", ".html", ".py", ".yaml", ".yml",
+        )
+        entries = []
+        chunks = []
+        total = 0
+        with zipfile.ZipFile(path) as archive:
+            for info in archive.infolist():
+                name = info.filename
+                if info.is_dir():
+                    continue
+                entries.append(f"{name} ({info.file_size} bytes)")
+                low = name.lower()
+                if not low.endswith(text_exts):
+                    continue
+                if total >= 400000:
+                    continue
+                try:
+                    content = archive.read(info).decode("utf-8", errors="replace")
+                except Exception:
+                    continue
+                chunks.append(f"===== {name} =====")
+                chunks.append(content[:80000])
+                total += len(content)
+        header = f"[archive listing: {len(entries)} entries]"
+        listed = "\n".join(entries[:500])
+        text = header + "\n" + listed + "\n" + "\n".join(chunks)
 except Exception as e:
     text = f"[container extraction failed: {type(e).__name__}: {e}]"
 print(json.dumps({"text": text[:500000], "sha256": digest, "size": size},
@@ -772,6 +819,16 @@ async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict
 
 async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     update = args.get("update")
+    if isinstance(update, str):
+        # Some models double-encode the payload as a JSON string; accept it
+        # when it parses to an object, then let normal validation proceed.
+        try:
+            update = json.loads(update)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                "update must be a JSON object, not a string; "
+                "retry with the object inline"
+            ) from exc
     if not isinstance(update, dict):
         raise ValueError("update must be an object")
     ctx.state.apply_update(update)

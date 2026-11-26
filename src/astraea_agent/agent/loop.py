@@ -244,11 +244,13 @@ class AgentRunner:
     def _on_skill_review_done(self, task: asyncio.Task[None]) -> None:
         self._skill_review_tasks.discard(task)
         if task.cancelled():
-            self.observer.emit("skill_review.cancelled")
+            self.observer.audit_event("skill_review.cancelled")
             return
         error = task.exception()
         if error is not None:
-            self.observer.emit("skill_review.failed", error=type(error).__name__)
+            self.observer.audit_event(
+                "skill_review.failed", error=f"{type(error).__name__}: {error}"
+            )
 
     async def _run_skill_review(
         self, state_snapshot: TaskState, archive_snapshot: list[dict[str, Any]]

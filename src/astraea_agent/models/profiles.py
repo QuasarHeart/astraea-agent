@@ -131,8 +131,10 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
             max_output_ceiling=65_536,
         )
     # Unknown / local model: honor settings but never fall back to tiny windows.
-    ctx = _env_int("ASTRAEA_MAX_CONTEXT_TOKENS", 131_072)
-    out = _env_int("ASTRAEA_MAX_OUTPUT_TOKENS", max(settings.max_output_tokens, 32_768))
+    # Default to the same ceiling as the largest first-party profiles so an
+    # unknown hosted model is never needlessly cramped.
+    ctx = _env_int("ASTRAEA_MAX_CONTEXT_TOKENS", 1_048_576)
+    out = _env_int("ASTRAEA_MAX_OUTPUT_TOKENS", max(settings.max_output_tokens, 65_536))
     return ModelProfile(
         max_context_tokens=ctx,
         max_output_tokens=out,
