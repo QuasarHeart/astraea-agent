@@ -1,10 +1,9 @@
 """Prompt-surface snapshot test (Hermes-style).
 
-Renders the production prompt surface (system policy + every phase prompt +
-all tool schemas) deterministically and compares it against the committed
-fixture. Any change to prompts or tool descriptions/schemas fails this test
-until the fixture is regenerated and reviewed, so prompt changes are visible
-in the diff like code changes.
+Renders registered prompt assets and tool schemas deterministically and compares
+them against the committed fixture. This is a source snapshot, not a claim that
+every prompt is injected in every request. Runtime phase composition is covered
+by agent tests.
 
 Regenerate with: python tests/architecture/test_prompt_surface.py --render
 """
@@ -19,7 +18,15 @@ from astraea_agent.context import load_prompt
 from astraea_agent.tools.catalog import build_registry
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "prompt_surface.txt"
-PROMPT_NAMES = ["policy", "survey", "contract", "planning", "execution", "verification", "finalize"]
+PROMPT_NAMES = [
+    "policy",
+    "tools",
+    "contract",
+    "planning",
+    "execution",
+    "verification",
+    "repair",
+]
 
 
 def render_surface() -> str:

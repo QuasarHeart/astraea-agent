@@ -808,14 +808,6 @@ async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict
     }
 
 
-async def workboard_update(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
-    # Backward-compatible alias: the dedicated workboard tool lives in
-    # workboard.py; this shim keeps the underscored name importable.
-    from .workboard import manage_workboard
-
-    return await manage_workboard(args, ctx)
-
-
 async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     update = args.get("update")
     if not isinstance(update, dict):

@@ -301,7 +301,7 @@ class ContextBuilder:
     def __init__(self, settings: Settings, profile: ModelProfile) -> None:
         self.settings = settings
         self.profile = profile
-        self.policy = load_prompt("policy")
+        self.policy = f"{load_prompt('policy')}\n\n{load_prompt('tools')}"
         self._frozen_phase: str | None = None
         self._frozen_summary: dict[str, Any] | None = None
         self._turns_since_refresh = REFRESH_EVERY
@@ -353,15 +353,9 @@ class ContextBuilder:
             )
         else:
             state_block = _delta_note(state, self._frozen_summary)
-        board_nudge = (
-            "FIRST ACTION: call manage_workboard now with deliverables, "
-            "hard_constraints (with sources) and a 4-7 item checklist "
-            "in order. Read-only tools only until then."
-        ) if not (state.constraints or state.plan) else ""
         reminder = "\n\n".join(
             [
                 f"Current phase instruction:\n{phase_instruction}",
-                board_nudge,
                 state_block,
                 _quantized_time_note(budget),
             ]

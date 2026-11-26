@@ -86,7 +86,7 @@ class WorkspaceSnapshot:
     cli_binaries: list[str] = field(default_factory=list)
     mcp_catalog_summary: str = ""
 
-    def render_turn0(self, instruction: str) -> str:
+    def render_workspace_map(self) -> str:
         alias_text = (
             ", ".join(f"{alias} -> {real}" for alias, real in sorted(self.mount_aliases.items()))
             or self.workdir
@@ -102,7 +102,6 @@ class WorkspaceSnapshot:
             or "(no baseline artifacts captured)"
         )
         return (
-            f"{instruction}\n\n"
             f"[Turn-0 workspace map]\n"
             f"Workdir: {self.workdir} (real: {self.real_workdir})\n"
             f"Mount aliases: {alias_text}\n"
@@ -115,6 +114,9 @@ class WorkspaceSnapshot:
             "Use read_file (offset/max_lines/pages), view_image (crop/grid), "
             "search_workspace, edit_file and run_command for lossless access."
         )
+
+    def render_turn0(self, instruction: str) -> str:
+        return f"{instruction}\n\n{self.render_workspace_map()}"
 
 
 class BootstrapProbe:

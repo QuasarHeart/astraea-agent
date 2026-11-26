@@ -11,7 +11,7 @@ from typing import Any
 from ..audit import jsonable
 from ..config import Settings
 from ..context import ContextBudgetExceeded, ContextBuilder, load_prompt
-from ..contracts import TaskEnvelope, ToolResult
+from ..contracts import TaskEnvelope
 from ..mcp import MCPClient
 from ..models import ModelGateway, profile_for
 from ..observability import Observer
@@ -45,6 +45,7 @@ from .loop_helpers import (
     append_tool_results_batch,
     execute_tool_calls,
 )
+from .planning import PlanningAgent
 from .verifier import Verifier, parse_verdict
 
 _LENGTH_NOTICE = (
@@ -115,7 +116,6 @@ class AgentRunner:
         self._gate = ContainerDeterministicGate(observer)
         self._early_baseline_sent = False
         self._gate_interceptions = 0
-        self._board_gate_interceptions = 0
         self._recent_calls: list[tuple[str, str, bool]] = []
         self._loop_warned = False
 
@@ -130,12 +130,31 @@ class AgentRunner:
         except Exception:
             self.observer.emit("usage.report_failed")
 
+    def _transition(self, target: Phase) -> None:
+        previous = self.kernel.phase
+        self.kernel.transition(target)
+        if previous != target:
+            self.state.phase_status[previous.value] = (
+                "interrupted" if target in {Phase.CANCELLED, Phase.ABORTED} else "done"
+            )
+        self.state.current_phase = target.value
+        if target not in {Phase.DONE, Phase.CANCELLED, Phase.ABORTED}:
+            self.state.phase_status[target.value] = "in_progress"
+        else:
+            self.state.phase_status[target.value] = "done"
+        if self.brief_store is not None:
+            self.brief_store.sync_skill()
+
+    async def _report_stage_usage(self, turn: Any) -> None:
+        self.model_calls += 1
+        await self._report_usage(turn)
+
     async def _survey(self) -> None:
         # Backward-compatible alias (older runners called this survey).
         await self._bootstrap()
 
     async def _bootstrap(self) -> None:
-        self.kernel.transition(Phase.SURVEY)
+        self._transition(Phase.SURVEY)
         if self.envelope.mcp_servers:
             try:
                 await self.mcp.initialize(self.envelope.mcp_servers)
@@ -146,9 +165,10 @@ class AgentRunner:
         self.snapshot = await probe.run(self.envelope, self.tool_context)
         self.snapshot.mcp_catalog_summary = self.mcp.domain_summary()
         # Turn-0 is frozen: original instruction verbatim + harness map.
-        self.state.archive = [
-            {"role": "user", "content": self.snapshot.render_turn0(self.state.instruction)}
-        ]
+        # Keep only the immutable task objective in the persistent transcript.
+        # The potentially large workspace inventory is supplied once to contract
+        # analysis rather than pinned to every later execution request.
+        self.state.archive = [{"role": "user", "content": self.state.instruction}]
         self.state.add_evidence(
             "file",
             self.envelope.workdir,
@@ -195,8 +215,12 @@ class AgentRunner:
             return None
         return "\n".join(f"- {item}" for item in blocking)
 
-    async def _execute_loop(self) -> str:
-        prompt = load_prompt("execution")
+    async def _execute_loop(
+        self, *, prompt_name: str = "execution", phase_context: str = ""
+    ) -> str:
+        prompt = load_prompt(prompt_name)
+        if phase_context:
+            prompt = f"{prompt}\n\n{phase_context}"
         last_text = ""
         no_progress_turns = 0
         last_snapshot: tuple[int, int, int, int] | None = None
@@ -245,9 +269,9 @@ class AgentRunner:
                         "role": "user",
                         "content": (
                             "[Planning pause] This turn spent too long on hidden reasoning "
-                            "with no tool call. Stop deliberating: call manage_workboard "
-                            "(or the next checklist tool) NOW with what you have, then "
-                            "continue next turn. Do not re-derive the whole design."
+                            "with no tool call. Stop deliberating and use the next useful "
+                            "available tool based on the current phase and task state. "
+                            "Continue from the saved task state; do not re-derive the whole design."
                         ),
                     }
                 )
@@ -278,41 +302,10 @@ class AgentRunner:
                     continue
                 return turn.text or last_text or "Task finished but the model provided no summary"
 
-            # Board-first gate (IDE TodoWrite pattern): the first write/exec tool
-            # is blocked until a workboard/checklist exists, at most 3 times to
-            # avoid deadlock. This forces planning into one short tool call.
-            _WRITE_TOOLS = {"write_file", "edit_file", "run_command"}
-            _board_empty = not (self.state.constraints or self.state.plan)
-            _blocked: list[Any] = []
-            if _board_empty and self._board_gate_interceptions < 3:
-                _blocked = [c for c in turn.tool_calls if c.name in _WRITE_TOOLS]
-            if _blocked:
-                _blocked_ids = {c.id for c in _blocked}
-                self._board_gate_interceptions += 1
-                self.state.archive.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "[Board-first gate] Write/exec blocked: call manage_workboard "
-                            "FIRST with deliverables, hard_constraints (with sources) and "
-                            "a 4-7 item checklist in order. You may still read files "
-                            "this turn. Do not reason the whole design in one block."
-                        ),
-                    }
-                )
-                self.observer.audit_event(
-                    "execute.board_first_blocked",
-                    names=[c.name for c in _blocked],
-                )
             budget_remaining = self.settings.max_tool_calls - self.tool_calls
             executable_limit = min(MAX_TOOL_CALLS_PER_TURN, max(0, budget_remaining))
-            _candidates = (
-                [call for call in turn.tool_calls if call.id not in _blocked_ids]
-                if _blocked
-                else list(turn.tool_calls)
-            )
-            executable = _candidates[:executable_limit]
-            skipped = _candidates[executable_limit:]
+            executable = turn.tool_calls[:executable_limit]
+            skipped = turn.tool_calls[executable_limit:]
             self.tool_calls += len(executable)
             results = (
                 await execute_tool_calls(
@@ -324,17 +317,9 @@ class AgentRunner:
             if self.tool_context.mcp_pending_tools is not None:
                 self.registry.unregister_prefix("mcp__")
                 register_exposed_mcp_tools(self.registry, self.tool_context)
-            if _blocked:
-                for call in _blocked:
-                    results.append(
-                        ToolResult(
-                            tool_call_id=call.id,
-                            name=call.name,
-                            ok=False,
-                            content="Blocked by board-first gate; call manage_workboard first.",
-                        )
-                    )
             append_tool_results_batch(self.state.archive, results)
+            if self.brief_store is not None:
+                self.brief_store.sync_skill()
             for call, _result in zip(executable, results, strict=True):
                 if call.name == "record_lesson" and self.brief_store is not None:
                     self.brief_store.sync()
@@ -417,7 +402,7 @@ class AgentRunner:
         return last_text or "Call budget reached; stop expanding and organize existing results"
 
     async def _verify(self) -> None:
-        self.kernel.transition(Phase.VERIFY)
+        self._transition(Phase.VERIFY)
         await self._snapshots.backup(self.state, self.tool_context)
         self.last_issues = DeterministicVerifier().run(self.state)
         container_issues = await self._gate.check(self.state, self.tool_context)
@@ -456,23 +441,17 @@ class AgentRunner:
         return self.model_needs_repair
 
     async def _repair(self) -> str:
-        self.kernel.transition(Phase.REPAIR)
-        self.state.archive.append(
-            {
-                "role": "user",
-                "content": (
-                    "Fix these verification issues, preserving satisfied hard constraints:\n"
-                    f"{format_issues(self.last_issues)}\n\n"
-                    f"Verification report:\n{self.state.verifier_summary}"
-                ),
-            }
+        self._transition(Phase.REPAIR)
+        phase_context = (
+            "Verification issues to repair:\n"
+            f"{format_issues(self.last_issues)}\n\n"
+            f"Independent verification report:\n{self.state.verifier_summary}"
         )
-        self.kernel.transition(Phase.EXECUTE)
-        return await self._execute_loop()
+        return await self._execute_loop(prompt_name="repair", phase_context=phase_context)
 
     async def _package(self) -> None:
         if self.kernel.phase != Phase.PACKAGE:
-            self.kernel.transition(Phase.PACKAGE)
+            self._transition(Phase.PACKAGE)
         for path, item in tuple(self.state.deliveries.items()):
             try:
                 metadata = await refresh_delivery_metadata(path, self.tool_context)
@@ -536,7 +515,28 @@ class AgentRunner:
             await self._survey()
             if self.brief_store is not None:
                 self.brief_store.sync()
-            self.kernel.transition(Phase.EXECUTE)
+            self._transition(Phase.REQUIREMENTS)
+            planner = PlanningAgent(
+                self.state,
+                self.gateway,
+                self.registry,
+                self.tool_context,
+                self.settings,
+                self.observer,
+                self._report_stage_usage,
+                self.snapshot.render_workspace_map() if self.snapshot is not None else "",
+                self.budget.ensure_soft_active,
+            )
+            await planner.build_contract()
+            if self.brief_store is not None:
+                self.brief_store.sync()
+
+            self._transition(Phase.PLAN)
+            await planner.build_plan()
+            if self.brief_store is not None:
+                self.brief_store.sync()
+
+            self._transition(Phase.EXECUTE)
             execution_summary = await self._execute_loop()
             remaining = self.budget.soft_remaining_sec
             can_verify = remaining is None or remaining > 30
@@ -547,23 +547,33 @@ class AgentRunner:
                         break
                     execution_summary = await self._repair()
                     await self._verify()
+                if not self._needs_repair():
+                    for step in self.state.plan:
+                        if step.status == "running":
+                            step.status = "done"
+                            step.note = "Independent verification passed; see verifier summary."
+                else:
+                    for step in self.state.plan:
+                        if step.status == "running":
+                            step.status = "failed"
+                            step.note = "Verification still requires repair; see verifier summary."
             else:
-                self.kernel.transition(Phase.VERIFY)
+                self._transition(Phase.VERIFY)
                 self.state.verifier_summary = (
                     "Budget insufficient; skipped independent verification"
                 )
             await self._package()
             if self.brief_store is not None:
                 self.brief_store.sync()
-            self.kernel.transition(Phase.FINALIZE)
+            self._transition(Phase.FINALIZE)
             summary = self._final_summary(execution_summary)
             self.state.final_summary = summary
             self.observer.audit_event("task.final_summary", summary=summary)
-            self.kernel.transition(Phase.DONE)
+            self._transition(Phase.DONE)
             return summary
         except TaskCancelled:
             self.observer.audit_event("task.cancelled", reason=self.transport.cancel_reason)
-            self.kernel.transition(Phase.CANCELLED)
+            self._transition(Phase.CANCELLED)
             return self._fallback_summary("Cancelled by evaluator")
         except BudgetExceeded as exc:
             self.observer.audit_event("task.budget_exceeded", error=str(exc))
@@ -574,7 +584,7 @@ class AgentRunner:
                 pass
             if self.kernel.phase not in {Phase.CANCELLED, Phase.ABORTED, Phase.DONE}:
                 try:
-                    self.kernel.transition(Phase.PACKAGE)
+                    self._transition(Phase.PACKAGE)
                     await self._package()
                 except Exception:
                     pass
@@ -587,7 +597,7 @@ class AgentRunner:
             )
             if self.kernel.phase not in {Phase.CANCELLED, Phase.ABORTED, Phase.DONE}:
                 try:
-                    self.kernel.transition(Phase.PACKAGE)
+                    self._transition(Phase.PACKAGE)
                     await self._package()
                 except Exception:
                     pass

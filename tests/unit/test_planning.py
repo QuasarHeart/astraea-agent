@@ -6,7 +6,7 @@ import pytest
 
 from astraea_agent.agent.planning import PlanningAgent
 from astraea_agent.config import Settings
-from astraea_agent.contracts import ModelTurn
+from astraea_agent.contracts import ModelTurn, ToolCall
 from astraea_agent.mcp import MCPClient
 from astraea_agent.models import ModelGateway, ModelProfile
 from astraea_agent.observability import Observer
@@ -29,17 +29,29 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
         instruction="完成工程报告",
         contract=TaskContract(goal="完成工程报告"),
     )
-    gateway = ModelGateway(
-        settings,
-        ModelProfile(),
-        observer,
-        ScriptedModelClient(
-            [
-                ModelTurn(text="契约已整理", finish_reason="stop"),
-                ModelTurn(text="计划已整理", finish_reason="stop"),
-            ]
-        ),
+    client = ScriptedModelClient(
+        [
+            ModelTurn(text="契约已整理", finish_reason="stop"),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="plan-state",
+                        name="update_task_state",
+                        arguments={
+                            "update": {
+                                "plan": [
+                                    {"title": "检查输入", "verification": "记录来源"}
+                                ]
+                            }
+                        },
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="计划已整理", finish_reason="stop"),
+        ]
     )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
     context = ToolContext(
         transport=transport,
         state=state,
@@ -62,3 +74,13 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
     assert state.contract.deliverables
     assert state.plan
     assert all(step.verification for step in state.plan)
+    assert "task contract" in client.calls[0]["messages"][1]["content"]
+    assert "bounded, evidence-led plan" not in client.calls[0]["messages"][1]["content"]
+    assert "bounded, evidence-led plan" in client.calls[1]["messages"][1]["content"]
+    assert len(state.plan) == 1
+    assert state.plan[0].title == "检查输入"
+    for call in client.calls:
+        tool_names = {item["function"]["name"] for item in call["tools"]}
+        assert "read_file" in tool_names
+        assert "write_file" not in tool_names
+        assert "run_command" not in tool_names

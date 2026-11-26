@@ -21,6 +21,7 @@ from .loop_helpers import (
 )
 
 UsageCallback = Callable[[ModelTurn], Awaitable[None]]
+BudgetCheck = Callable[[], None]
 
 
 class PlanningAgent:
@@ -33,6 +34,8 @@ class PlanningAgent:
         settings: Settings,
         observer: Observer,
         usage_callback: UsageCallback,
+        workspace_context: str = "",
+        budget_check: BudgetCheck | None = None,
     ) -> None:
         self.state = state
         self.gateway = gateway
@@ -40,10 +43,21 @@ class PlanningAgent:
         self.settings = settings
         self.observer = observer
         self.usage_callback = usage_callback
+        self.workspace_context = workspace_context
+        self.budget_check = budget_check
         self.context_builder = ContextBuilder(settings, gateway.profile)
         self.policy = self.context_builder.policy
         self.registry = ToolRegistry()
-        for name in ("read_file", "update_task_state"):
+        for name in (
+            "survey_repository",
+            "inspect_workspace",
+            "read_file",
+            "search_workspace",
+            "view_image",
+            "update_task_state",
+            "mcp_search",
+            "mcp_describe",
+        ):
             tool = full_registry.get(name)
             self.registry.register(
                 ToolDefinition(tool.name, tool.description, tool.schema, tool.handler, tool.mode)
@@ -63,6 +77,8 @@ class PlanningAgent:
             tools = self.registry.schemas()
             try:
                 messages = self.context_builder.compact(self.state, messages, tools=tools)
+                if self.budget_check is not None:
+                    self.budget_check()
                 turn = await self.gateway.call(
                     messages,
                     tools,
@@ -111,7 +127,10 @@ class PlanningAgent:
         }
         await self._run(
             "contract",
-            f"Original task:\n{self.state.instruction}\n\nRepository clues:\n{repository}",
+            f"Original task:\n{self.state.instruction}\n\n"
+            f"Workspace map:\n{self.workspace_context or '(unavailable)'}\n\n"
+            f"Repository clues:\n{repository}\n\n"
+            f"Current task state:\n{self.state.prompt_summary()}",
         )
         if not self.state.requirements:
             self.state.add_requirement(
@@ -143,8 +162,10 @@ class PlanningAgent:
                     verification="Verify deliverables, units, constraints, standards",
                 )
             )
-        for step in self.state.plan[:24]:
+        for index, step in enumerate(self.state.plan[:24]):
             if not step.verification:
                 step.verification = "Check output files and key conclusions"
+            if index == 0 and step.status == "pending":
+                step.status = "running"
         if len(self.state.plan) > 24:
             self.state.plan = self.state.plan[:24]

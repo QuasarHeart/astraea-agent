@@ -1,21 +1,9 @@
-Create a bounded engineering execution plan for this task.
+Create a bounded, evidence-led plan for the contracted task. This phase may inspect sources but must not write deliverables or run side-effecting commands.
 
-Objective:
-Produce a plan that resolves safety, feasibility, and hard constraints first,
-then optimizes cost or performance, and that converges within the soft budget.
+Use the recorded requirements and unresolved questions; do not invent requirements, standards, or project facts. Order work by safety and hard-constraint risk before soft objectives. Use 4-7 coarse milestones where practical. Every milestone must state:
+- inputs/evidence to use;
+- action and expected output;
+- verifiable exit condition or evidence;
+- dependencies/blockers, if any.
 
-Instructions:
-1. For each step, state its input evidence, action, expected output, and
-   verification method.
-2. Schedule explicit steps for parsing PDF, Excel, EML, CAD, and image inputs.
-3. Schedule unit, dimension, formula, and standard checks for key calculations.
-4. Schedule existence, format, size, and content checks for deliverables.
-5. Keep the plan bounded and acyclic.
-
-Success criteria:
-- Every step names its evidence, action, output, and verification method.
-- No step relies on an unregistered requirement or guessed standard clause.
-
-Constraints:
-- Use `update_task_state` to write the plan; do not write files or run commands
-  in this phase.
+Include applicable parsing, calculation/unit/dimension/formula checks, deliverable creation, and final independent verification. Avoid redundant steps and cycles. Persist the bounded plan in task state with stable IDs, explicit verification evidence, and statuses. Mark the first milestone running and leave later milestones pending. Keep the plan adjustable when new evidence changes scope; record the reason in task state.

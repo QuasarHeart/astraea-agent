@@ -12,7 +12,6 @@ from .playbook import RECORD_LESSON_SCHEMA, record_lesson
 from .registry import ToolDefinition, ToolRegistry
 from .survey import SURVEY_SCHEMA, survey_repository
 from .vision import VIEW_SCHEMA, view_image
-from .workboard import WORKBOARD_SCHEMA, manage_workboard
 from .workspace import (
     COMMAND_SCHEMA,
     EDIT_SCHEMA,
@@ -113,15 +112,6 @@ def build_registry() -> ToolRegistry:
             "Update the task contract, constraints, evidence, plan, decisions, and delivery list",
             STATE_SCHEMA,
             update_task_state,
-            "state",
-        )
-    )
-    registry.register(
-        ToolDefinition(
-            "manage_workboard",
-            "Maintain the engineering workboard: deliverables, constraints, checklist.",
-            WORKBOARD_SCHEMA,
-            manage_workboard,
             "state",
         )
     )

@@ -10,7 +10,8 @@ from ..observability import Observer
 class Phase(StrEnum):
     RECEIVED = "received"
     SURVEY = "survey"
-    CONTRACT = "contract"
+    CONTRACT = "contract"  # Legacy alias retained for older observers.
+    REQUIREMENTS = "requirements"
     PLAN = "plan"
     EXECUTE = "execute"
     REPAIR = "repair"
@@ -26,8 +27,16 @@ _CONVERGE = {Phase.PACKAGE, Phase.ABORTED}
 
 _ALLOWED = {
     Phase.RECEIVED: {Phase.SURVEY, Phase.ABORTED, Phase.PACKAGE},
-    Phase.SURVEY: {Phase.CONTRACT, Phase.PLAN, Phase.EXECUTE, Phase.ABORTED, Phase.PACKAGE},
+    Phase.SURVEY: {
+        Phase.REQUIREMENTS,
+        Phase.CONTRACT,
+        Phase.PLAN,
+        Phase.EXECUTE,
+        Phase.ABORTED,
+        Phase.PACKAGE,
+    },
     Phase.CONTRACT: {Phase.PLAN, Phase.EXECUTE, Phase.ABORTED, Phase.PACKAGE},
+    Phase.REQUIREMENTS: {Phase.PLAN, Phase.EXECUTE, Phase.ABORTED, Phase.PACKAGE},
     Phase.PLAN: {Phase.EXECUTE, Phase.ABORTED, Phase.PACKAGE},
     Phase.EXECUTE: {Phase.EXECUTE, Phase.REPAIR, Phase.VERIFY, Phase.ABORTED, Phase.PACKAGE},
     Phase.REPAIR: {Phase.EXECUTE, Phase.VERIFY, Phase.ABORTED, Phase.PACKAGE},
@@ -40,6 +49,7 @@ _ACTIVE_PHASES = {
     Phase.RECEIVED,
     Phase.SURVEY,
     Phase.CONTRACT,
+    Phase.REQUIREMENTS,
     Phase.PLAN,
     Phase.EXECUTE,
     Phase.REPAIR,

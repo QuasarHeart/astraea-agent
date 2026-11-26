@@ -83,7 +83,10 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
             finish_reason="tool_calls",
         ),
         ModelTurn(text="已生成工程报告并完成文件检查。", finish_reason="stop"),
-        ModelTurn(text="独立验证通过：报告存在且包含计算结果。", finish_reason="stop"),
+        ModelTurn(
+            text='独立验证通过：报告存在且包含计算结果。\n{"verdict": "PASS"}',
+            finish_reason="stop",
+        ),
     ]
     client = ScriptedModelClient(turns)
     settings = Settings(verification_enabled=True, max_repair_rounds=0)
@@ -105,6 +108,27 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert runner.state.deliveries["/app/report.md"].status == "packaged"
     assert "独立验证通过" in summary
     assert len(client.calls) == 5
+    assert "task contract" in client.calls[0]["messages"][1]["content"]
+    assert "bounded, evidence-led plan" in client.calls[1]["messages"][1]["content"]
+    execution_messages = json.dumps(client.calls[2]["messages"], ensure_ascii=False)
+    assert "Execute the approved task plan" in execution_messages
+    assert "independent execution-armed reviewer" in json.dumps(
+        client.calls[-1]["messages"], ensure_ascii=False
+    )
+    assert "manage_workboard" not in runner.registry.names()
+    assert all(
+        "manage_workboard" not in {tool["function"]["name"] for tool in call["tools"]}
+        for call in client.calls
+    )
+    assert runner.state.current_phase == "done"
+    assert runner.state.phase_status["requirements"] == "done"
+    assert runner.state.phase_status["plan"] == "done"
+    assert runner.state.plan[0].status == "done"
+    contract_tools = {item["function"]["name"] for item in client.calls[0]["tools"]}
+    planning_tools = {item["function"]["name"] for item in client.calls[1]["tools"]}
+    assert "read_file" in contract_tools and "write_file" not in contract_tools
+    assert "read_file" in planning_tools and "run_command" not in planning_tools
+    assert "manage_workboard" not in contract_tools | planning_tools
     verifier_messages = json.dumps(client.calls[-1]["messages"], ensure_ascii=False)
     assert "已生成工程报告并完成文件检查" not in verifier_messages
 

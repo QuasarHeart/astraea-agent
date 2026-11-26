@@ -100,6 +100,8 @@ class TaskState:
     archive: list[dict[str, Any]] = field(default_factory=list)
     final_summary: str = ""
     verifier_summary: str = ""
+    current_phase: str = "received"
+    phase_status: dict[str, str] = field(default_factory=dict)
     context_generation: int = 0
     created_at: float = field(default_factory=time.time)
 
@@ -375,14 +377,37 @@ class TaskState:
             for item in plan:
                 if not isinstance(item, dict) or not item.get("title"):
                     continue
-                self.plan.append(
-                    PlanStep(
-                        id=f"s{len(self.plan) + 1}",
-                        title=str(item["title"]),
-                        verification=str(item.get("verification", "Check output files")),
-                        status="pending",
-                    )
+                title = str(item["title"])
+                requested_id = str(item.get("id", ""))
+                existing = next(
+                    (
+                        step
+                        for step in self.plan
+                        if (requested_id and step.id == requested_id)
+                        or step.title.casefold() == title.casefold()
+                    ),
+                    None,
                 )
+                status = item.get("status", existing.status if existing else "pending")
+                if status not in {"pending", "running", "done", "failed", "skipped"}:
+                    status = "pending"
+                if existing is not None:
+                    existing.verification = str(
+                        item.get("verification", existing.verification or "Check output files")
+                    )
+                    existing.status = cast(StepStatus, status)
+                    if item.get("note"):
+                        existing.note = str(item["note"])
+                else:
+                    self.plan.append(
+                        PlanStep(
+                            id=str(item.get("id") or f"s{len(self.plan) + 1}"),
+                            title=title,
+                            verification=str(item.get("verification", "Check output files")),
+                            status=cast(StepStatus, status),
+                            note=str(item.get("note", "")),
+                        )
+                    )
 
         decisions = update.get("decisions")
         if isinstance(decisions, list):
@@ -527,6 +552,11 @@ class TaskState:
         _recent_ids = {item.id for item in _reqs[-30:]}
         _selected_reqs = [item for item in _reqs if item.id in _hard_ids or item.id in _recent_ids]
         payload = {
+            "workflow": {
+                "current_phase": self.current_phase,
+                "phase_status": dict(self.phase_status),
+                "recent_task_notes": self._recent_task_notes(),
+            },
             "contract": {
                 "deliverables": list(self.contract.deliverables),
                 "hard_constraints": list(self.contract.hard_constraints),
@@ -601,6 +631,7 @@ class TaskState:
                     "title": item.title,
                     "status": item.status,
                     "verification": item.verification,
+                    "note": item.note,
                 }
                 for item in self.plan[-24:]
             ],
@@ -611,6 +642,35 @@ class TaskState:
             ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
+
+    def _recent_task_notes(self) -> list[dict[str, str]]:
+        notes: list[dict[str, str]] = []
+        for lesson in self.lessons[-4:]:
+            notes.append(
+                {
+                    "kind": "lesson",
+                    "trigger": lesson.trigger,
+                    "failure": lesson.failure,
+                    "root_cause": lesson.root_cause,
+                    "fix": lesson.fix,
+                    "validation": lesson.validation,
+                    "scope": lesson.scope,
+                    "confidence": lesson.confidence,
+                }
+            )
+        for decision in self.decisions[-4:]:
+            notes.append({"kind": "decision", "summary": decision})
+        for step in self.plan[-6:]:
+            if step.note:
+                notes.append(
+                    {
+                        "kind": "progress",
+                        "milestone": step.title,
+                        "status": step.status,
+                        "note": step.note,
+                    }
+                )
+        return notes[-12:]
 
     def verification_summary(self) -> str:
         """Build a clean verification input without self-assessment or decision chain."""
