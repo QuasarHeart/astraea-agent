@@ -218,29 +218,3 @@ async def test_update_task_state_accepts_assumptions_notes_without_schema_reject
     assert result.ok is True
     assert "Survey datum assumed NAVD88" in ctx.state.contract.assumptions
     assert "Survey datum assumed NAVD88" in ctx.state.decisions
-
-
-@pytest.mark.asyncio
-async def test_identical_reread_gets_duplicate_notice_until_written() -> None:
-    ctx = _context()
-    ctx.transport.files["/app/input.txt"] = b"hello\nworld\n"
-
-    first, meta1 = await read_file({"path": "input.txt"}, ctx)
-    assert not first.startswith("[DUPLICATE READ DETECTED]")
-    assert meta1["read_count"] == 1
-
-    second, meta2 = await read_file({"path": "input.txt"}, ctx)
-    assert second.startswith("[DUPLICATE READ DETECTED]")
-    assert "source_notes" in second
-    assert meta2["read_count"] == 2
-
-    # A paged read requests different content and must not be flagged.
-    paged, meta3 = await read_file({"path": "input.txt", "offset_line": 2, "max_lines": 1}, ctx)
-    assert not paged.startswith("[DUPLICATE READ DETECTED]")
-    assert meta3["read_count"] == 1
-
-    # After a write, the next full read is legitimate again.
-    await write_file({"path": "input.txt", "content": "hello\nchanged\n"}, ctx)
-    third, meta4 = await read_file({"path": "input.txt"}, ctx)
-    assert not third.startswith("[DUPLICATE READ DETECTED]")
-    assert meta4["read_count"] == 1

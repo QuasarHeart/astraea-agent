@@ -55,7 +55,6 @@ class ToolContext:
     task_skills: TaskSkillStore | None = None
     tool_budget: ToolBudget = field(default_factory=lambda: ToolBudget(1200))
     read_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
-    read_counts: dict[tuple[str, int, str, bool, int], int] = field(default_factory=dict)
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 

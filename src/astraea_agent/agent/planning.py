@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from ..config import Settings
 from ..context import ContextBuilder, load_prompt
@@ -63,6 +65,17 @@ class PlanningAgent:
             )
         self.executor = ToolExecutor(self.registry, settings, observer)
 
+    def _retain_turns(self, messages: list[dict[str, Any]]) -> None:
+        """Carry planning turns (assistant text, tool calls, results, vision
+        blocks) into the shared task archive so later phases keep the full
+        file contents instead of only JSON-embedded source excerpts.
+
+        messages[0] is the system policy and messages[1] is the phase prompt;
+        everything appended after that is genuine turn history and is kept.
+        """
+        if len(messages) > 2:
+            self.state.archive.extend(copy.deepcopy(messages[2:]))
+
     async def _run(self, prompt_name: str, extra: str, max_calls: int = 6) -> str:
         messages = [
             {"role": "system", "content": self.policy},
@@ -97,6 +110,20 @@ class PlanningAgent:
             append_assistant_turn(messages, turn)
             if turn.text:
                 last_text = turn.text
+            if turn.finish_reason == "reasoning_cap":
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[Planning pause] This turn spent too long on hidden reasoning "
+                            "with no tool call. Stop deliberating and use the next useful "
+                            "available tool based on the current phase and task state. "
+                            "Continue from the saved task state; do not re-derive the whole design."
+                        ),
+                    }
+                )
+                self.observer.audit_event("planning.reasoning_cap_recovery")
+                continue
             if not turn.tool_calls:
                 break
             executable = turn.tool_calls[:MAX_TOOL_CALLS_PER_TURN]
@@ -145,6 +172,7 @@ class PlanningAgent:
                         ),
                     }
                 )
+        self._retain_turns(messages)
         return last_text
 
     async def build_contract(self) -> None:
