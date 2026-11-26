@@ -1,0 +1,126 @@
+# 任务流水线与阶段机
+
+本文档说明从一个 PLE 任务信封进入系统，到最终 `done` 的完整控制流。核心约束是：**阶段顺序由运行时代码拥有，不由模型决定**。
+
+## 1. 任务入口
+
+主入口是 `AgentRunner.run()`，由服务层在收到 PLE 任务后构造并启动。运行时按以下顺序初始化：
+
+1. 从任务信封构造 `TaskState`，并把原始指令放入 `archive`。
+2. 创建 `Budget`（任务硬截止 + 软截止）、`TaskKernel`、`ModelGateway`、`ContextBuilder`。
+3. 构建工具注册表和 `ToolContext`，其中包含 MCP 客户端、路径策略、执行超时、读并发信号量。
+4. 创建任务本地临时目录：`TaskBriefStore` 和 `TaskSkillStore`（后者位于 brief 目录下的 `skill.md`）。
+
+此时的 `TaskState.archive` 只保留不可变的任务指令；真正的大型工作区地图不会钉在每一次后续请求里，而是先提供给需求分析阶段。
+
+## 2. 阶段机
+
+`TaskKernel` 维护显式阶段状态机。主路径是：
+
+```text
+RECEIVED → SURVEY → REQUIREMENTS → PLAN → EXECUTE → VERIFY → PACKAGE → FINALIZE → DONE
+```
+
+补充状态：
+
+- `CONTRACT`：保留给旧观察者的兼容别名，当前主流程用 `REQUIREMENTS`。
+- `REPAIR`：主执行失败后由验证门禁触发，修完后重新进入 `VERIFY`。
+- `CANCELLED` / `ABORTED`：外部取消或致命中断路径。
+
+不合法转移直接抛错；这比提示词里“请按顺序执行”更可靠。
+
+## 3. Bootstrap / Survey 阶段
+
+`BootstrapProbe` 在容器内跑一小段 Python 探针，**不调用模型**，只收集：
+
+- 工作区真实路径和多根别名；
+- 文件树（上限 2000 个文件，深度控 6）；
+- 交付物风格文件的大小和 SHA-256 基线；
+- Python 包和 CLI 工具是否可用。
+
+探针失败时只记事件，继续执行。MCP 初始化失败也一样降级：提示 evaluator 日志后继续用文件与命令工具。
+
+之后 `survey_repository` 工具负责语义化索引：文件类型、版本信号等，并写回 `state.repository`。两者区别：
+
+- `BootstrapProbe`：零轮次、粗粒度、一次性世界地图；
+- `survey_repository`：模型可调用、可刷新、写入长期状态的语义索引。
+
+## 4. Requirements 与 Plan 阶段
+
+`PlanningAgent` 负责需求和计划两个只读阶段（可读文件、可更新状态，不能写交付物、不能跑有副作用的命令）。
+
+需求阶段：
+
+- 输入是原始指令、Bootstrap 工作区地图、仓库线索和当前状态摘要；
+- 模型用 `update_task_state` 记录 deliverables、requirements、standards、constraints、evidence；
+- 如果模型没有补齐，运行时回退：至少加入任务目标本身和泛化交付项，保证后续阶段可执行。
+
+计划阶段：
+
+- 模型把工作拆成 4–7 个粗粒度里程碑，每个里程碑必须带验证条件；
+- 运行时回退：至少生成一个 `s1` 步骤；过长计划截断到 24 步；第一步设为 running。
+
+两个阶段都最多跑两轮工具调用；一旦模型更新了任务状态，就提前停下，避免在建模阶段反复打转。
+
+## 5. 主执行循环
+
+主执行循环是单连续时间线，不做子代理交接。关键机制：
+
+- 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。
+- 工具结果追加到 `state.archive`；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。
+- `length` / `max_tokens` / `reasoning_cap` 是可恢复中断：注入 runtime notice 提示分片写文件或改用脚本，不要直接退出。
+- 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。
+- 第 35 个模型调用后，如果还没有任何交付物落盘，只发一次早期基线提醒。
+- 精确重复失败会触发循环检测；长期无进展（默认 12 轮）会停止扩张并整理已有结果。
+- 每 10 个主执行工具轮次，调度一次异步技能审查；审查只读深拷贝，失败不影响主循环。
+
+预算边界：`max_model_calls=400`、`max_tool_calls=1200`。感觉排不完时，循环返回现有结果并收尾，而不是无限追加。
+
+## 6. Verify / Repair 闭环
+
+主执行结束后，运行时检查剩余软预算：
+
+- 若剩余时间 `> 30s` 且 `verification_enabled=true`：进入独立验证；
+- 否则跳过模型验证，只记一条“预算不足，跳过独立验证”到 `verifier_summary`。
+
+验证闭环：
+
+1. 先把当前交付物备份到快照目录；
+2. 跑确定性检查（`DeterministicVerifier` + 容器物理门禁）；
+3. 跑独立模型审查（见 `verification-repair.md`）；
+4. 如果有 error 或模型 verdict 不是 PASS：进入 repair；
+5. repair 后重新验证，最多 `max_repair_rounds=2` 轮。
+
+验证通过后，plan 中 running 的步骤标记 done；否则标记 failed 并写明原因。
+
+## 7. Package / Finalize / Done
+
+打包阶段：
+
+- 对每个已注册交付物刷新大小和 SHA-256；
+- 可刷新的交付物标记为 packaged；失败的标记为 invalid；
+- 写一条 delivery manifest 证据并记审计事件。
+
+最终摘要由 `_final_summary()` **程序化组装**（不是一次额外模型调用），内容包括：
+
+- 主执行结果；
+- 独立验证摘要；
+- 交付物清单（路径、状态、大小）；
+- 未完全验证的约束。
+
+随后服务层通过 PLE 传输发送 `done(final_message)`。这条消息是评测协议的一部分，不是给人的交互式回复。
+
+## 8. 取消、预算耗尽与异常路径
+
+- `TaskCancelled`：记录取消原因，阶段进 CANCELLED，返回 fallback summary（说明已注册交付物数量，评测按当前工作评分）。
+- `BudgetExceeded`：尽力恢复最近一次已验证的交付物快照，再打包，最后返回 fallback summary。
+- 其他异常：记录错误类型，尽力打包，返回 fallback summary。异常不会让整个任务卡死。
+
+## 9. 快照备份与恢复
+
+`DeliverableSnapshotManager` 的职责很窄：
+
+- 在每次验证前，把未标记 missing/invalid 的交付物复制到 `/tmp/.astraea_snapshots/latest_good`；
+- 预算耗尽时，尽力按文件名把最后一次已验证副本恢复回来。
+
+它不做版本管理，也不替代 VCS。它的目标只有一件事：在 repair 过程中把好的交付物弄坏时，能回到上一个可交付点。

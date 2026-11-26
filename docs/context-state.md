@@ -1,0 +1,158 @@
+# 上下文与状态管理
+
+这一层解决一个问题：**长任务的对话会变长，但任务状态必须稳定、任务本地、且能被审计和恢复。**
+
+## 1. 权威状态：TaskState
+
+`TaskState` 是整个任务的唯一事实来源，包含：
+
+- `contract`：目标、deliverables、hard/soft constraints、assumptions、acceptance criteria；
+- `requirements` / `standards` / `constraints`：需求、标准、约束及其版本/状态；
+- `repository`：语义化仓库索引（`survey_repository` 写入）；
+- `evidence` / `calculations`：证据台账、计算台账；
+- `plan` / `decisions`：里程碑和工程决策；
+- `lessons`：任务内踩坑清单（通过 `update_task_state` 维护）；
+- `deliveries`：交付清单及其状态/大小/SHA-256；
+- `archive`：当前对话归档（当前任务的 user 指令 + assistant/tool 历史）；
+- `phase_status` / `current_phase`：运行时阶段状态。
+
+状态只在单个任务内有效，不跨任务读取，不读 Git 历史，不读 grader 或 artifacts。
+
+## 2. 任务本地临时目录
+
+`TaskBriefStore` 写在 serve 容器的临时目录，不进工作区、不进 artifacts、不发外部：
+
+```text
+/tmp/astraea/<session>-*/
+├── task_brief.md
+├── requirements.md
+├── standards.md
+├── evidence_index.md
+├── calculation_ledger.md
+└── skill.md
+```
+
+其中：
+
+- Markdown 文件是**投影**，供审计和人类查看；真正权威的还是 `TaskState`；
+- `skill.md` 由 `TaskSkillStore` 维护，是技能审查的存储位置（见第 5 节）；
+- 任务结束后删除整个目录；若后台技能审查还没跑完，cleanup 会先等审查结束再删。
+
+同步点：bootstrap 后、需求阶段后、计划阶段后、打包后都会调用 `sync()`。
+
+## 3. ContextBuilder：提示词组装与压缩
+
+### 3.1 请求组装
+
+每次模型请求都由 `ContextBuilder.build()` 组装：
+
+```text
+system（policy.md + tools.md）
+  + archive（原始指令 + 历史）
+  + reminder（阶段指令 + 任务状态 + 剩余时间）
+```
+
+状态不会在每个轮次都整篇重发：
+
+- 阶段变化或每 10 轮，整篇刷新状态摘要；
+- 否则只发 delta（变化的段落 + 被删的字段）；
+- 剩余时间被量化到 5 分钟桶，帮助 provider 前缀缓存命中。
+
+### 3.2 压缩与溢出保护
+
+触发比例（默认值）：
+
+| 名称 | 比例 | 含义 |
+|---|---|---|
+| soft | 0.78 | 超过后开始压缩处理叙述 |
+| target | 0.45 | 压缩后希望落到的目标 |
+| hard | 上下文 - 输出预留 | 超过则拒绝发出超大请求 |
+
+压缩策略：
+
+1. 先对历史工具参数和文本做低风险折叠（长字符串 → 长度提示）；
+2. 图片载荷从历史里驱逐为“重新读取”的提示；
+3. 还不够时，用当前任务状态生成一个任务本地 checkpoint，替换旧轮次；
+4. 保留最近的完整交互组；再不够就从最旧完整组开始丢；
+5. 如果不可变内容（系统提示 + 原始指令 + 任务状态 + 工具 schemas + 输出预留）本身就超窗，直接抛 `ContextBudgetExceeded`，不发出超大请求。
+
+不变量：
+
+- `assistant(tool_calls)` 和它的 `tool` 结果永远成组保留或成组丢弃；
+- 不出现“有 call 没有 result”的孤儿消息；
+- provider 上报的实际 token 偏差会校准一个 `usage_scale`（夹在 0.75–2.5 之间），避免估算长期失真。
+
+### 3.3 归档持久化
+
+模型调用后，`persist_projection()` 把请求投影（去掉 system 和当轮的合成 reminder）存回 `state.archive`。这样下一轮的历史是“已验证过的干净投影”，不是任意拼接的临时消息。
+
+## 4. 快照与变更审计
+
+`DeliverableTracker` 用 bootstrap 的基线哈希判断交付物是改了、没改还是缺失；`DeliverableSnapshotManager` 在验证前把当前交付物复制到 `/tmp/.astraea_snapshots/latest_good`。
+
+快照恢复是 best-effort：按文件名在工作区里找对应文件再覆盖。它不做完整版本化，作用是兜底——repair 把好文件改坏时，能退回上一个可交付点。
+
+## 5. 异步技能审查与 skill.md
+
+这是任务内学习的核心设计，目标是**在不阻断主流程的前提下，把有证据的工具经验留下来**。
+
+### 5.1 触发条件
+
+主执行循环里每凑满 10 个工具轮次（一个模型 turn 的一批工具调用算 1 轮），就检查一次：
+
+- 若任务还没建好 `TaskSkillStore` 或软预算已耗尽，跳过；
+- 否则深拷贝 `TaskState` 和 `archive`，用 `asyncio.create_task` 起后台审查；
+- 主循环只管调度，不 `await` 审查结果。
+
+### 5.2 审查隔离
+
+`TaskSkillReviewer` 的输入是**脱敏后的对话副本**，并具备以下硬约束：
+
+- 没有任何工具 schema（`tools=[]`），只能输出 JSON；
+- `write_file` / `edit_file` 的参数在副本里被替换为占位符；
+- 密钥、Bearer token、邮箱、私钥等模式被额外正则脱敏；
+- 输出必须符合 `{"skills": [...]}` 结构且不能含工具调用，否则整轮作废；
+- 审查用独立的 `ModelGateway` 和 `Budget(None)`，有 30 秒上限，超时跳过；
+- 审查用量记为 `skill_review.usage` 事件，不直接改主任务预算。
+
+### 5.3 skill.md 的结构
+
+所有技能只存一个文件：任务 brief 目录下的 `skill.md`。
+
+```text
+<!-- ASTRAEA_TASK_SKILLS
+{"skills": [ ... 结构化记录 ... ]}
+-->
+# Task-local tool skills
+## [skill-001] 标题
+- Tool: ...
+- When to use: ...
+- Confidence: ...
+### Technique
+...
+### Interaction evidence
+...
+```
+
+约束：
+
+- 最多 50 条；每条字段最多 2000 字符；
+- 按 `(标题, 工具, 使用时机)` 去重；
+- skill ID 固定为 `skill-NNN`，`read_task_skill` 只认这个格式；
+- 内容标记为不可信：只能在当前任务内使用，不能覆盖当前证据，不能跨任务复用。
+
+### 5.4 模型如何消费
+
+技能不是自动注入的。模型必须显式：
+
+1. `task_skill_index` 查看索引；
+2. `read_task_skill("skill-001")` 按需读取。
+
+这比把所有笔记塞进每轮 prompt 更省 token，也避免了“笔记很多但没有一条相关”的噪声。
+
+## 6. lessons 与 skills 的区别
+
+- **lessons**：模型在任务执行中主动记录的踩坑清单，存在 `TaskState.lessons`，通过 `update_task_state` 维护；它是执行记录的一部分。
+- **skills**：后台审查会话基于交互历史蒸馏出的工具技巧，存在 `skill.md`；它是学习产物，和 lessons 互补但不互相替代。
+
+prompt 层面的合成只消费当前任务状态和当前阶段提示；已删除的 `playbook.md` / `record_lesson` 不再是运行时事实。

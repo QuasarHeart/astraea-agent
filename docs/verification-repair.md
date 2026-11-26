@@ -1,0 +1,73 @@
+# 验证与修复
+
+验证的目标不是“让模型自己说它做完了”，而是：**在独立视角下，用可复核的证据判断交付物是否真的满足任务。**
+
+## 1. 验证输入
+
+独立审查的输入不是主执行的完整历史，而是：
+
+- 原始指令；
+- `state.verification_summary()`：任务状态的干净投影（不含执行者自我辩护）；
+- 确定性检查结果 `format_issues(issues)`；
+- `verification.md` 提示词。
+
+主执行的自述只作为背景，不作为通过依据；证据不足不算通过。
+
+## 2. 确定性检查
+
+两层确定性检查在模型审查之前运行：
+
+1. `DeterministicVerifier`：在进程内检查已注册交付物是否存在、是不是空壳、交付状态是否合法等；
+2. `ContainerDeterministicGate`：在任务容器内跑物理检查脚本，覆盖存在性、非空、zip 结构、Excel 公式错误、IFC/DXF 头实体、schema 对齐、逐字 guard 等。
+
+检查结果统一成 `ValidationIssue(severity, ...)`。判定规则：
+
+- 任一 `severity == "error"` → 必须 repair；
+- 模型 verdict 不是 PASS（包括缺失 verdict）→ 必须 repair；
+- 否则通过。
+
+## 3. 独立模型审查（Verifier）
+
+`Verifier` 的隔离保证：
+
+- 使用 `copy.deepcopy(state)` 深拷贝后的独立状态，不共享主执行状态对象；
+- 工具注册表只有 6 个：`read_file`、`search_workspace`、`view_image`、`run_command`、`mcp_search`、`mcp_describe`，没有 `write_file` / `edit_file` / 状态写工具；
+- `mcp_read_only_only=True`，且清空 `mcp_exposed_tools` / `mcp_pending_tools`，远端 MCP 执行由执行器拒绝；
+- `task_skills=None`，技能笔记不进审查上下文；
+- 最多 11 轮，最后一轮关掉工具，强制给出结论；
+- prompt 要求结尾有且只有一个 JSON verdict 块，随后一行 `Verdict: PASS` 或 `Verdict: NEEDS_REPAIR`。
+
+verdict 解析优先级：
+
+1. 优先看 JSON 里的 `"verdict"`；
+2. 其次看 `Verdict:` / `Conclusion:` 行（容忍 Markdown 修饰）；
+3. `PASS` / `APPROVED` 算通过，其他 token 算需要修复；
+4. 完全没有 verdict 也按需要修复处理——“没结论”不等于通过。
+
+审查结果与确定性结果一起写进 `state.verifier_summary`，并记审计事件 `verification.model_report`。
+
+## 4. 有界 repair
+
+repair 不是重跑一遍任务，而是**针对验证指出的具体阻塞问题做最小修正**：
+
+- 先定位问题引用的证据，诊断根因；
+- 做最小安全修正；
+- 用工具回执或确定性检查验证修正生效；
+- 把修复、验证证据、剩余不确定性写回任务状态。
+
+主循环修完后会重新跑一次完整验证，最多 `max_repair_rounds=2` 轮。两轮还修不好时，plan 步骤标记 failed，任务仍按已有交付物进入打包和收尾——评测按实际交付物打分，不无限等待“完美”。
+
+## 5. 证据分类
+
+验证报告里的结论统一分类为：
+
+- `verified`：有第一手证据支撑；
+- `inferred`：从证据合理推断；
+- `unresolved`：证据不足或可达性不够；
+- `violated`：与任务硬约束冲突。
+
+分类的用途是让修复和最终摘要清楚区分“做到了什么、推断了什么、还缺什么”，而不是把不确定性包装成确定性。
+
+## 6. 升级边界
+
+`Verifier` 是“具身的独立评论家”：它可以运行命令、复算关键数值、打开文件核对。但它不能写文件、不能改执行状态、不能用技能笔记代替证据。真正的兜底仍然是运行时代码：verdict 解析、确定性 error 门禁、repair 轮次上限、快照恢复。

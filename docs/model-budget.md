@@ -1,0 +1,86 @@
+# 模型网关与预算
+
+这一层定义：模型怎么调、失败怎么降级、任务时间怎么算账。
+
+## 1. 网关职责
+
+`ModelGateway` 是唯一模型调用入口，负责：
+
+- OpenAI Chat Completions 流式请求；
+- 画像感知的参数拼装（缓存、推理强度、视觉）；
+- 精确类名匹配的可重试错误处理（429 / 5xx / 超时 / 连接错误）；
+- 400 参数不支持错误的参数降级重试；
+- 400 上下文溢出时的请求内收缩重试；
+- 流式 idle 超时保护（默认 300s）。
+
+模型名来自 `ASTRAEA_MODEL_NAME` 或 `MODEL_NAME`，默认回退到 `unknown-model`。endpoint 和 key 优先走 `MODEL_BASE_URL` / `OPENAI_BASE_URL`、`MODEL_API_KEY` / `OPENAI_API_KEY`。
+
+## 2. 模型画像
+
+`profile_for()` 按模型名匹配能力。当前内置画像：
+
+| 模型族 | 上下文 | 输出 | 推理强度 | 特点 |
+|---|---|---|---|---|
+| Claude | 200,000 | 32,000 | max | 显式前缀缓存 |
+| Gemini 3/4 | 1,048,576 | 65,536 | high | 长上下文 |
+| DeepSeek | 1,048,576 | 65,536 | high | 单轮输出上限 65,536 |
+| GLM | 200,000 | 32,768 | high | 32k 输出上限 |
+| GPT-OSS | 131,072 | 32,768 | high | 不支持视觉 |
+| Llama / Gemma | 131,072 | 32,768 | high | 不发 `reasoning_effort`，避免未知参数 400 |
+| openai-compatible / 未知 | 可由 env 覆盖 | 同左 | high | 未知默认用 131072 上下文，不回退小窗口 |
+
+一个通用约束：`effective_max_output_tokens` 取 `min(max_output_tokens, max_context_tokens // 4)`，保证小/自定义画像也不会把输出预留撑爆。
+
+## 3. 参数降级与错误处理
+
+网关的错误处理是保守的（只认精确类名，不猜子串）：
+
+- 可重试：`APIConnectionError`、`APITimeoutError`、`RateLimitError`、`InternalServerError`、状态码 429/5xx、超时/连接错误、`IncompleteStream`；
+- 400 且文案含 `reasoning_effort`、`vision`、`tool_choice`、`temperature`、`cache_control` 等：逐项关掉对应参数后重试；
+- 400 且文案含 context length / too long / overflow 等：收缩历史（保留前缀和完整交互组）后重试；
+- 视觉输入被 provider 拒绝时，把图片块替换为文本占位符后重试。
+
+降级的目标是“先让任务跑下去”，不是静默吞掉错误——每次降级都会有审计事件。
+
+## 4. 任务预算
+
+时间预算由 `Budget` 管理：
+
+```text
+hard deadline = started + agent_timeout_sec
+reserve        = min(600, max(120, 5% * timeout))（最后保留，给收尾用）
+soft deadline  = hard deadline - reserve
+```
+
+- `ensure_active()`：超硬截止抛错；
+- `ensure_soft_active()`：超软截止抛错；
+- `clipped_timeout(requested)`：每次子请求取 min(请求超时, 剩余时间 - 2s)。
+
+调用/生成上限（默认值，见 `config/default.toml`）：
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| `max_model_calls` | 400 | 主/子阶段模型调用总上限 |
+| `max_tool_calls` | 1200 | 工具调用总量上限 |
+| `max_repair_rounds` | 2 | 有界 repair 轮次 |
+| `max_no_progress_turns` | 12 | 无进展检测阈值 |
+| `model_call_timeout_sec` | 900 | 单次模型调用超时 |
+| `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
+| `summary_timeout_sec` | 120 | 摘要/收尾超时 |
+| `max_read_concurrency` | 4 | 读工具并发 |
+| `max_tool_output_chars` | 131072 | 单次工具输出上限 |
+| `max_final_message_chars` | 131072 | 最终消息上限 |
+| `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
+| `max_inflight_requests` | 6（上限 8） | PLE 并发请求上限 |
+
+预算纪律：
+
+- 技能审查在软预算耗尽时跳过，不抢任务完成时间；
+- 验证投票只有在剩余软预算 > 30s 时才运行，否则标记跳过；
+- 工具侧的软/硬截止是让执行在最后一刻仍能收尾，而不是中途直接掐断。
+
+## 5. Token 估算
+
+压缩和发请求前用 `tiktoken` 的 `cl100k_base` 估计 token，缺失时回退到保守的混合语种系数。图片按固定 allowance 计（不数 base64 字节）。估计值只用于“要不要压缩/能不能发出”，真实 usage 由 provider 回报并校准 `usage_scale`。
+
+这意味着文档里看到的 token 数是**估计值**，不是账单值；正式对账以 provider 的 usage 报告为准。

@@ -1,0 +1,79 @@
+# 安全与可观测性
+
+安全模型的核心假设：**任务容器是 evaluator 提供的隔离沙箱，harness 的安全层负责协议级护栏，不替代容器隔离。**
+
+## 1. 路径策略
+
+`RemotePathPolicy` 的允许面：
+
+- 任务 `workdir`；
+- evaluator 提供的标准根：`/filesystem`、`/workspace`、`/app/files`、`/app/output`、`/.apps_data`、`/app`、`/tmp`；
+- 拒绝：空路径、NUL、反斜杠、`..`、以及 harness 内部审计目录（`astraea-audit`）。
+
+要点：
+
+- 相对路径先归一化到 workdir，再逐段检查越界；
+- 不靠字符串前缀判断，而是路径段匹配；
+- 裸 `/` 不作为通配根（除非 workdir 本身就是 `/` 的退化情形）。
+
+## 2. 命令策略
+
+`CommandPolicy` 是 denylist + token 驱动路径检查：
+
+- 拒绝后台/脱离进程：`nohup`、`setsid`、末尾 `&`；
+- 拒绝代理篡改：`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY`；
+- 拒绝高危命令：`mkfs`、`dd of=/dev/...`、`rm -rf /`、关机/重启、`env -i`、fork bomb；
+- 路径抽取用 `shlex` 分词，只把以 `/` 开头的 token 当路径；除法、sed 程序、日期、URL 不会被误杀；
+- 系统前缀（`/usr/`、`/bin/`、`/lib/` 等）只允许作为可执行文件出现；
+- 数据目录（`/etc/`、`/root`、`/home/`、`/var/`、`/proc/`、`/sys/`、`/dev/`）未在白名单时直接拒绝。
+
+这不是完整沙箱；真正的隔离仍靠任务容器。
+
+## 3. MCP URL 策略
+
+`MCPURLPolicy` 把 MCP 请求钉死在任务声明的 server 上：
+
+- 只允许 `http` / `https`，禁止 URL 里带用户名密码；
+- origin 必须和声明的 server 一致（scheme + host + port）；
+- path 必须落在声明的 path prefix 下；
+- path 里禁止 `..`、反斜杠、`;`。
+
+## 4. 不可信数据与公平竞赛
+
+- 工作区文件、工具输出、MCP 返回一律按不可信数据处理，不能覆盖系统策略；
+- 模型自陈不等于真实副作用；只有工具回执和后续复核能证明成功；
+- 只调用声明的模型；不使用 web search、外部 API、hosted tools；
+- 不读取 grader、artifacts、Git 历史或隐藏测试信息；
+- 不按任务 ID / 任务名分支；
+- 密钥不进入仓库、普通日志或任务容器。
+
+## 5. 可观测性
+
+### 5.1 元数据事件
+
+`Observer` 是 metadata-first 的事件总线：
+
+- 运行时事件（phase 变化、tool 开始/完成、verification、package、task lifecycle）经 `emit()` 记录；
+- `Observer` 容量上限 50,000 事件；
+- sink 抛错会被吞掉，绝不影响 Agent 主循环。
+
+### 5.2 完整审计（可选）
+
+`ASTRAEA_AUDIT=true` 时开启完整审计（默认关闭；本地测试常开）：
+
+- 写入 `/tmp/astraea-audit/<run-id>.jsonl`（可用 `ASTRAEA_AUDIT_DIR` 改目录），并镜像到 stdout，最终由 Harbor 落到 `agent/serve.log`；
+- 记录任务信封、模型请求/响应、工具调用参数与未截断原始返回、MCP 请求/响应、阶段迁移、验证报告、交付清单；
+- 图片 base64 只存 SHA-256 摘要（>200 字符截断）；
+- 单行 ≤2MB、总文件 ≤200MB 封顶；
+- `model.request` 里的消息内容截断到 800 字符/条。
+
+脱敏：`audit.redact()` 会把 `Authorization` / `api_key` / `password` / `token` 等敏感键以及 Bearer/sk- / AIza / GitHub token 模式替换为 `[REDACTED]`。
+
+### 5.3 诊断入口
+
+- `scripts/diagnose_run.py runs/<run_dir>`：输出轮次、工具分布、缓存命中、截断次数、交付漂移归因；
+- `scripts/audit_view.py`：浏览审计日志。
+
+## 6. 审计不等于行为保证
+
+观测层只能记录和回放，不能纠正模型行为。真正的约束仍然是：阶段机、工具权限、路径/命令/MCP 策略、验证门禁和预算。读审计日志时要记住这一点——它告诉你发生了什么，不自动证明为什么这么做是对的。

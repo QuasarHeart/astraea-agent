@@ -1,0 +1,98 @@
+# 配置与运维
+
+## 1. 配置加载顺序
+
+`Settings` 的取值优先级：
+
+```text
+代码默认值
+  → TOML 配置文件（ASTRAEA_CONFIG，默认 config/default.toml）
+    → 环境变量（ASTRAEA_*，最高优先级）
+```
+
+环境变量映射：
+
+- 大部分字段直接对应 `ASTRAEA_<FIELD_UPPER>`；
+- 审计开关对应 `ASTRAEA_AUDIT`。
+
+校验规则：
+
+- `0 < context_soft_ratio < context_emergency_ratio <= 1`；
+- `0 < context_target_ratio < context_soft_ratio`；
+- `max_inflight_requests <= 8`。
+
+不满足直接抛错，不让坏配置跑起来。
+
+## 2. 主要配置项
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| `max_model_calls` | 400 | 模型调用上限 |
+| `max_tool_calls` | 1200 | 工具调用上限 |
+| `max_repair_rounds` | 2 | repair 轮次上限 |
+| `max_no_progress_turns` | 12 | 无进展检测阈值 |
+| `model_call_timeout_sec` | 900 | 模型调用超时 |
+| `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
+| `summary_timeout_sec` | 120 | 摘要超时 |
+| `max_output_tokens` | 32768 | 输出上限默认值 |
+| `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
+| `max_read_concurrency` | 4 | 读工具并发 |
+| `max_tool_output_chars` | 131072 | 工具输出上限 |
+| `max_final_message_chars` | 131072 | 最终消息上限 |
+| `reasoning_effort` | high | 默认推理强度 |
+| `verification_enabled` | true | 是否跑独立验证 |
+| `audit_enabled` | false | 是否开完整审计（`ASTRAEA_AUDIT`） |
+
+模型侧 env：
+
+| 变量 | 用途 |
+|---|---|
+| `ASTRAEA_MODEL_NAME` / `MODEL_NAME` | 模型名（决定画像和 token 记账） |
+| `MODEL_BASE_URL` / `OPENAI_BASE_URL` | endpoint |
+| `MODEL_API_KEY` / `OPENAI_API_KEY` | 密钥 |
+| `ASTRAEA_MAX_CONTEXT_TOKENS` / `ASTRAEA_MAX_OUTPUT_TOKENS` | openai-compatible / 未知模型的上下文/输出覆盖 |
+
+凭据只从 env 读取，不要写入仓库、文档或日志。
+
+## 3. 服务入口与提交
+
+- PLE 协议接入在 `src/astraea_agent/server.py`；`AgentRunner.run()` 组装最终摘要，服务层通过 `transport.done(final_message)` 发送。
+- `submission.yaml` 是 PLE 提交清单。
+- `pyproject.toml` 负责打包、依赖、ruff/pytest 配置；`src/astraea_agent/prompts/*.md` 作为 package data 一起发布。
+
+## 4. 测试与检查
+
+常用命令（在 `astraea-agent/` 下）：
+
+```bash
+PYTHONPATH=src python -m pytest tests -q
+python -m ruff check .
+python -m compileall -q src
+git diff --check
+```
+
+其中 `tests/architecture/test_prompt_surface.py` 是 prompt 与工具 schema 的护栏：改工具或改 prompt 必须同步更新 fixture，否则架构测试会失败。重生成 fixture 时用：
+
+```bash
+PYTHONPATH=src python tests/architecture/test_prompt_surface.py --render
+```
+
+## 5. 本地评测与脚本
+
+- 本地 Docker 评测操作手册在仓库外：`../PLE_LOCAL_TESTING.md`（含 `.env`、Compose、LiteLLM 自定义 endpoint 判断、Docker 状态检查）。
+- `scripts/run_local_smoke.sh`：冒烟评测入口；
+- `scripts/check_local.sh`：本地检查入口；
+- `scripts/diagnose_run.py`：对已有 run 目录做诊断（轮次/工具分布/缓存/截断/交付漂移）；
+- `scripts/audit_view.py`：浏览审计日志。
+
+## 6. 变更节奏建议
+
+按阶段提交，每次说明完成范围、验证结果和已知限制：
+
+1. 基线：协议、模型、工具、验证闭环；
+2. 文档与状态模型：任务简报、需求、标准、仓库清单、经验；
+3. 文件解析与元数据：PDF/Excel/EML/CAD/图片、单位与量纲；
+4. 规划验证与进化：规划门禁、确定性验证、干净验证、技能审查；
+5. 评测固化：真实模型、Docker、dev set、最终 artifacts。
+
+文档变更也要走同样节奏：改了模块行为，先更新子文档，再同步入口索引和必要的测试 fixture。
