@@ -23,7 +23,7 @@ class Settings:
     context_emergency_ratio: float = 0.85
     context_target_ratio: float = 0.45
     max_inflight_requests: int = 6
-    max_read_concurrency: int = 4
+    max_read_concurrency: int = 6
     max_tool_output_chars: int = 131_072
     max_final_message_chars: int = 131072
     reasoning_effort: str = "high"
