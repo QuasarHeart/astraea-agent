@@ -23,8 +23,8 @@ ConstraintStatus = Literal["unknown", "satisfied", "violated", "inferred"]
 EvidenceKind = Literal["instruction", "file", "derived", "model_assertion"]
 StepStatus = Literal["pending", "running", "done", "failed", "skipped"]
 
-SOURCE_EXCERPT_LIMIT = 16_000
-_SOURCE_NOTES_BUDGET = 48_000
+SOURCE_EXCERPT_LIMIT = 50_000
+_SOURCE_NOTES_BUDGET = 150_000
 _SNAPSHOT_NOTES_BUDGET = 12_000
 
 
