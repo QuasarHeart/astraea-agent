@@ -31,6 +31,244 @@ def _next_id(prefix: str, registry: dict[str, Any]) -> str:
     return f"{prefix}{index}"
 
 
+def _first_value(item: dict[str, Any], *keys: str, default: Any = "") -> Any:
+    for key in keys:
+        value = item.get(key)
+        if value is not None and value != "":
+            return value
+    return default
+
+
+def _normalize_state_update(
+    update: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, dict[str, int]]]:
+    """Normalize common model field-name variants before applying state updates."""
+    normalized = dict(update)
+    stats: dict[str, dict[str, int]] = {}
+
+    def normalize_records(
+        key: str, aliases: dict[str, tuple[str, ...]], required: tuple[str, ...]
+    ) -> None:
+        raw = normalized.get(key)
+        if raw is None:
+            return
+        items = raw if isinstance(raw, list) else [raw]
+        accepted: list[dict[str, Any]] = []
+        for source in items:
+            if isinstance(source, str):
+                source = {required[0]: source}
+            if not isinstance(source, dict):
+                continue
+            item = dict(source)
+            for target, names in aliases.items():
+                if target not in item or item[target] in (None, ""):
+                    value = _first_value(item, *names)
+                    if value != "":
+                        item[target] = value
+            if all(item.get(name) not in (None, "") for name in required):
+                accepted.append(item)
+        normalized[key] = accepted
+        stats[key] = {
+            "received": len(items),
+            "accepted": len(accepted),
+            "ignored": len(items) - len(accepted),
+        }
+
+    normalize_records(
+        "requirements",
+        {
+            "statement": (
+                "statement",
+                "description",
+                "text",
+                "requirement",
+                "constraint",
+                "condition",
+            ),
+            "title": ("title", "name", "short_title"),
+            "source": ("source", "source_ref", "evidence", "reference"),
+            "revision": ("revision", "version", "edition"),
+            "acceptance_test": (
+                "acceptance_test",
+                "acceptance_condition",
+                "acceptance",
+                "verification",
+                "test",
+            ),
+            "supersedes": ("supersedes", "supersedes_id", "replaces"),
+            "confidence": ("confidence",),
+        },
+        ("statement",),
+    )
+    for item in normalized.get("requirements", []):
+        item.setdefault("title", item["statement"])
+        item.setdefault("source", "model")
+        item.setdefault("status", "unknown")
+        item.setdefault("hard_constraint", True)
+        status = str(item.get("status", "")).casefold()
+        if status in {"binding", "mandatory", "required", "applicable"}:
+            item["status"] = "active"
+            item["hard_constraint"] = True
+        elif status in {"non-binding", "nonbinding", "optional", "advisory"}:
+            item["status"] = "active"
+            item["hard_constraint"] = False
+
+    normalize_records(
+        "plan",
+        {
+            "title": ("title", "name", "milestone", "action", "step"),
+            "verification": ("verification", "evidence", "exit_condition", "acceptance", "check"),
+            "status": ("status",),
+            "note": ("note", "details"),
+        },
+        ("title",),
+    )
+    for item in normalized.get("plan", []):
+        item.setdefault("verification", "Check output and record evidence")
+
+    normalize_records(
+        "constraints",
+        {
+            "text": ("text", "statement", "description", "constraint", "requirement"),
+            "source": ("source", "source_ref", "evidence"),
+        },
+        ("text",),
+    )
+    normalize_records(
+        "evidence",
+        {
+            "summary": ("summary", "text", "description", "finding"),
+            "source": ("source", "source_ref", "path", "file"),
+        },
+        ("summary",),
+    )
+    normalize_records(
+        "standards",
+        {
+            "code": ("code", "standard", "name", "title"),
+            "edition": ("edition", "version", "revision"),
+            "source": ("source", "source_ref", "reference"),
+        },
+        ("code",),
+    )
+    normalize_records(
+        "calculations",
+        {
+            "title": ("title", "name"),
+            "value": ("value", "result"),
+            "unit": ("unit", "units"),
+            "dimension": ("dimension", "dimensions"),
+            "formula": ("formula", "equation"),
+            "source_refs": ("source_refs", "sources", "references"),
+        },
+        ("formula", "value", "unit", "dimension"),
+    )
+    normalized["calculations"] = [
+        item
+        for item in normalized.get("calculations", [])
+        if isinstance(item.get("dimension"), list) and len(item["dimension"]) == 7
+    ]
+    if "calculations" in stats:
+        stats["calculations"]["accepted"] = len(normalized["calculations"])
+        stats["calculations"]["ignored"] = stats["calculations"]["received"] - len(
+            normalized["calculations"]
+        )
+    normalize_records(
+        "deliverables",
+        {"path": ("path", "file_path", "output_path"), "note": ("note", "description", "format")},
+        ("path",),
+    )
+    normalize_records(
+        "lessons",
+        {"fix": ("fix", "technique", "recommendation", "lesson")},
+        ("fix",),
+    )
+
+    # Models sometimes put requirements inside contract or use "milestones"
+    # instead of the documented top-level keys. Promote those without losing
+    # explicitly supplied top-level values.
+    contract = update.get("contract")
+    if isinstance(contract, dict):
+        nested_requirements = contract.get("requirements")
+        if "requirements" not in update and nested_requirements is not None:
+            normalized["requirements"] = nested_requirements
+            normalize_records(
+                "requirements",
+                {
+                    "statement": (
+                        "statement",
+                        "description",
+                        "text",
+                        "requirement",
+                        "constraint",
+                        "condition",
+                    ),
+                    "title": ("title", "name", "short_title"),
+                    "source": ("source", "source_ref", "evidence", "reference"),
+                    "revision": ("revision", "version", "edition"),
+                    "acceptance_test": (
+                        "acceptance_test",
+                        "acceptance_condition",
+                        "acceptance",
+                        "verification",
+                        "test",
+                    ),
+                    "supersedes": ("supersedes", "supersedes_id", "replaces"),
+                    "confidence": ("confidence",),
+                },
+                ("statement",),
+            )
+        for target, aliases in {
+            "deliverables": ("deliverables", "outputs"),
+            "hard_constraints": ("hard_constraints", "constraints"),
+            "soft_objectives": ("soft_objectives", "objectives"),
+            "assumptions": ("assumptions",),
+            "acceptance_criteria": ("acceptance_criteria", "acceptance", "criteria"),
+        }.items():
+            if target not in contract:
+                value = _first_value(contract, *aliases)
+                if value != "":
+                    contract = dict(contract)
+                    contract[target] = value
+        if contract is not update.get("contract"):
+            normalized["contract"] = contract
+
+    if "plan" not in update:
+        for alias in ("milestones", "steps"):
+            if alias in update:
+                normalized["plan"] = update[alias]
+                normalize_records(
+                    "plan",
+                    {
+                        "title": ("title", "name", "milestone", "action", "step"),
+                        "verification": (
+                            "verification",
+                            "evidence",
+                            "exit_condition",
+                            "acceptance",
+                            "check",
+                        ),
+                        "status": ("status",),
+                        "note": ("note", "details"),
+                    },
+                    ("title",),
+                )
+                for item in normalized["plan"]:
+                    item.setdefault("verification", "Check output and record evidence")
+                break
+
+    for item in normalized.get("requirements", []):
+        status = str(item.get("status", "")).casefold()
+        if status in {"binding", "mandatory", "required", "applicable"}:
+            item["status"] = "active"
+            item.setdefault("hard_constraint", True)
+        elif status in {"non-binding", "nonbinding", "optional", "advisory"}:
+            item["status"] = "active"
+            item["hard_constraint"] = False
+
+    return normalized, stats
+
+
 @dataclass(slots=True)
 class TaskContract:
     goal: str
@@ -144,6 +382,20 @@ class TaskState:
         if isinstance(content, str):
             content = content.encode("utf-8")
         digest = hashlib.sha256(content).hexdigest() if content is not None else ""
+        if kind == "file":
+            existing = next(
+                (
+                    item
+                    for item in self.evidence.values()
+                    if item.kind == "file" and item.source == source
+                ),
+                None,
+            )
+            if existing is not None:
+                existing.summary = summary[:4000]
+                existing.sha256 = digest
+                existing.metadata = metadata or {}
+                return existing
         item = Evidence(
             id=f"e{len(self.evidence) + 1}",
             kind=kind,
@@ -335,8 +587,29 @@ class TaskState:
         self.lessons.append(item)
         return item
 
-    def apply_update(self, update: dict[str, Any]) -> None:
-        """Apply structured updates submitted by the model via update_task_state."""
+    def apply_update(self, update: dict[str, Any]) -> dict[str, Any]:
+        """Normalize, apply, and report structured model updates."""
+        update, normalized_counts = _normalize_state_update(update)
+        contract_before = {
+            name: list(getattr(self.contract, name))
+            for name in (
+                "deliverables",
+                "hard_constraints",
+                "soft_objectives",
+                "assumptions",
+                "acceptance_criteria",
+            )
+        }
+        before = {
+            "requirements": len(self.requirements),
+            "standards": len(self.standards),
+            "plan": len(self.plan),
+            "evidence": len(self.evidence),
+            "constraints": len(self.constraints),
+            "calculations": len(self.calculations),
+            "deliveries": len(self.deliveries),
+            "lessons": len(self.lessons),
+        }
 
         contract = update.get("contract")
         if isinstance(contract, dict):
@@ -455,7 +728,7 @@ class TaskState:
                     hard_constraint=bool(item.get("hard_constraint", True)),
                     acceptance_test=str(item.get("acceptance_test", "")),
                     confidence=str(item.get("confidence", "explicit")),
-                    item_id=existing_id,
+                    item_id=existing_id or requested_id,
                     replace=existing_id is not None,
                 )
 
@@ -543,6 +816,82 @@ class TaskState:
                     confidence=str(item.get("confidence", "inferred")),
                 )
 
+        after = {
+            "requirements": len(self.requirements),
+            "standards": len(self.standards),
+            "plan": len(self.plan),
+            "evidence": len(self.evidence),
+            "constraints": len(self.constraints),
+            "calculations": len(self.calculations),
+            "deliveries": len(self.deliveries),
+            "lessons": len(self.lessons),
+        }
+        accepted_records = sum(counts.get("accepted", 0) for counts in normalized_counts.values())
+        contract_updates = {
+            name: len(values)
+            for name, values in contract_before.items()
+            if values != getattr(self.contract, name)
+        }
+        contract_fields = dict(contract_updates)
+        contract = update.get("contract")
+        if isinstance(contract, dict):
+            contract_fields.update(
+                {
+                    name: len(values)
+                    for name in contract_before
+                    if isinstance((values := contract.get(name)), list) and values
+                }
+            )
+        added = {key: max(0, after[key] - before[key]) for key in after}
+        current_state = {
+            "contract": {name: list(getattr(self.contract, name)) for name in contract_before},
+            "requirements": [
+                {
+                    "id": item.id,
+                    "title": item.title,
+                    "statement": item.statement,
+                    "source": item.source,
+                    "revision": item.revision,
+                    "status": item.status,
+                    "acceptance_test": item.acceptance_test,
+                }
+                for item in list(self.requirements.values())[-30:]
+            ],
+            "plan": [
+                {
+                    "id": item.id,
+                    "title": item.title,
+                    "status": item.status,
+                    "verification": item.verification,
+                }
+                for item in self.plan[-24:]
+            ],
+            "source_notes": [
+                {
+                    "source": item.source,
+                    "sha256": item.sha256,
+                    "excerpt": str(item.metadata.get("excerpt", ""))[:3000],
+                }
+                for item in reversed(list(self.evidence.values()))
+                if item.kind == "file" and item.metadata.get("excerpt")
+            ][:6],
+        }
+        return {
+            "counts": after,
+            "added": added,
+            "normalized": normalized_counts,
+            "contract_updated": contract_updates,
+            "contract_fields": contract_fields,
+            "accepted_records": accepted_records,
+            "applied_anything": bool(
+                accepted_records
+                or contract_fields
+                or any(added.values())
+                or update.get("decisions")
+            ),
+            "current_state": current_state,
+        }
+
     def prompt_summary(self) -> str:
         # Hard constraints/deliveries/acceptance are never truncated; keep all hard
         # requirements, only the latest 30 soft ones;
@@ -611,6 +960,15 @@ class TaskState:
                 {"id": item.id, "source": item.source, "summary": item.summary}
                 for item in list(self.evidence.values())[-20:]
             ],
+            "source_notes": [
+                {
+                    "source": item.source,
+                    "sha256": item.sha256,
+                    "excerpt": str(item.metadata.get("excerpt", ""))[:3000],
+                }
+                for item in reversed(list(self.evidence.values()))
+                if item.kind == "file" and item.metadata.get("excerpt")
+            ][:8],
             "lessons": [
                 {
                     "id": item.id,

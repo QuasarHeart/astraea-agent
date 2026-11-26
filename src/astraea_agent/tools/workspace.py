@@ -315,7 +315,13 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
                 "file",
                 path,
                 f"Read file {path} via container probe, size {size} bytes, SHA256 {digest}",
-                metadata={"path": path, "size": size, "sha256": digest, "via": "container_probe"},
+                metadata={
+                    "path": path,
+                    "size": size,
+                    "sha256": digest,
+                    "via": "container_probe",
+                    "excerpt": text[:3000],
+                },
             )
             evidence.sha256 = digest
             return text, {
@@ -394,6 +400,7 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
                 "size": remote_size,
                 "sha256": digest,
                 "artifact": artifact_metadata["artifact"],
+                "excerpt": text[:3000],
             },
         )
         evidence.sha256 = digest
@@ -431,6 +438,7 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
             "size": remote_size,
             "sha256": digest,
             "artifact": artifact_metadata["artifact"],
+            "excerpt": text[:3000],
         },
     )
     evidence.sha256 = digest
@@ -826,15 +834,43 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
             update = json.loads(update)
         except json.JSONDecodeError as exc:
             raise ValueError(
-                "update must be a JSON object, not a string; "
-                "retry with the object inline"
+                "update must be a JSON object, not a string; retry with the object inline"
             ) from exc
     if not isinstance(update, dict):
         raise ValueError("update must be an object")
-    ctx.state.apply_update(update)
-    return "Task state updated", {
-        "constraints": len(ctx.state.constraints),
-        "deliveries": len(ctx.state.deliveries),
+    report = ctx.state.apply_update(update)
+    normalized = report.get("normalized", {})
+    accepted = {
+        key: counts.get("accepted", 0)
+        for key, counts in normalized.items()
+        if counts.get("accepted", 0)
+    }
+    ignored = {
+        key: counts.get("ignored", 0)
+        for key, counts in normalized.items()
+        if counts.get("ignored", 0)
+    }
+    summary = ", ".join(f"{key}: {count} accepted" for key, count in accepted.items())
+    content = "Task state updated"
+    if summary:
+        content += f" ({summary})"
+    if ignored:
+        content += "; ignored invalid/incomplete records: " + ", ".join(
+            f"{key}={count}" for key, count in ignored.items()
+        )
+    if not report.get("applied_anything"):
+        content = (
+            "Task state unchanged: no recognized fields contained persistable data. "
+            "Use update.requirements[].statement (or text/description), "
+            "update.plan[].title, or the documented contract fields."
+        )
+        if ignored:
+            content += "; ignored invalid/incomplete records: " + ", ".join(
+                f"{key}={count}" for key, count in ignored.items()
+            )
+    return content, {
+        **report,
+        "current_state": report.get("current_state", {}),
     }
 
 
@@ -900,14 +936,80 @@ STATE_SCHEMA = _object_schema(
     {
         "update": {
             "type": "object",
+            "description": (
+                "Persist task state. Requirements accept statement, description, or text; "
+                "plans accept title/name/milestone and verification/evidence/exit_condition. "
+                "Tool result reports accepted/ignored counts; correct ignored records."
+            ),
             "properties": {
-                "contract": {"type": "object"},
+                "contract": {
+                    "type": "object",
+                    "description": (
+                        "Task contract: deliverables, hard_constraints, soft_objectives, "
+                        "assumptions, acceptance_criteria"
+                    ),
+                    "properties": {
+                        "deliverables": {"type": "array", "items": {"type": "string"}},
+                        "hard_constraints": {"type": "array", "items": {"type": "string"}},
+                        "soft_objectives": {"type": "array", "items": {"type": "string"}},
+                        "assumptions": {"type": "array", "items": {"type": "string"}},
+                        "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+                        "requirements": {"type": "array", "items": {"type": "object"}},
+                    },
+                    "additionalProperties": True,
+                },
                 "constraints": {"type": "array", "items": {"type": "object"}},
                 "evidence": {"type": "array", "items": {"type": "object"}},
-                "plan": {"type": "array", "items": {"type": "object"}},
+                "plan": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "title": {"type": "string"},
+                            "name": {"type": "string"},
+                            "milestone": {"type": "string"},
+                            "status": {"type": "string"},
+                            "verification": {"type": "string"},
+                            "evidence": {"type": "string"},
+                            "exit_condition": {"type": "string"},
+                            "note": {"type": "string"},
+                        },
+                        "additionalProperties": True,
+                    },
+                },
+                "milestones": {"type": "array", "items": {"type": "object"}},
+                "steps": {"type": "array", "items": {"type": "object"}},
                 "decisions": {"type": "array", "items": {"type": "string"}},
                 "calculations": {"type": "array", "items": {"type": "object"}},
-                "requirements": {"type": "array", "items": {"type": "object"}},
+                "requirements": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "description": (
+                            "Requirement content: statement/description/text; include source, "
+                            "revision, status, confidence, and an acceptance field when available"
+                        ),
+                        "properties": {
+                            "id": {"type": "string"},
+                            "title": {"type": "string"},
+                            "statement": {"type": "string"},
+                            "description": {"type": "string"},
+                            "text": {"type": "string"},
+                            "requirement": {"type": "string"},
+                            "source": {"type": "string"},
+                            "revision": {"type": "string"},
+                            "status": {"type": "string"},
+                            "supersedes": {"type": "string"},
+                            "hard_constraint": {"type": "boolean"},
+                            "acceptance_test": {"type": "string"},
+                            "acceptance_condition": {"type": "string"},
+                            "acceptance": {"type": "string"},
+                            "confidence": {"type": "string"},
+                        },
+                        "additionalProperties": True,
+                    },
+                },
                 "standards": {"type": "array", "items": {"type": "object"}},
                 "lessons": {
                     "type": "array",

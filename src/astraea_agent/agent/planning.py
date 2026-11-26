@@ -106,9 +106,22 @@ class PlanningAgent:
             any_read = False
             for call, result in zip(executable, results, strict=True):
                 append_tool_result(messages, result)
-                wrote_state = wrote_state or call.name == "update_task_state"
+                if call.name == "update_task_state" and result.ok:
+                    normalized = result.metadata.get("normalized", {})
+                    if prompt_name == "contract":
+                        contract_write = bool(result.metadata.get("contract_updated"))
+                        requirement_write = (
+                            normalized.get("requirements", {}).get("accepted", 0) > 0
+                        )
+                        wrote_state = wrote_state or contract_write or requirement_write
+                    elif prompt_name == "planning":
+                        plan_write = normalized.get("plan", {}).get("accepted", 0) > 0
+                        wrote_state = wrote_state or plan_write
                 any_read = any_read or call.name in (
-                    "read_file", "survey_repository", "search_workspace", "view_image"
+                    "read_file",
+                    "survey_repository",
+                    "search_workspace",
+                    "view_image",
                 )
             if len(turn.tool_calls) > len(executable):
                 append_skipped_tool_results(
@@ -121,15 +134,17 @@ class PlanningAgent:
             if any_read:
                 # Inspection without persisting leaves the next phase blind;
                 # nudge once per idle round to write state before the phase ends.
-                messages.append({
-                    "role": "user",
-                    "content": (
-                        "You inspected evidence but have not called update_task_state yet. "
-                        "Persist what you just extracted (requirements/contract for the "
-                        "contract phase; plan milestones for the planning phase) via "
-                        "update_task_state before proceeding."
-                    ),
-                })
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "You inspected evidence but have not called update_task_state yet. "
+                            "Persist what you just extracted (requirements/contract for the "
+                            "contract phase; plan milestones for the planning phase) via "
+                            "update_task_state before proceeding."
+                        ),
+                    }
+                )
         return last_text
 
     async def build_contract(self) -> None:
@@ -156,9 +171,10 @@ class PlanningAgent:
             await self._run(
                 "contract",
                 "Reminder: no actual requirements have been registered via update_task_state yet. "
-                "Call update_task_state now with update.requirements (each with description "
-                "and source) and update.contract.deliverables / acceptance_criteria from the "
-                "evidence you just gathered.",
+                "Call update_task_state now with update.requirements (each with statement, "
+                "description, or text plus source) and update.contract.deliverables / "
+                "acceptance_criteria from the evidence you just gathered. Inspect the previous "
+                "tool result and satisfy any ignored-record warning before rereading evidence.",
             )
         if not self.state.requirements:
             self.state.add_requirement(
@@ -192,8 +208,10 @@ class PlanningAgent:
             await self._run(
                 "planning",
                 "Reminder: no real plan milestones have been registered via update_task_state yet. "
-                "Call update_task_state now with update.plan (each entry: title and "
-                "verification evidence) based on the recorded requirements.",
+                "Call update_task_state with update.plan (each entry needs a title/name/milestone "
+                "plus verification/evidence/exit_condition) from recorded requirements. "
+                "Inspect the previous tool result and satisfy any ignored-record warning before "
+                "rereading evidence.",
             )
         if not self.state.plan:
             self.state.plan.append(
