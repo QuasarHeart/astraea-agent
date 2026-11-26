@@ -561,7 +561,7 @@ class AgentRunner:
         if self.state.deliveries:
             for item in self.state.deliveries.values():
                 size = f"{item.size} bytes" if item.size is not None else "unknown size"
-                lines.append(f"- `{item.path}`：{item.status}，{size}")
+                lines.append(f"- `{item.path}`: {item.status}, {size}")
         else:
             lines.append("- No deliveries registered")
         unresolved = [
