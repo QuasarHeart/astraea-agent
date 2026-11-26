@@ -41,7 +41,7 @@
 | `max_read_concurrency` | 4 | 读工具并发 |
 | `max_tool_output_chars` | 131072 | 工具输出上限 |
 | `max_final_message_chars` | 131072 | 最终消息上限 |
-| `reasoning_effort` | high | 默认推理强度 |
+| `reasoning_effort` | `""`（空=跟随模型默认） | 全局推理强度覆盖（设非空值时覆盖 requirements/plan/execute/verify 全阶段） |
 | `verification_enabled` | true | 是否跑独立验证 |
 | `audit_enabled` | false | 是否开完整审计（`ASTRAEA_AUDIT`） |
 

@@ -182,6 +182,20 @@ async def test_reasoning_effort_only_sent_to_supporting_profiles() -> None:
     assert captured[-1]["reasoning_effort"] == "high"
 
 
+def test_profile_for_honors_configured_reasoning_effort() -> None:
+    from astraea_agent.models import profile_for
+
+    default_deepseek = profile_for("deepseek-flash", Settings())
+    default_claude = profile_for("claude-opus", Settings())
+    assert default_deepseek.default_effort == "high"
+    assert default_claude.default_effort == "max"
+
+    low_deepseek = profile_for("deepseek-flash", Settings(reasoning_effort="low"))
+    medium_claude = profile_for("claude-opus", Settings(reasoning_effort="medium"))
+    assert low_deepseek.default_effort == "low"
+    assert medium_claude.default_effort == "medium"
+
+
 def test_transient_classification_is_explicit() -> None:
     class RateLimitError(Exception):
         pass

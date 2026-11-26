@@ -195,6 +195,7 @@ class PlanningAgent:
             "planning",
             (
                 f"Original task:\n{self.state.instruction}\n\n"
+                f"Workspace map:\n{self.workspace_context or '(unavailable)'}\n\n"
                 f"Current task state:\n{self.state.prompt_summary()}"
             ),
         )

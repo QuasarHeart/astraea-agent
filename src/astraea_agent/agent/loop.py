@@ -88,7 +88,7 @@ class AgentRunner:
         model_name = os.environ.get("ASTRAEA_MODEL_NAME") or os.environ.get(
             "MODEL_NAME", "unknown-model"
         )
-        self.profile = profile_for(model_name, settings)
+        self.profile = gateway.profile if gateway is not None else profile_for(model_name, settings)
         self.gateway = gateway or ModelGateway(settings, self.profile, observer)
         self.context_builder = ContextBuilder(settings, self.profile)
         self.mcp = MCPClient(transport, observer)
@@ -171,6 +171,7 @@ class AgentRunner:
         probe = BootstrapProbe(self.observer)
         self.snapshot = await probe.run(self.envelope, self.tool_context)
         self.snapshot.mcp_catalog_summary = self.mcp.domain_summary()
+        self.state.workspace_summary = self.snapshot.render_workspace_map()[:4000]
         # Turn-0 is frozen: original instruction verbatim + harness map.
         # Keep only the immutable task objective in the persistent transcript.
         # The potentially large workspace inventory is supplied once to contract
@@ -320,7 +321,7 @@ class AgentRunner:
                 messages,
                 tools,
                 self.budget,
-                effort=self.profile.default_effort,
+                effort=None,
                 cancel_event=self.transport.cancelled,
             )
             self.model_calls += 1

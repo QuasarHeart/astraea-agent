@@ -37,13 +37,18 @@ def _env_int(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
+def _resolve_effort(settings: Settings, fallback: str) -> str:
+    configured = settings.reasoning_effort.strip()
+    return configured or fallback
+
+
 def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     name = model_name.lower()
     if "claude" in name:
         return ModelProfile(
             max_context_tokens=200_000,
             max_output_tokens=32_000,
-            default_effort="max",
+            default_effort=_resolve_effort(settings, "max"),
             explicit_cache=True,
             supports_reasoning_effort=True,
             supports_vision=True,
@@ -53,7 +58,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         return ModelProfile(
             max_context_tokens=1_048_576,
             max_output_tokens=65_536,
-            default_effort="high",
+            default_effort=_resolve_effort(settings, "high"),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -62,7 +67,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         return ModelProfile(
             max_context_tokens=1_048_576,
             max_output_tokens=65_536,
-            default_effort="high",
+            default_effort=_resolve_effort(settings, "high"),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -71,7 +76,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         return ModelProfile(
             max_context_tokens=131_072,
             max_output_tokens=32_768,
-            default_effort="high",
+            default_effort=_resolve_effort(settings, "high"),
             supports_reasoning_effort=True,
             supports_vision=False,
             max_output_ceiling=32_768,
@@ -85,7 +90,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         return ModelProfile(
             max_context_tokens=1_048_576,
             max_output_tokens=65_536,
-            default_effort="high",
+            default_effort=_resolve_effort(settings, "high"),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -96,7 +101,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         return ModelProfile(
             max_context_tokens=1_048_576,
             max_output_tokens=65_536,
-            default_effort="high",
+            default_effort=_resolve_effort(settings, "high"),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -105,7 +110,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         return ModelProfile(
             max_context_tokens=131_072,
             max_output_tokens=32_768,
-            default_effort="high",
+            default_effort=_resolve_effort(settings, "high"),
             supports_reasoning_effort=False,
             supports_vision=True,
             max_output_ceiling=32_768,
@@ -114,7 +119,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         return ModelProfile(
             max_context_tokens=131_072,
             max_output_tokens=32_768,
-            default_effort="high",
+            default_effort=_resolve_effort(settings, "high"),
             supports_reasoning_effort=False,
             supports_vision=True,
             max_output_ceiling=32_768,
@@ -125,7 +130,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         return ModelProfile(
             max_context_tokens=ctx,
             max_output_tokens=out,
-            default_effort="high",
+            default_effort=_resolve_effort(settings, "high"),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -138,7 +143,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     return ModelProfile(
         max_context_tokens=ctx,
         max_output_tokens=out,
-        default_effort=settings.reasoning_effort,
+        default_effort=_resolve_effort(settings, "high"),
         supports_reasoning_effort=True,
         supports_vision=True,
         max_output_ceiling=65_536,

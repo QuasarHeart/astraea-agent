@@ -158,3 +158,63 @@ async def test_run_command_allows_workdir_paths() -> None:
     ctx = _context()
     content, _metadata = await run_command({"command": "cat /app/input.txt"}, ctx)
     assert content == "ok\n"  # FakeTransport 对未知 exec 返回 ok
+
+
+@pytest.mark.asyncio
+async def test_read_file_preserves_complete_medium_source_excerpt_and_invalidates_on_write() -> (
+    None
+):
+    import json
+
+    ctx = _context()
+    medium_json = "\n".join(f'{{"row": {idx}, "value": "site-spec"}}' for idx in range(250))
+    ctx.transport.files["/app/agent_view.json"] = medium_json.encode("utf-8")
+
+    await read_file({"path": "agent_view.json"}, ctx)
+    summary = json.loads(ctx.state.prompt_summary())
+    note = next(
+        item for item in summary["source_notes"] if item["source"] == "/app/agent_view.json"
+    )
+    assert note["excerpt_complete"] is True
+    assert "L250:" in note["excerpt"]
+
+    # Paged follow-up inspection of an unchanged file must not clobber the full cache.
+    await read_file({"path": "agent_view.json", "offset_line": 200, "max_lines": 20}, ctx)
+    summary_after_page = json.loads(ctx.state.prompt_summary())
+    note_after_page = next(
+        item
+        for item in summary_after_page["source_notes"]
+        if item["source"] == "/app/agent_view.json"
+    )
+    assert note_after_page["excerpt_complete"] is True
+    assert "L1:" in note_after_page["excerpt"] and "L250:" in note_after_page["excerpt"]
+
+    # Modifying the file invalidates stale cached excerpts.
+    await write_file({"path": "agent_view.json", "content": '{"updated": true}\n'}, ctx)
+    summary_after_write = json.loads(ctx.state.prompt_summary())
+    assert all(
+        item["source"] != "/app/agent_view.json" for item in summary_after_write["source_notes"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_update_task_state_accepts_assumptions_notes_without_schema_rejection() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    result = await executor.execute(
+        ToolCall(
+            id="u1",
+            name="update_task_state",
+            arguments={
+                "update": {
+                    "contract": {"deliverables": ["/app/out.ifc"]},
+                    "requirements": [{"text": "Keep outside wetland buffer"}],
+                    "assumptions_notes": ["Survey datum assumed NAVD88"],
+                }
+            },
+        ),
+        ctx,
+    )
+    assert result.ok is True
+    assert "Survey datum assumed NAVD88" in ctx.state.contract.assumptions
+    assert "Survey datum assumed NAVD88" in ctx.state.decisions

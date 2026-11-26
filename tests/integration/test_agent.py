@@ -139,3 +139,65 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
         message["tool_call_id"] for message in runner.state.archive if message.get("role") == "tool"
     }
     assert call_ids == result_ids
+
+
+@pytest.mark.asyncio
+async def test_agent_runner_honors_gateway_effort_across_all_phases(monkeypatch) -> None:
+    monkeypatch.setenv("ASTRAEA_MODEL_NAME", "deepseek-flash")
+    transport = FakeTransport()
+    turns = [
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="req-1",
+                    name="update_task_state",
+                    arguments={
+                        "update": {
+                            "contract": {"deliverables": ["/app/report.md"]},
+                            "requirements": [{"text": "生成工程报告"}],
+                        }
+                    },
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="plan-1",
+                    name="update_task_state",
+                    arguments={"update": {"plan": [{"title": "生成报告"}]}},
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="write-1",
+                    name="write_file",
+                    arguments={"path": "/app/report.md", "content": "# 报告\n"},
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
+        ModelTurn(text="完成", finish_reason="stop"),
+        ModelTurn(text='通过\n{"verdict": "PASS"}', finish_reason="stop"),
+    ]
+    client = ScriptedModelClient(turns)
+    settings = Settings(verification_enabled=True, max_repair_rounds=0, reasoning_effort="low")
+    observer = Observer()
+    profile = ModelProfile(default_effort="low", supports_reasoning_effort=True)
+    gateway = ModelGateway(settings, profile, observer, client)
+    envelope = TaskEnvelope(
+        session="session-effort",
+        instruction="请生成工程报告",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    await runner.run()
+
+    efforts = [call.get("reasoning_effort") for call in client.calls]
+    assert efforts == ["low", "low", "low", "low", "low"]

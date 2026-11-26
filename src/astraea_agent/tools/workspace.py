@@ -13,6 +13,7 @@ from typing import Any
 
 from ..parsing import ArtifactParsingService
 from ..security import CommandPolicy
+from ..state.task import SOURCE_EXCERPT_LIMIT
 from .registry import ToolContext
 
 _CHUNK_BYTES = 8 * 1024 * 1024
@@ -358,12 +359,20 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
         except UnicodeDecodeError:
             decoded = full_raw.decode("utf-8", errors="replace")
         if raw_mode:
+            was_clipped = len(decoded) > max_bytes
             text = decoded[:max_bytes]
         else:
-            text = _number_lines(decoded, offset_line, max_lines)
-            if len(text.encode("utf-8")) > max_bytes:
-                text = text[:max_bytes]
+            rendered_lines = _number_lines(decoded, offset_line, max_lines)
+            was_clipped = len(rendered_lines.encode("utf-8")) > max_bytes
+            text = rendered_lines[:max_bytes] if was_clipped else rendered_lines
             # Preserve quantities evidence for state tracking on small files.
+        excerpt_complete = (
+            offset_line == 1
+            and max_lines is None
+            and not truncated_remote
+            and not was_clipped
+            and len(text) <= SOURCE_EXCERPT_LIMIT
+        )
         artifact_metadata: dict[str, Any]
         if len(full_raw) <= 200_000:
             artifact = await _PARSING.parse_async(path, full_raw)
@@ -400,7 +409,9 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
                 "size": remote_size,
                 "sha256": digest,
                 "artifact": artifact_metadata["artifact"],
-                "excerpt": text[:3000],
+                "excerpt": text[:SOURCE_EXCERPT_LIMIT],
+                "excerpt_complete": excerpt_complete,
+                "rendered_chars": len(text),
             },
         )
         evidence.sha256 = digest
@@ -421,12 +432,23 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
         artifact.metadata["sha256_scope"] = "prefix"
         artifact.metadata["remote_size"] = remote_size
         artifact.size = int(remote_size or len(full_raw))
+    full_rendered = artifact.render_text(limit=max(max_bytes + 1, 200_000))
     if offset_line != 1 or max_lines is not None:
         # Paging over the rendered projection for binary kinds.
-        rendered = artifact.render_text(limit=200_000)
-        text = _number_lines(rendered, offset_line, max_lines)[:max_bytes]
+        paged = _number_lines(full_rendered, offset_line, max_lines)
+        was_clipped = len(paged) > max_bytes
+        text = paged[:max_bytes]
     else:
-        text = artifact.render_text(limit=max_bytes)
+        was_clipped = len(full_rendered) > max_bytes
+        text = full_rendered[:max_bytes]
+    excerpt_complete = (
+        offset_line == 1
+        and max_lines is None
+        and not truncated_remote
+        and artifact.status == "complete"
+        and not was_clipped
+        and len(text) <= SOURCE_EXCERPT_LIMIT
+    )
     artifact_metadata = artifact.tool_metadata()
     evidence = ctx.state.add_evidence(
         "file",
@@ -438,7 +460,9 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
             "size": remote_size,
             "sha256": digest,
             "artifact": artifact_metadata["artifact"],
-            "excerpt": text[:3000],
+            "excerpt": text[:SOURCE_EXCERPT_LIMIT],
+            "excerpt_complete": excerpt_complete,
+            "rendered_chars": len(text),
         },
     )
     evidence.sha256 = digest
@@ -981,6 +1005,24 @@ STATE_SCHEMA = _object_schema(
                 "milestones": {"type": "array", "items": {"type": "object"}},
                 "steps": {"type": "array", "items": {"type": "object"}},
                 "decisions": {"type": "array", "items": {"type": "string"}},
+                "assumptions_notes": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ]
+                },
+                "notes": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ]
+                },
+                "open_questions": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ]
+                },
                 "calculations": {"type": "array", "items": {"type": "object"}},
                 "requirements": {
                     "type": "array",

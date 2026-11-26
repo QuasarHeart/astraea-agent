@@ -83,14 +83,11 @@ def _flatten_for_review(archive: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for call in message.get("tool_calls") or []:
             function = call.get("function") or {}
             text_parts.append(
-                f"tool_call: {function.get('name', '')} "
-                f"{str(function.get('arguments', ''))[:2000]}"
+                f"tool_call: {function.get('name', '')} {str(function.get('arguments', ''))[:2000]}"
             )
         text = "\n".join(part for part in text_parts if part)
         if role == "tool":
-            flattened.append(
-                {"role": "user", "content": f"tool result:\n{text[:4000]}"}
-            )
+            flattened.append({"role": "user", "content": f"tool result:\n{text[:4000]}"})
         elif text:
             flattened.append(
                 {
@@ -172,7 +169,7 @@ class TaskSkillReviewer:
                     messages,
                     [],
                     self.budget,
-                    effort=self.gateway.profile.default_effort,
+                    effort=None,
                     cancel_event=self.cancel_event,
                 ),
                 timeout=review_timeout,
@@ -188,9 +185,7 @@ class TaskSkillReviewer:
             self.observer.audit_event("skill_review.skipped", reason="review_timeout")
             return 0
         except Exception as exc:
-            self.observer.audit_event(
-                "skill_review.failed", error=f"{type(exc).__name__}: {exc}"
-            )
+            self.observer.audit_event("skill_review.failed", error=f"{type(exc).__name__}: {exc}")
             return 0
 
         if turn.tool_calls:

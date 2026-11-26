@@ -27,7 +27,7 @@ class Settings:
     max_read_concurrency: int = 6
     max_tool_output_chars: int = 131_072
     max_final_message_chars: int = 131072
-    reasoning_effort: str = "high"
+    reasoning_effort: str = ""
     verification_enabled: bool = True
     audit_enabled: bool = False
     audit_raw_stream: bool = False

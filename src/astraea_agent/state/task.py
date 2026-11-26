@@ -23,6 +23,10 @@ ConstraintStatus = Literal["unknown", "satisfied", "violated", "inferred"]
 EvidenceKind = Literal["instruction", "file", "derived", "model_assertion"]
 StepStatus = Literal["pending", "running", "done", "failed", "skipped"]
 
+SOURCE_EXCERPT_LIMIT = 16_000
+_SOURCE_NOTES_BUDGET = 48_000
+_SNAPSHOT_NOTES_BUDGET = 12_000
+
 
 def _next_id(prefix: str, registry: dict[str, Any]) -> str:
     index = 1
@@ -257,6 +261,40 @@ def _normalize_state_update(
                     item.setdefault("verification", "Check output and record evidence")
                 break
 
+    for alias in ("assumptions_notes", "notes", "open_questions"):
+        extra_raw = normalized.get(alias)
+        if extra_raw in (None, ""):
+            continue
+        extra_items = (
+            [str(entry) for entry in extra_raw if str(entry).strip()]
+            if isinstance(extra_raw, list)
+            else [str(extra_raw)]
+        )
+        if not extra_items:
+            continue
+        existing_decisions = normalized.get("decisions")
+        decision_list = (
+            [str(entry) for entry in existing_decisions if entry]
+            if isinstance(existing_decisions, list)
+            else []
+        )
+        normalized["decisions"] = [*decision_list, *extra_items]
+        if alias == "assumptions_notes":
+            contract_dict = (
+                dict(normalized["contract"]) if isinstance(normalized.get("contract"), dict) else {}
+            )
+            assumptions = contract_dict.get("assumptions")
+            assumption_list = (
+                [str(entry) for entry in assumptions if entry]
+                if isinstance(assumptions, list)
+                else []
+            )
+            for note in extra_items:
+                if note not in assumption_list:
+                    assumption_list.append(note)
+            contract_dict["assumptions"] = assumption_list
+            normalized["contract"] = contract_dict
+
     for item in normalized.get("requirements", []):
         status = str(item.get("status", "")).casefold()
         if status in {"binding", "mandatory", "required", "applicable"}:
@@ -330,6 +368,7 @@ class TaskState:
     lessons: list[Lesson] = field(default_factory=list)
     calculations: dict[str, Calculation] = field(default_factory=dict)
     brief_path: str = ""
+    workspace_summary: str = ""
     constraints: dict[str, Constraint] = field(default_factory=dict)
     evidence: dict[str, Evidence] = field(default_factory=dict)
     plan: list[PlanStep] = field(default_factory=list)
@@ -381,7 +420,12 @@ class TaskState:
     ) -> Evidence:
         if isinstance(content, str):
             content = content.encode("utf-8")
-        digest = hashlib.sha256(content).hexdigest() if content is not None else ""
+        incoming_meta = dict(metadata or {})
+        digest = (
+            hashlib.sha256(content).hexdigest()
+            if content is not None
+            else str(incoming_meta.get("sha256", ""))
+        )
         if kind == "file":
             existing = next(
                 (
@@ -392,9 +436,20 @@ class TaskState:
                 None,
             )
             if existing is not None:
+                same_digest = bool(digest and existing.sha256 == digest)
+                if (
+                    same_digest
+                    and existing.metadata.get("excerpt_complete")
+                    and not incoming_meta.get("excerpt_complete")
+                ):
+                    # Keep a complete full-file cache when a later call inspects only
+                    # a paged slice of the same unchanged file.
+                    incoming_meta["excerpt"] = existing.metadata.get("excerpt", "")
+                    incoming_meta["excerpt_complete"] = True
                 existing.summary = summary[:4000]
-                existing.sha256 = digest
-                existing.metadata = metadata or {}
+                if digest:
+                    existing.sha256 = digest
+                existing.metadata = incoming_meta
                 return existing
         item = Evidence(
             id=f"e{len(self.evidence) + 1}",
@@ -402,7 +457,7 @@ class TaskState:
             source=source,
             summary=summary[:4000],
             sha256=digest,
-            metadata=metadata or {},
+            metadata=incoming_meta,
         )
         self.evidence[item.id] = item
         return item
@@ -416,6 +471,14 @@ class TaskState:
         note: str = "",
         metadata: dict[str, Any] | None = None,
     ) -> DeliveryItem:
+        for evidence_item in self.evidence.values():
+            if evidence_item.kind == "file" and evidence_item.source == path:
+                if not sha256 or evidence_item.sha256 != sha256:
+                    evidence_item.metadata.pop("excerpt", None)
+                    evidence_item.metadata["excerpt_complete"] = False
+                    evidence_item.metadata["stale_after_write"] = True
+                    if sha256:
+                        evidence_item.sha256 = sha256
         item = DeliveryItem(
             path=path,
             status=status,
@@ -866,15 +929,11 @@ class TaskState:
                 }
                 for item in self.plan[-24:]
             ],
-            "source_notes": [
-                {
-                    "source": item.source,
-                    "sha256": item.sha256,
-                    "excerpt": str(item.metadata.get("excerpt", ""))[:3000],
-                }
-                for item in reversed(list(self.evidence.values()))
-                if item.kind == "file" and item.metadata.get("excerpt")
-            ][:6],
+            "source_notes": self._render_source_notes(
+                max_items=6,
+                per_item_limit=3000,
+                total_budget=_SNAPSHOT_NOTES_BUDGET,
+            ),
         }
         return {
             "counts": after,
@@ -942,6 +1001,7 @@ class TaskState:
                 "version_candidates": [
                     entry.path for entry in self.repository.values() if entry.version_signals
                 ][:50],
+                **({"workspace_map": self.workspace_summary} if self.workspace_summary else {}),
             },
             "calculations": [
                 {
@@ -960,15 +1020,11 @@ class TaskState:
                 {"id": item.id, "source": item.source, "summary": item.summary}
                 for item in list(self.evidence.values())[-20:]
             ],
-            "source_notes": [
-                {
-                    "source": item.source,
-                    "sha256": item.sha256,
-                    "excerpt": str(item.metadata.get("excerpt", ""))[:3000],
-                }
-                for item in reversed(list(self.evidence.values()))
-                if item.kind == "file" and item.metadata.get("excerpt")
-            ][:8],
+            "source_notes": self._render_source_notes(
+                max_items=8,
+                per_item_limit=SOURCE_EXCERPT_LIMIT,
+                total_budget=_SOURCE_NOTES_BUDGET,
+            ),
             "lessons": [
                 {
                     "id": item.id,
@@ -1000,6 +1056,46 @@ class TaskState:
             ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
+
+    def _render_source_notes(
+        self,
+        *,
+        max_items: int,
+        per_item_limit: int,
+        total_budget: int,
+    ) -> list[dict[str, Any]]:
+        notes: list[dict[str, Any]] = []
+        used_chars = 0
+        for item in reversed(list(self.evidence.values())):
+            if item.kind != "file" or not item.metadata.get("excerpt"):
+                continue
+            raw_excerpt = str(item.metadata.get("excerpt", ""))
+            stored_complete = bool(item.metadata.get("excerpt_complete", False))
+            remaining = max(0, total_budget - used_chars)
+            if remaining <= 0:
+                break
+            item_cap = min(per_item_limit, remaining)
+            if len(raw_excerpt) > item_cap:
+                # Fall back to a compact preview once cumulative budget gets tight.
+                preview_cap = min(item_cap, 2000)
+                excerpt = raw_excerpt[:preview_cap]
+                complete = False
+            else:
+                excerpt = raw_excerpt
+                complete = stored_complete
+            used_chars += len(excerpt)
+            entry: dict[str, Any] = {
+                "source": item.source,
+                "sha256": item.sha256,
+                "excerpt_complete": complete,
+                "excerpt": excerpt,
+            }
+            if item.metadata.get("size") is not None:
+                entry["size"] = item.metadata["size"]
+            notes.append(entry)
+            if len(notes) >= max_items:
+                break
+        return notes
 
     def _recent_task_notes(self) -> list[dict[str, str]]:
         notes: list[dict[str, str]] = []
