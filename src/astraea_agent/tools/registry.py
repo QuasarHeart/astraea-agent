@@ -14,6 +14,7 @@ from ..ple import PLETransport
 from ..runtime import Budget
 from ..security import RemotePathPolicy
 from ..state import TaskState
+from ..state.task_skills import TaskSkillStore
 
 ToolHandler = Callable[[dict[str, Any], "ToolContext"], Awaitable[tuple[str, dict[str, Any]]]]
 ToolMode = Literal["read", "write", "state"]
@@ -51,6 +52,7 @@ class ToolContext:
     mcp_read_only_only: bool = False
     mcp_exposed_tools: list[MCPTool] = field(default_factory=list)
     mcp_pending_tools: list[MCPTool] | None = None
+    task_skills: TaskSkillStore | None = None
     tool_budget: ToolBudget = field(default_factory=lambda: ToolBudget(1200))
     read_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

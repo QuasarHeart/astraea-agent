@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -151,10 +152,4 @@ class TaskBriefStore:
         self._write("calculation_ledger.md", "".join(calculations))
 
     def cleanup(self) -> None:
-        for path in self.root.glob("*"):
-            if path.is_file():
-                path.unlink(missing_ok=True)
-        try:
-            self.root.rmdir()
-        except OSError:
-            pass
+        shutil.rmtree(self.root, ignore_errors=True)

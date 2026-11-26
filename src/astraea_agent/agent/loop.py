@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ from ..runtime import (
 from ..security import RemotePathPolicy
 from ..state import TaskState
 from ..state.brief import TaskBriefStore
+from ..state.task_skills import TaskSkillStore
 from ..tools import ToolBudget, ToolContext, ToolExecutor
 from ..tools.catalog import build_registry
 from ..tools.mcp_tools import register_exposed_mcp_tools
@@ -46,6 +48,7 @@ from .loop_helpers import (
     execute_tool_calls,
 )
 from .planning import PlanningAgent
+from .skill_reviewer import TaskSkillReviewer
 from .verifier import Verifier, parse_verdict
 
 _LENGTH_NOTICE = (
@@ -55,6 +58,9 @@ _LENGTH_NOTICE = (
     "Python script in /tmp/astraea_work/ to compute/generate artifacts programmatically "
     "via run_command, or (2) write/edit files incrementally with write_file/edit_file."
 )
+_BACKGROUND_SKILL_TASKS: set[asyncio.Task[None]] = set()
+
+
 _EARLY_BASELINE_NOTICE = (
     "[Milestone Alert] Significant budget elapsed and no deliverable file has been "
     "created or updated on disk yet under the tracked deliverables. Write an initial "
@@ -118,6 +124,9 @@ class AgentRunner:
         self._gate_interceptions = 0
         self._recent_calls: list[tuple[str, str, bool]] = []
         self._loop_warned = False
+        self._tool_rounds_since_review = 0
+        self.skill_store: TaskSkillStore | None = None
+        self._skill_review_tasks: set[asyncio.Task[None]] = set()
 
     async def _report_usage(self, turn: Any) -> None:
         try:
@@ -212,6 +221,72 @@ class AgentRunner:
         if not blocking:
             return None
         return "\n".join(f"- {item}" for item in blocking)
+
+    async def _after_tool_round(self) -> None:
+        self._tool_rounds_since_review += 1
+        if self._tool_rounds_since_review < 10:
+            return
+        self._tool_rounds_since_review = 0
+        if self.skill_store is None or self.budget.soft_remaining_sec == 0:
+            return
+        review_state = copy.deepcopy(self.state)
+        archive_snapshot = copy.deepcopy(self.state.archive)
+        review_state.archive = archive_snapshot
+        task = asyncio.create_task(
+            self._run_skill_review(review_state, archive_snapshot),
+            name=f"skill-review-{self.state.session}-{self.tool_calls}",
+        )
+        self._skill_review_tasks.add(task)
+        _BACKGROUND_SKILL_TASKS.add(task)
+        task.add_done_callback(self._on_skill_review_done)
+        task.add_done_callback(self._release_background_task)
+
+    def _on_skill_review_done(self, task: asyncio.Task[None]) -> None:
+        self._skill_review_tasks.discard(task)
+        if task.cancelled():
+            self.observer.emit("skill_review.cancelled")
+            return
+        error = task.exception()
+        if error is not None:
+            self.observer.emit("skill_review.failed", error=type(error).__name__)
+
+    async def _run_skill_review(
+        self, state_snapshot: TaskState, archive_snapshot: list[dict[str, Any]]
+    ) -> None:
+        if self.skill_store is None:
+            return
+        review_gateway = ModelGateway(self.settings, self.profile, self.observer)
+        reviewer = TaskSkillReviewer(
+            state_snapshot,
+            review_gateway,
+            self.settings,
+            self.observer,
+            Budget(None),
+            self._report_skill_review_usage,
+        )
+        try:
+            await reviewer.review(archive_snapshot, self.skill_store)
+        finally:
+            await review_gateway.close()
+
+    async def _report_skill_review_usage(self, turn: Any) -> None:
+        self.observer.emit(
+            "skill_review.usage",
+            model=self.gateway.model,
+            input_tokens=turn.usage.input_tokens,
+            output_tokens=turn.usage.output_tokens,
+        )
+
+    async def _cleanup_after_skill_reviews(self, store: TaskBriefStore) -> None:
+        while self._skill_review_tasks:
+            await asyncio.gather(*tuple(self._skill_review_tasks), return_exceptions=True)
+        store.cleanup()
+
+    @staticmethod
+    def _release_background_task(task: asyncio.Task[None]) -> None:
+        _BACKGROUND_SKILL_TASKS.discard(task)
+        if not task.cancelled():
+            task.exception()
 
     async def _execute_loop(
         self, *, prompt_name: str = "execution", phase_context: str = ""
@@ -323,6 +398,8 @@ class AgentRunner:
                     f"At most {MAX_TOOL_CALLS_PER_TURN} tool calls/turn, or tool budget exhausted,"
                     "please batch your calls",
                 )
+            if executable:
+                await self._after_tool_round()
 
             # Hook 4: exact-repetition loop detector.
             for call, result in zip(executable, results, strict=True):
@@ -504,6 +581,8 @@ class AgentRunner:
         self.observer.emit("task.started", session=self.state.session, workdir=self.state.workdir)
         self.observer.audit_event("task.started", envelope=self.envelope.model_dump())
         self.brief_store = TaskBriefStore(self.state)
+        self.skill_store = TaskSkillStore(self.brief_store.root)
+        self.tool_context.task_skills = self.skill_store
         try:
             await self._survey()
             if self.brief_store is not None:
@@ -597,4 +676,12 @@ class AgentRunner:
             return self._fallback_summary(f"Host error {type(exc).__name__}")
         finally:
             if self.brief_store is not None:
-                self.brief_store.cleanup()
+                if self._skill_review_tasks:
+                    cleanup_task = asyncio.create_task(
+                        self._cleanup_after_skill_reviews(self.brief_store),
+                        name=f"skill-cleanup-{self.state.session}",
+                    )
+                    _BACKGROUND_SKILL_TASKS.add(cleanup_task)
+                    cleanup_task.add_done_callback(self._release_background_task)
+                else:
+                    self.brief_store.cleanup()

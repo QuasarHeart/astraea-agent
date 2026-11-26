@@ -26,6 +26,7 @@ PROMPT_NAMES = [
     "execution",
     "verification",
     "repair",
+    "skill_review",
 ]
 
 

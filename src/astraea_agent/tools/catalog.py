@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from ..state.task_skills import (
+    READ_TASK_SKILL_SCHEMA,
+    TASK_SKILL_INDEX_SCHEMA,
+    read_task_skill,
+    task_skill_index,
+)
 from .mcp_tools import (
     MCP_DESCRIBE_SCHEMA,
     MCP_SEARCH_SCHEMA,
@@ -122,6 +128,24 @@ def build_registry() -> ToolRegistry:
             RECORD_LESSON_SCHEMA,
             record_lesson,
             "state",
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "task_skill_index",
+            "List skill IDs and short summaries learned from this task's interactions",
+            TASK_SKILL_INDEX_SCHEMA,
+            task_skill_index,
+            "read",
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "read_task_skill",
+            "Read one skill by ID from the current task only",
+            READ_TASK_SKILL_SCHEMA,
+            read_task_skill,
+            "read",
         )
     )
     registry.register(

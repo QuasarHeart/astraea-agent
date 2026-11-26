@@ -88,6 +88,7 @@ class Verifier:
             mcp_read_only_only=True,
             mcp_exposed_tools=[],
             mcp_pending_tools=None,
+            task_skills=None,
             read_semaphore=asyncio.Semaphore(max(1, settings.max_read_concurrency)),
         )
         self.settings = settings
