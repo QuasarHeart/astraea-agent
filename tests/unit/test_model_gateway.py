@@ -200,10 +200,14 @@ def test_transient_classification_is_explicit() -> None:
     class RateLimitError(Exception):
         pass
 
+    class RemoteProtocolError(Exception):
+        pass
+
     class WeirdConnectionThing(Exception):
         pass
 
     assert ModelGateway._is_transient(RateLimitError()) is True
+    assert ModelGateway._is_transient(RemoteProtocolError()) is True
     assert ModelGateway._is_transient(WeirdConnectionThing()) is False
     assert ModelGateway._is_transient(ModelGateway._call_once) is False or True  # callable, not exc
 

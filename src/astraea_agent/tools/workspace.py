@@ -289,12 +289,48 @@ async def _container_extract(
     }
 
 
+def _duplicate_read_notice(
+    ctx: ToolContext,
+    path: str,
+    offset_line: int,
+    max_lines: int | None,
+    raw_mode: bool,
+    max_bytes: int,
+) -> tuple[str, int]:
+    """Track identical full reads per task; repeat reads get an explicit warning.
+
+    Paged/ranged reads use different keys and are never flagged: they request
+    content the cache does not hold. Writes forget counts via
+    ``_forget_read_counts`` so a post-write read is not flagged as duplicate.
+    """
+    key = (path, offset_line, str(max_lines), raw_mode, max_bytes)
+    count = ctx.read_counts.get(key, 0) + 1
+    ctx.read_counts[key] = count
+    if count <= 1:
+        return "", count
+    notice = (
+        f"[DUPLICATE READ DETECTED] {path} was already read in this task "
+        f"(identical read #{count}). Its complete cached text is already available "
+        "in Task state.source_notes; reuse it instead of rereading unless the file "
+        "was just modified or you need a different line range.\n\n"
+    )
+    return notice, count
+
+
+def _forget_read_counts(ctx: ToolContext, path: str) -> None:
+    for key in [key for key in ctx.read_counts if key[0] == path]:
+        del ctx.read_counts[key]
+
+
 async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     path = ctx.path_policy.normalize(str(args["path"]))
     max_bytes = max(1, min(int(args.get("max_bytes", 512 * 1024)), 10 * 1024 * 1024))
     offset_line = int(args.get("offset_line", 1) or 1)
     max_lines_raw = args.get("max_lines")
     max_lines = int(max_lines_raw) if max_lines_raw is not None else None
+    dup_notice, read_count = _duplicate_read_notice(
+        ctx, path, offset_line, max_lines, bool(args.get("raw", False)), max_bytes
+    )
     pages = args.get("pages")
     sheet = args.get("sheet")
     raw_mode = bool(args.get("raw", False))
@@ -325,10 +361,11 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
                 },
             )
             evidence.sha256 = digest
-            return text, {
+            return dup_notice + text, {
                 "path": path,
                 "size": size,
                 "sha256": digest,
+                "read_count": read_count,
                 "artifact": {
                     "path": path,
                     "kind": suffix,
@@ -342,6 +379,8 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
                 },
             }
 
+    # Container probe return is handled above; transport read below shares the
+    # duplicate notice without polluting the cached excerpt.
     result = await ctx.transport.request(
         {"type": "read_file", "path": path},
         timeout_sec=ctx.budget.clipped_timeout(120),
@@ -415,10 +454,11 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
             },
         )
         evidence.sha256 = digest
-        return text, {
+        return dup_notice + text, {
             "path": path,
             "size": remote_size,
             "sha256": digest,
+            "read_count": read_count,
             **artifact_metadata,
         }
 
@@ -466,10 +506,11 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
         },
     )
     evidence.sha256 = digest
-    return text, {
+    return dup_notice + text, {
         "path": path,
         "size": remote_size,
         "sha256": digest,
+        "read_count": read_count,
         **artifact_metadata,
     }
 
@@ -733,6 +774,9 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
     """Re-read the full file to produce final fingerprints and parse metadata."""
 
     path = ctx.path_policy.normalize(path)
+    # Any successful refresh follows a write/edit/package; a later read of this
+    # path is a legitimate fresh read, not a duplicate.
+    _forget_read_counts(ctx, path)
     stat_result = await ctx.transport.request(
         {
             "type": "exec",

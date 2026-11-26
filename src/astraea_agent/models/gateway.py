@@ -109,6 +109,9 @@ class ModelGateway:
         return marked
 
     # Retryable exception class names (exact match, no substring guessing).
+    # Includes httpx streaming disconnects observed on hosted endpoints:
+    # a peer that closes mid-chunked-body surfaces as RemoteProtocolError
+    # (httpx) rather than the SDK's IncompleteStream, so it must retry.
     _RETRYABLE_NAMES = frozenset(
         {
             "APIConnectionError",
@@ -119,6 +122,10 @@ class ModelGateway:
             "ConnectionError",
             "ConnectError",
             "ReadTimeout",
+            "ReadError",
+            "WriteError",
+            "PoolTimeout",
+            "RemoteProtocolError",
             "IncompleteStream",
         }
     )
