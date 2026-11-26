@@ -91,13 +91,15 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
             max_output_ceiling=65_536,
         )
     if "glm-5" in name or "glm" in name:
+        # GLM-5.x on the NVIDIA endpoint exposes a 1M-token window; allow
+        # the full context and raise per-turn output to the 65k ceiling.
         return ModelProfile(
-            max_context_tokens=200_000,
-            max_output_tokens=32_768,
+            max_context_tokens=1_048_576,
+            max_output_tokens=65_536,
             default_effort="high",
             supports_reasoning_effort=True,
             supports_vision=True,
-            max_output_ceiling=32_768,
+            max_output_ceiling=65_536,
         )
     if "llama-4" in name or "llama" in name:
         return ModelProfile(

@@ -31,7 +31,27 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
     )
     client = ScriptedModelClient(
         [
-            ModelTurn(text="契约已整理", finish_reason="stop"),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="req-state",
+                        name="update_task_state",
+                        arguments={
+                            "update": {
+                                "requirements": [
+                                    {
+                                        "title": "提交报告",
+                                        "statement": "提交工程报告",
+                                        "source": "task_instruction",
+                                    }
+                                ],
+                                "contract": {"deliverables": ["report.md"]},
+                            }
+                        },
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
             ModelTurn(
                 tool_calls=[
                     ToolCall(
@@ -48,7 +68,6 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
                 ],
                 finish_reason="tool_calls",
             ),
-            ModelTurn(text="计划已整理", finish_reason="stop"),
         ]
     )
     gateway = ModelGateway(settings, ModelProfile(), observer, client)
@@ -77,6 +96,7 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
     assert "task contract" in client.calls[0]["messages"][1]["content"]
     assert "bounded, evidence-led plan" not in client.calls[0]["messages"][1]["content"]
     assert "bounded, evidence-led plan" in client.calls[1]["messages"][1]["content"]
+    assert len(client.calls) == 2  # no gate retries needed when state was written
     assert len(state.plan) == 1
     assert state.plan[0].title == "检查输入"
     for call in client.calls:
@@ -84,3 +104,47 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
         assert "read_file" in tool_names
         assert "write_file" not in tool_names
         assert "run_command" not in tool_names
+
+
+@pytest.mark.asyncio
+async def test_planning_gate_retries_then_falls_back_when_state_never_written() -> None:
+    transport = FakeTransport()
+    observer = Observer()
+    settings = Settings()
+    state = TaskState(
+        session="s",
+        workdir="/app",
+        instruction="完成工程报告",
+        contract=TaskContract(goal="完成工程报告"),
+    )
+    client = ScriptedModelClient(
+        [ModelTurn(text="no state written", finish_reason="stop")] * 6
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=settings,
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+    )
+
+    async def usage(_: ModelTurn) -> None:
+        return None
+
+    planner = PlanningAgent(state, gateway, build_registry(), context, settings, observer, usage)
+    await planner.build_contract()
+    await planner.build_plan()
+    # Each phase: one initial run + up to two gate retries, then generic fallback.
+    assert len(client.calls) == 6
+    assert state.requirements
+    assert all(
+        requirement.title == "Original task objective"
+        for requirement in state.requirements.values()
+    )
+    assert len(state.plan) == 1
+    assert state.plan[0].title == "Analyze inputs and produce deliverables"

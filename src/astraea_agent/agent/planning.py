@@ -63,7 +63,7 @@ class PlanningAgent:
             )
         self.executor = ToolExecutor(self.registry, settings, observer)
 
-    async def _run(self, prompt_name: str, extra: str, max_calls: int = 2) -> str:
+    async def _run(self, prompt_name: str, extra: str, max_calls: int = 6) -> str:
         messages = [
             {"role": "system", "content": self.policy},
             {
@@ -72,6 +72,7 @@ class PlanningAgent:
             },
         ]
         last_text = ""
+        wrote_state = False
         for _ in range(max_calls):
             tools = self.registry.schemas()
             try:
@@ -102,18 +103,33 @@ class PlanningAgent:
             results = await execute_tool_calls(
                 executable, self.executor, self.context, self.registry
             )
-            updated_state = False
+            any_read = False
             for call, result in zip(executable, results, strict=True):
                 append_tool_result(messages, result)
-                updated_state = updated_state or call.name == "update_task_state"
+                wrote_state = wrote_state or call.name == "update_task_state"
+                any_read = any_read or call.name in (
+                    "read_file", "survey_repository", "search_workspace", "view_image"
+                )
             if len(turn.tool_calls) > len(executable):
                 append_skipped_tool_results(
                     messages,
                     turn.tool_calls[len(executable) :],
                     f"At most {MAX_TOOL_CALLS_PER_TURN} tool calls/turn; batch your calls",
                 )
-            if updated_state:
+            if wrote_state:
                 break
+            if any_read:
+                # Inspection without persisting leaves the next phase blind;
+                # nudge once per idle round to write state before the phase ends.
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "You inspected evidence but have not called update_task_state yet. "
+                        "Persist what you just extracted (requirements/contract for the "
+                        "contract phase; plan milestones for the planning phase) via "
+                        "update_task_state before proceeding."
+                    ),
+                })
         return last_text
 
     async def build_contract(self) -> None:
@@ -131,6 +147,19 @@ class PlanningAgent:
             f"Repository clues:\n{repository}\n\n"
             f"Current task state:\n{self.state.prompt_summary()}",
         )
+        for _ in range(2):
+            if any(
+                requirement.title != "Original task objective"
+                for requirement in self.state.requirements.values()
+            ):
+                break
+            await self._run(
+                "contract",
+                "Reminder: no actual requirements have been registered via update_task_state yet. "
+                "Call update_task_state now with update.requirements (each with description "
+                "and source) and update.contract.deliverables / acceptance_criteria from the "
+                "evidence you just gathered.",
+            )
         if not self.state.requirements:
             self.state.add_requirement(
                 title="Original task objective",
@@ -153,6 +182,19 @@ class PlanningAgent:
                 f"Current task state:\n{self.state.prompt_summary()}"
             ),
         )
+        for _ in range(2):
+            fallback_only = (
+                not self.state.plan
+                or self.state.plan[0].title == "Analyze inputs and produce deliverables"
+            )
+            if not fallback_only:
+                break
+            await self._run(
+                "planning",
+                "Reminder: no real plan milestones have been registered via update_task_state yet. "
+                "Call update_task_state now with update.plan (each entry: title and "
+                "verification evidence) based on the recorded requirements.",
+            )
         if not self.state.plan:
             self.state.plan.append(
                 PlanStep(
