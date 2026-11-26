@@ -14,20 +14,17 @@ from .mcp_tools import (
     mcp_describe,
     mcp_search,
 )
-from .playbook import RECORD_LESSON_SCHEMA, record_lesson
 from .registry import ToolDefinition, ToolRegistry
 from .survey import SURVEY_SCHEMA, survey_repository
 from .vision import VIEW_SCHEMA, view_image
 from .workspace import (
     COMMAND_SCHEMA,
     EDIT_SCHEMA,
-    INSPECT_SCHEMA,
     READ_SCHEMA,
     SEARCH_SCHEMA,
     STATE_SCHEMA,
     WRITE_SCHEMA,
     edit_file,
-    inspect_workspace,
     read_file,
     run_command,
     search_workspace,
@@ -44,15 +41,6 @@ def build_registry() -> ToolRegistry:
             "Generate the repository file list, type classification, and version clues",
             SURVEY_SCHEMA,
             survey_repository,
-            "read",
-        )
-    )
-    registry.register(
-        ToolDefinition(
-            "inspect_workspace",
-            "List workspace directories, file types, and sizes",
-            INSPECT_SCHEMA,
-            inspect_workspace,
             "read",
         )
     )
@@ -115,18 +103,10 @@ def build_registry() -> ToolRegistry:
     registry.register(
         ToolDefinition(
             "update_task_state",
-            "Update the task contract, constraints, evidence, plan, decisions, and delivery list",
+            "Update the task contract, requirements, standards, constraints, evidence, "
+            "calculations, plan, decisions, lessons, and delivery list",
             STATE_SCHEMA,
             update_task_state,
-            "state",
-        )
-    )
-    registry.register(
-        ToolDefinition(
-            "record_lesson",
-            "Record an in-task pitfall, root cause, fix, and verification method",
-            RECORD_LESSON_SCHEMA,
-            record_lesson,
             "state",
         )
     )

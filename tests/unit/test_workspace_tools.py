@@ -129,9 +129,11 @@ async def test_tool_budget_is_shared() -> None:
     ctx = _context()
     ctx.tool_budget = ToolBudget(1)
     executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
-    await executor.execute(ToolCall(id="1", name="inspect_workspace", arguments={}), ctx)
+    await executor.execute(ToolCall(id="1", name="read_file", arguments={"path": "input.txt"}), ctx)
     with pytest.raises(BudgetExceeded):
-        await executor.execute(ToolCall(id="2", name="inspect_workspace", arguments={}), ctx)
+        await executor.execute(
+            ToolCall(id="2", name="read_file", arguments={"path": "input.txt"}), ctx
+        )
 
 
 @pytest.mark.asyncio

@@ -215,7 +215,7 @@ MCP 初始化容错：失败记事件后继续用文件与命令工具。
 
 工具平面要点：
 
-- `inspect_workspace` 返回文件清单（前 400 行 `kind\tpath\tsize`），`read_file` 分页读，
+- `survey_repository` 返回文件清单（前 400 行 `kind\tpath\tsize`），`read_file` 分页读，
   文本类（含 IFC/DXF）带行号源码，PDF/Excel/DOCX/PPTX/EML 容器原生提取。
 - `edit_file` / `search_workspace` / `run_command(workdir)`；非零退出带 `[exit_code=...]` 头 + head/tail 截断。
 - `view_image` 渲染 PNG 支持归一化 crop、grid 坐标叠加、dpi、长边 ≤2048；

@@ -50,7 +50,6 @@ class PlanningAgent:
         self.registry = ToolRegistry()
         for name in (
             "survey_repository",
-            "inspect_workspace",
             "read_file",
             "search_workspace",
             "view_image",

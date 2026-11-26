@@ -96,7 +96,6 @@ class Verifier:
         self.usage_callback = usage_callback
         self.registry = ToolRegistry()
         for name in (
-            "inspect_workspace",
             "read_file",
             "search_workspace",
             "view_image",

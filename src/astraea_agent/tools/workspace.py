@@ -94,25 +94,6 @@ def _number_lines(text: str, offset_line: int, max_lines: int | None) -> str:
     return "\n".join(f"L{index + 1}: {lines[index]}" for index in range(start, end))
 
 
-async def inspect_workspace(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
-    path = ctx.path_policy.normalize(str(args.get("path", ".")))
-    max_entries = max(1, min(int(args.get("max_entries", 200)), 1000))
-    command = (
-        f"find {shlex.quote(path)} -maxdepth 2 -printf '%y %p %s bytes\\n' "
-        f"2>/dev/null | head -n {max_entries}"
-    )
-    CommandPolicy.check(command)
-    result = await ctx.transport.request(
-        {"type": "exec", "command": command, "timeout_sec": 60},
-        timeout_sec=ctx.budget.clipped_timeout(60),
-    )
-    output = str(result.get("output", ""))
-    return output, {
-        "exit_code": result.get("exit_code"),
-        "truncated": result.get("truncated", False),
-    }
-
-
 _CONTAINER_EXTRACT_SCRIPT = r"""
 import hashlib, json, sys
 path = {PATH!r}
@@ -819,13 +800,6 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
     }
 
 
-INSPECT_SCHEMA = _object_schema(
-    {
-        "path": {"type": "string", "default": "."},
-        "max_entries": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 200},
-    },
-    [],
-)
 READ_SCHEMA = _object_schema(
     {
         "path": {"type": "string", "minLength": 1},
@@ -897,7 +871,26 @@ STATE_SCHEMA = _object_schema(
                 "calculations": {"type": "array", "items": {"type": "object"}},
                 "requirements": {"type": "array", "items": {"type": "object"}},
                 "standards": {"type": "array", "items": {"type": "object"}},
-                "lessons": {"type": "array", "items": {"type": "object"}},
+                "lessons": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "trigger": {"type": "string"},
+                            "failure": {"type": "string"},
+                            "root_cause": {"type": "string"},
+                            "fix": {"type": "string", "minLength": 1},
+                            "validation": {"type": "string"},
+                            "scope": {"type": "string", "default": "current_task"},
+                            "confidence": {
+                                "type": "string",
+                                "enum": ["explicit", "inferred", "unknown"],
+                            },
+                        },
+                        "required": ["fix"],
+                        "additionalProperties": False,
+                    },
+                },
                 "delete_requirements": {"type": "array", "items": {"type": "string"}},
                 "delete_standards": {"type": "array", "items": {"type": "string"}},
                 "delete_calculations": {"type": "array", "items": {"type": "string"}},

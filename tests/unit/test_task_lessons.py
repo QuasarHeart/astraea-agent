@@ -1,4 +1,4 @@
-"""任务内经验工具测试。"""
+"""任务内 lesson updates through update_task_state."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ from astraea_agent.runtime import Budget
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
 from astraea_agent.tools import ToolContext
-from astraea_agent.tools.playbook import record_lesson
+from astraea_agent.tools.workspace import update_task_state
 from tests.fakes import FakeTransport
 
 
 @pytest.mark.asyncio
-async def test_record_lesson_is_injected_into_task_summary() -> None:
+async def test_update_task_state_records_lessons() -> None:
     transport = FakeTransport()
     observer = Observer()
     state = TaskState(
@@ -38,18 +38,25 @@ async def test_record_lesson_is_injected_into_task_summary() -> None:
         exec_timeout_sec=600,
         max_output_bytes=100_000,
     )
-    _, metadata = await record_lesson(
+    _, metadata = await update_task_state(
         {
-            "trigger": "PDF 无文本",
-            "failure": "提取为空",
-            "root_cause": "扫描件",
-            "fix": "使用 OCR",
-            "validation": "页码文本非空",
-            "scope": "current_task",
+            "update": {
+                "lessons": [
+                    {
+                        "trigger": "PDF 无文本",
+                        "failure": "提取为空",
+                        "root_cause": "扫描件",
+                        "fix": "使用 OCR",
+                        "validation": "页码文本非空",
+                        "scope": "current_task",
+                    }
+                ]
+            }
         },
         ctx,
     )
-    assert metadata["lesson_id"] == "l1"
+    assert state.lessons[0].id == "l1"
+    assert metadata == {"constraints": 0, "deliveries": 0}
     summary = json.loads(state.prompt_summary())
     assert summary["lessons"][0]["fix"] == "使用 OCR"
     assert "使用 OCR" not in state.verification_summary()
