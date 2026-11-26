@@ -96,6 +96,67 @@ async def test_protocol_error_is_retried_with_feedback() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reasoning_cap_uses_configured_threshold() -> None:
+    reasoning_chunk = SimpleNamespace(
+        usage=None,
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(
+                    content=None,
+                    tool_calls=None,
+                    reasoning_content="abcd",
+                ),
+                finish_reason=None,
+            )
+        ],
+    )
+
+    class Client:
+        def __init__(self) -> None:
+            self.stream = FakeStream([reasoning_chunk])
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            return self.stream
+
+    client = Client()
+    observer = Observer()
+    gateway = ModelGateway(Settings(reasoning_char_cap=3), ModelProfile(), observer, client)
+    result = await gateway._call_once([], [], 60, "high")
+    assert result.finish_reason == "reasoning_cap"
+    assert client.stream.closed is True
+
+
+@pytest.mark.asyncio
+async def test_reasoning_cap_can_be_disabled() -> None:
+    reasoning_chunk = SimpleNamespace(
+        usage=None,
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(
+                    content="done",
+                    tool_calls=None,
+                    reasoning_content="very long reasoning",
+                ),
+                finish_reason="stop",
+            )
+        ],
+    )
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            return FakeStream([reasoning_chunk])
+
+    gateway = ModelGateway(Settings(reasoning_char_cap=0), ModelProfile(), Observer(), Client())
+    result = await gateway._call_once([], [], 60, "high")
+    assert result.finish_reason == "stop"
+    assert result.text == "done"
+
+
+@pytest.mark.asyncio
 async def test_reasoning_effort_only_sent_to_supporting_profiles() -> None:
     from astraea_agent.models import ModelProfile
 

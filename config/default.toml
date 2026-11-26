@@ -6,6 +6,7 @@ model_call_timeout_sec = 900
 stream_idle_timeout_sec = 300
 summary_timeout_sec = 120
 max_output_tokens = 65536
+reasoning_char_cap = 300000
 context_soft_ratio = 0.78
 context_emergency_ratio = 0.85
 context_target_ratio = 0.45

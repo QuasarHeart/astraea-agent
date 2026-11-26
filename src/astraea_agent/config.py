@@ -19,6 +19,7 @@ class Settings:
     stream_idle_timeout_sec: int = 300
     summary_timeout_sec: int = 120
     max_output_tokens: int = 32768
+    reasoning_char_cap: int = 300_000
     context_soft_ratio: float = 0.78
     context_emergency_ratio: float = 0.85
     context_target_ratio: float = 0.45
@@ -68,4 +69,6 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("Compaction target must be below the soft threshold")
     if merged["max_inflight_requests"] > 8:
         raise ValueError("PLE in-flight requests must not exceed 8")
+    if merged["reasoning_char_cap"] < 0:
+        raise ValueError("reasoning_char_cap must be non-negative; use 0 to disable the cap")
     return Settings(**merged)

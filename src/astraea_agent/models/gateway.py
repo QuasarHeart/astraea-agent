@@ -205,8 +205,7 @@ class ModelGateway:
             (
                 index
                 for index in range(len(shrunk) - 1, -1, -1)
-                if shrunk[index].get("role") == "user"
-                and id(shrunk[index]) not in prefix_ids
+                if shrunk[index].get("role") == "user" and id(shrunk[index]) not in prefix_ids
             ),
             None,
         )
@@ -319,11 +318,10 @@ class ModelGateway:
                             - self.profile.effective_max_output_tokens,
                         ),
                         int(
-                            self.profile.max_context_tokens
-                            * self.settings.context_emergency_ratio
+                            self.profile.max_context_tokens * self.settings.context_emergency_ratio
                         ),
                     )
-                    target_input = max(1, int(hard_input * (0.5 ** context_recovery_attempts)))
+                    target_input = max(1, int(hard_input * (0.5**context_recovery_attempts)))
                     request_messages = self._shrink_for_overflow(
                         request_messages, tools, target_input
                     )
@@ -505,8 +503,10 @@ class ModelGateway:
                         # the whole call timeout on pure thought. This does
                         # NOT truncate max_tokens; it only switches the turn
                         # into a planning pause (finish_reason=reasoning_cap).
+                        reasoning_cap = self.settings.reasoning_char_cap
                         if (
-                            reasoning_chars > 60000
+                            reasoning_cap > 0
+                            and reasoning_chars >= reasoning_cap
                             and not text_parts
                             and not tool_parts
                             and not finish_reason
@@ -521,6 +521,7 @@ class ModelGateway:
                                 "model.reasoning_cap",
                                 model=self.model,
                                 reasoning_chars=reasoning_chars,
+                                reasoning_cap=reasoning_cap,
                             )
                             _cap_turn = ModelTurn(
                                 text="",

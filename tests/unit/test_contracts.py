@@ -59,3 +59,8 @@ def test_settings_validate_thresholds(tmp_path: Path) -> None:
     invalid_concurrency.write_text("max_inflight_requests = 9\n", encoding="utf-8")
     with pytest.raises(ValueError):
         load_settings(invalid_concurrency)
+
+    invalid_reasoning_cap = tmp_path / "invalid-reasoning-cap.toml"
+    invalid_reasoning_cap.write_text("reasoning_char_cap = -1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="reasoning_char_cap"):
+        load_settings(invalid_reasoning_cap)
