@@ -46,18 +46,6 @@ class ToolExecutor:
             )
             return result
 
-        if getattr(context, "mcp_read_only_only", False) and call.name == "mcp_call":
-            result = ToolResult(
-                tool_call_id=call.id,
-                name=call.name,
-                ok=False,
-                content="Generic MCP calls are disabled for read-only verification",
-            )
-            self.observer.audit_event(
-                "tool.result", duration_sec=time.monotonic() - started, result=result.model_dump()
-            )
-            return result
-
         self.observer.emit("tool.started", tool=call.name, mode=tool.mode)
         metadata: dict[str, Any] = {}
         try:

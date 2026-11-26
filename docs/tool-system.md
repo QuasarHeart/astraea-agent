@@ -50,10 +50,10 @@ ToolContext（状态、预算、MCP、路径策略、工具预算）
 |---|---|---|
 | Requirements / Plan | `survey_repository`、`read_file`、`search_workspace`、`view_image`、`update_task_state`、`mcp_search`、`mcp_describe` | 只读 + 状态更新；不能写文件、不能跑命令 |
 | Execute / Repair | 全部 12 个内置工具 + 本轮动态暴露的 MCP 工具 | 完整执行面 |
-| Verify | `read_file`、`search_workspace`、`view_image`、`run_command`、`mcp_search`、`mcp_describe` | 无 `write_file` / `edit_file` / 状态写工具；运行在独立状态副本上 |
+| Verify | `read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe` | 无 `write_file` / `edit_file` / `run_command` / 状态写工具；运行在独立状态副本上 |
 | 技能审查 | 无工具 | 结构化 JSON 输出，拒绝任何 tool call |
 
-这里有个值得注意的边界：Verify 仍暴露了 `run_command`，用于独立复算和检查；它的“只读性”靠 prompt 约束和确定性检查共同保证，代码层面明确禁止的是远端 MCP 执行，不是所有 shell 副作用。
+Verify 不暴露 `run_command` 这类可变执行入口；它的“只读性”靠 registry 排除写入类工具 + 远端 MCP 执行禁用共同保证。
 
 ## 4. 执行管线
 

@@ -31,7 +31,7 @@
 `Verifier` 的隔离保证：
 
 - 使用 `copy.deepcopy(state)` 深拷贝后的独立状态，不共享主执行状态对象；
-- 工具注册表只有 6 个：`read_file`、`search_workspace`、`view_image`、`run_command`、`mcp_search`、`mcp_describe`，没有 `write_file` / `edit_file` / 状态写工具；
+- 工具注册表只有 5 个：`read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe`，没有 `write_file` / `edit_file` / `run_command` / 状态写工具；
 - `mcp_read_only_only=True`，且清空 `mcp_exposed_tools` / `mcp_pending_tools`，远端 MCP 执行由执行器拒绝；
 - `task_skills=None`，技能笔记不进审查上下文；
 - 最多 11 轮，最后一轮关掉工具，强制给出结论；
@@ -70,4 +70,4 @@ repair 不是重跑一遍任务，而是**针对验证指出的具体阻塞问�
 
 ## 6. 升级边界
 
-`Verifier` 是“具身的独立评论家”：它可以运行命令、复算关键数值、打开文件核对。但它不能写文件、不能改执行状态、不能用技能笔记代替证据。真正的兜底仍然是运行时代码：verdict 解析、确定性 error 门禁、repair 轮次上限、快照恢复。
+`Verifier` 是“具身的独立评论家”：它可以打开文件核对、搜索证据，但不能写文件、不能跑 shell、不能改执行状态、不能用技能笔记代替证据。真正的兜底仍然是运行时代码：verdict 解析、确定性 error 门禁、repair 轮次上限、快照恢复。

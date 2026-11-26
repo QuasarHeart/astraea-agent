@@ -215,7 +215,3 @@ def convert_value(value: float, from_unit: str, to_unit: str) -> float:
             return value
         return value + 273.15 if from_unit == "°C" else value - 273.15
     return value * source.factor / target.factor
-
-
-def dimensions_match(left: list[int], right: list[int]) -> bool:
-    return left == right

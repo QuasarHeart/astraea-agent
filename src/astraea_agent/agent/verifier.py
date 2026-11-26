@@ -99,7 +99,6 @@ class Verifier:
             "read_file",
             "search_workspace",
             "view_image",
-            "run_command",
             "mcp_search",
             "mcp_describe",
         ):

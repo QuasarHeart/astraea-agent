@@ -113,6 +113,13 @@ def _extract_absolute_paths(command: str) -> list[str]:
             _, _, tail = token.partition("=")
             if tail.startswith("/"):
                 paths.append(tail.strip(_TRAILING_STRIP))
+                continue
+        # Bundled short flags such as -o/etc/passwd or -I/foo, and key:/path
+        # boundaries: the absolute path starts at the first "/".
+        if "/" in token and (token.startswith("-") or ":/" in token):
+            candidate = token[token.index("/") :].strip(_TRAILING_STRIP)
+            if candidate.startswith("/"):
+                paths.append(candidate)
     return paths
 
 
@@ -154,8 +161,8 @@ class CommandPolicy:
         # Token-exact traversal / home checks (avoid substring false positives).
         try:
             tokens = shlex.split(command, posix=True)
-        except ValueError:
-            tokens = []
+        except ValueError as exc:
+            raise ValueError("Command could not be tokenized for path policy checks") from exc
         for token in tokens:
             if token in ("..", "~"):
                 raise ValueError("Command contains a path escape (..)")
@@ -163,15 +170,19 @@ class CommandPolicy:
                 raise ValueError("Command contains a path escape (..)")
             if "/../" in token or token.endswith("/.."):
                 raise ValueError("Command contains a path escape (..)")
-            if ".." in token.split("/") and ".." in token and "/" in token:
-                # Bundle forms like ../secret are covered above; remain strict
-                # only for genuine parent segments.
-                if token.startswith("../") or "/../" in token:
+            # Bundled flag forms such as --file=../secret or -I../secret still
+            # carry parent-directory segments; reject them instead of treating
+            # the whole token as opaque.
+            if "../" in token or "..\\" in token:
+                raise ValueError("Command contains a path escape (..)")
+            if "=" in token:
+                _, _, tail = token.partition("=")
+                if tail in ("..", "~") or tail.startswith(("../", "~/")):
+                    raise ValueError("Command contains a path escape (..)")
+                if "/../" in tail or tail.endswith("/.."):
                     raise ValueError("Command contains a path escape (..)")
         if not tokens:
-            # Unparseable shell (e.g. unbalanced quotes in a here-doc): skip
-            # path classification rather than rejecting a legitimate script.
-            return
+            raise ValueError("Command could not be tokenized for path policy checks")
         for raw in _extract_absolute_paths(command):
             if raw in _ALLOWED_EXACT or raw.startswith(_SYSTEM_PREFIXES):
                 continue

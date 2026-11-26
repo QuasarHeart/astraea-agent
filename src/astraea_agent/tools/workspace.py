@@ -66,25 +66,6 @@ def _suffix(path: str) -> str:
     return PurePosixPath(path).suffix.lower().lstrip(".")
 
 
-def _parse_pages(raw: str | None) -> tuple[int | None, int | None] | None:
-    if not raw:
-        return None
-    raw = raw.strip()
-    if "-" in raw:
-        start, _, end = raw.partition("-")
-        try:
-            start_i = int(start) if start.strip() else 1
-            end_i = int(end) if end.strip() else None
-        except ValueError:
-            return None
-        return (start_i, end_i)
-    try:
-        page = int(raw)
-    except ValueError:
-        return None
-    return (page, page)
-
-
 def _number_lines(text: str, offset_line: int, max_lines: int | None) -> str:
     lines = text.splitlines()
     start = max(1, offset_line) - 1
@@ -414,11 +395,6 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
     }
 
 
-async def _resolve_remote(path: str, ctx: ToolContext) -> str:
-    # Kept for internal callers that still expect a canonical form.
-    return ctx.path_policy.normalize(path)
-
-
 async def _atomic_write(path: str, data: bytes, ctx: ToolContext) -> dict[str, Any]:
     if len(data) > ctx.max_write_bytes:
         raise ValueError(f"Single write exceeds the task limit {ctx.max_write_bytes} bytes")
@@ -512,6 +488,11 @@ async def edit_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[s
     )
     if not result.get("ok"):
         raise RuntimeError(str(result.get("error", "File read failed")))
+    if result.get("truncated"):
+        raise ValueError(
+            "Refusing to edit a file whose read was truncated; paged reads only return "
+            "part of the content and rewriting it would lose data."
+        )
     text = base64.b64decode(result.get("content_b64", "")).decode("utf-8", errors="replace")
     original = text
     for index, edit in enumerate(edits):

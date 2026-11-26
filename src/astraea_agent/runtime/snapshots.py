@@ -69,7 +69,7 @@ class DeliverableSnapshotManager:
             return False
         quoted = " ".join(shlex.quote(path) for path in paths)
         command = (
-            f"mkdir -p {shlex.quote(_SNAPSHOT_ROOT)} && cp -f {quoted} "
+            f"mkdir -p {shlex.quote(_SNAPSHOT_ROOT)} && cp -f --parents -- {quoted} "
             f"{shlex.quote(_SNAPSHOT_ROOT)}/ 2>/dev/null; echo done"
         )
         try:
@@ -82,25 +82,23 @@ class DeliverableSnapshotManager:
         return result.get("exit_code") == 0
 
     async def restore(self, state: Any, ctx: Any) -> bool:
-        # Restore is best-effort: re-check the snapshot dir contents first.
-        try:
-            listing = await ctx.transport.request(
-                {
-                    "type": "exec",
-                    "command": f"ls -1 {shlex.quote(_SNAPSHOT_ROOT)} 2>/dev/null",
-                    "timeout_sec": 10,
-                },
-                timeout_sec=ctx.budget.clipped_timeout(10),
-            )
-        except Exception:
+        # Restore is best-effort: copy each vetted deliverable back to its exact
+        # original path. Backup preserves the full absolute path under the
+        # snapshot root via `cp --parents`, so same-basename files in different
+        # directories do not collide.
+        paths = [
+            path
+            for path, item in state.deliveries.items()
+            if item.status not in {"missing", "invalid"}
+        ]
+        if not paths:
             return False
-        names = [line for line in str(listing.get("output", "")).splitlines() if line.strip()]
-        if not names:
-            return False
+        quoted = " ".join(shlex.quote(path) for path in paths)
         restore_cmd = (
-            f"for f in {shlex.quote(_SNAPSHOT_ROOT)}/*; do "
-            f'base=$(basename "$f"); find {shlex.quote(state.workdir)}'
-            f' -name "$base" -type f | head -1 | xargs -r -I{{}} cp -f "$f" {{}}; done; echo done'
+            f"for p in {quoted}; do "
+            f's="{shlex.quote(_SNAPSHOT_ROOT)}${{p}}"; '
+            'if [ -f "$s" ]; then mkdir -p "$(dirname -- "$p")"; cp -f "$s" "$p" 2>/dev/null; fi; '
+            "done; echo done"
         )
         try:
             result = await ctx.transport.request(
@@ -110,27 +108,3 @@ class DeliverableSnapshotManager:
         except Exception:
             return False
         return result.get("exit_code") == 0
-
-
-def summarize_tracker(audit: dict[str, Any]) -> str:
-    parts = [
-        f"modified={len(audit.get('modified', []))}",
-        f"missing={len(audit.get('missing', []))}",
-        f"unchanged={len(audit.get('unchanged', []))}",
-    ]
-    if audit.get("missing"):
-        parts.append("missing: " + ", ".join(audit["missing"][:5]))
-    if audit.get("unchanged"):
-        parts.append("unchanged shells: " + ", ".join(audit["unchanged"][:5]))
-    return "; ".join(parts)
-
-
-def extract_zip_entries(zip_bytes: bytes) -> list[str]:
-    import zipfile
-    from io import BytesIO
-
-    try:
-        with zipfile.ZipFile(BytesIO(zip_bytes)) as archive:
-            return [info.filename for info in archive.infolist()][:10]
-    except Exception:
-        return []

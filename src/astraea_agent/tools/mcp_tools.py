@@ -91,20 +91,6 @@ async def mcp_describe(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dic
     )
 
 
-async def mcp_call(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
-    arguments = args.get("arguments", {})
-    if not isinstance(arguments, dict):
-        raise ValueError("arguments must be an object")
-    outcome = await ctx.mcp.call_tool_result(
-        str(args["server"]),
-        str(args["name"]),
-        arguments,
-        call_id=str(args.get("_tool_call_id", "")) or None,
-    )
-    if not outcome.ok:
-        raise MCPToolCallError(outcome.content, outcome.receipt)
-    return outcome.content, {"mcp_receipt": outcome.receipt}
-
 
 def register_exposed_mcp_tools(
     registry: ToolRegistry, context: ToolContext, *, read_only_only: bool = False
@@ -206,12 +192,4 @@ MCP_DESCRIBE_SCHEMA = _schema(
         "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20},
     },
     ["server"],
-)
-MCP_CALL_SCHEMA = _schema(
-    {
-        "server": {"type": "string"},
-        "name": {"type": "string"},
-        "arguments": {"type": "object", "default": {}},
-    },
-    ["server", "name"],
 )

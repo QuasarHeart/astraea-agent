@@ -165,32 +165,32 @@ workdir = {WORKDIR!r}
 deliverables = {DELIVERABLES!r}
 issues = []
 def err(code, msg, src=""):
-    issues.append({{"severity": "error", "code": code, "message": msg, "source": src}})
+    issues.append({"severity": "error", "code": code, "message": msg, "source": src})
 def warn(code, msg, src=""):
-    issues.append({{"severity": "warning", "code": code, "message": msg, "source": src}})
+    issues.append({"severity": "warning", "code": code, "message": msg, "source": src})
 # 1. existence / non-empty
 for path in deliverables:
     if not os.path.isfile(path):
-        err("gate_missing", f"Deliverable missing: {{path}}", path)
+        err("gate_missing", f"Deliverable missing: {path}", path)
         continue
     size = os.path.getsize(path)
     if size == 0:
-        err("gate_empty", f"Deliverable empty: {{path}}", path)
+        err("gate_empty", f"Deliverable empty: {path}", path)
     # 2. zip structure
     if path.lower().endswith(".zip"):
         try:
             with zipfile.ZipFile(path) as z:
                 infos = z.infolist()
                 if len(infos) > 200:
-                    err("gate_zip_many", f"zip has {{len(infos)}} entries (>200)", path)
+                    err("gate_zip_many", f"zip has {len(infos)} entries (>200)", path)
                 total = sum(i.file_size for i in infos)
                 if total > 100*1024*1024:
-                    err("gate_zip_large", f"zip uncompressed {{total}} exceeds 100MB", path)
+                    err("gate_zip_large", f"zip uncompressed {total} exceeds 100MB", path)
                 for i in infos:
                     if i.file_size == 0 and not i.is_dir():
-                        warn("gate_zip_zero", f"zip entry zero-byte: {{i.filename}}", path)
+                        warn("gate_zip_zero", f"zip entry zero-byte: {i.filename}", path)
         except Exception as e:
-            err("gate_zip_corrupt", f"zip unreadable: {{e}}", path)
+            err("gate_zip_corrupt", f"zip unreadable: {e}", path)
     # 3. excel formula errors
     if path.lower().endswith(".xlsx"):
         try:
@@ -203,12 +203,12 @@ for path in deliverables:
                         v = cell.value
                         errs_excel = ("#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A")
                         if isinstance(v, str) and v.strip() in errs_excel:
-                            bad.append(f"{{ws.title}}!{{cell.coordinate}}={{v}}")
+                            bad.append(f"{ws.title}!{cell.coordinate}={v}")
             wb.close()
             if bad:
-                err("gate_excel_error", f"Excel errors: {{'; '.join(bad[:5])}}", path)
+                err("gate_excel_error", f"Excel errors: {'; '.join(bad[:5])}", path)
         except Exception as e:
-            warn("gate_excel_unchecked", f"excel check skipped: {{e}}", path)
+            warn("gate_excel_unchecked", f"excel check skipped: {e}", path)
     # 4. IFC header / entities
     if path.lower().endswith(".ifc"):
         try:
@@ -228,9 +228,9 @@ for path in deliverables:
             except ImportError:
                 pass
             except Exception as e:
-                err("gate_ifc_parse", f"ifcopenshell parse failed: {{e}}", path)
+                err("gate_ifc_parse", f"ifcopenshell parse failed: {e}", path)
         except Exception as e:
-            warn("gate_ifc_unchecked", f"ifc check skipped: {{e}}", path)
+            warn("gate_ifc_unchecked", f"ifc check skipped: {e}", path)
     # 5. DXF entities
     if path.lower().endswith(".dxf"):
         try:
@@ -242,7 +242,7 @@ for path in deliverables:
         except ImportError:
             pass
         except Exception as e:
-            err("gate_dxf_parse", f"ezdxf parse failed: {{e}}", path)
+            err("gate_dxf_parse", f"ezdxf parse failed: {e}", path)
 # 6. schema alignment: templates/*.schema.json vs same-stem csv/json
 try:
     for root, _, files in os.walk(workdir, followlinks=True):
@@ -268,7 +268,7 @@ try:
                             cols = [c.strip().strip('"') for c in header.split(",")]
                             for req in required:
                                 if isinstance(req, str) and req not in cols:
-                                    err("gate_schema", f"csv header missing column {{req}}", dp)
+                                    err("gate_schema", f"csv header missing column {req}", dp)
                         elif dp.lower().endswith(".json"):
                             try:
                                 fh = open(dp, "r", encoding="utf-8", errors="ignore")
@@ -276,9 +276,9 @@ try:
                                 keys = set(payload.keys()) if isinstance(payload, dict) else set()
                                 for req in required:
                                     if isinstance(req, str) and req not in keys:
-                                        err("gate_schema", f"json keys missing {{req}}", dp)
+                                        err("gate_schema", f"json keys missing {req}", dp)
                             except Exception as e:
-                                err("gate_schema", f"json invalid: {{e}}", dp)
+                                err("gate_schema", f"json invalid: {e}", dp)
             except Exception:
                 pass
 except Exception:
