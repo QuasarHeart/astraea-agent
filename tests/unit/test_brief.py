@@ -25,7 +25,8 @@ def test_task_brief_store_writes_and_cleans() -> None:
         assert (root / "standards.md").is_file()
         assert (root / "evidence_index.md").is_file()
         assert (root / "calculation_ledger.md").is_file()
-        assert (root / "playbook.md").is_file()
+        assert not (root / "skill.md").exists()
+        assert not (root / "playbook.md").exists()
         assert "请生成报告" in (root / "task_brief.md").read_text(encoding="utf-8")
     finally:
         store.cleanup()

@@ -142,8 +142,6 @@ class AgentRunner:
             self.state.phase_status[target.value] = "in_progress"
         else:
             self.state.phase_status[target.value] = "done"
-        if self.brief_store is not None:
-            self.brief_store.sync_skill()
 
     async def _report_stage_usage(self, turn: Any) -> None:
         self.model_calls += 1
@@ -318,11 +316,6 @@ class AgentRunner:
                 self.registry.unregister_prefix("mcp__")
                 register_exposed_mcp_tools(self.registry, self.tool_context)
             append_tool_results_batch(self.state.archive, results)
-            if self.brief_store is not None:
-                self.brief_store.sync_skill()
-            for call, _result in zip(executable, results, strict=True):
-                if call.name == "record_lesson" and self.brief_store is not None:
-                    self.brief_store.sync()
             if skipped:
                 append_skipped_tool_results(
                     self.state.archive,

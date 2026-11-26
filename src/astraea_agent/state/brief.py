@@ -33,7 +33,6 @@ class TaskBriefStore:
         parent.mkdir(parents=True, exist_ok=True)
         self.root = Path(tempfile.mkdtemp(prefix=f"{_safe_session(state.session)}-", dir=parent))
         self._write("task_brief.md", self._task_brief())
-        self.sync_skill()
         state.brief_path = str(self.root / "task_brief.md")
 
     def _write(self, name: str, content: str) -> None:
@@ -52,56 +51,8 @@ class TaskBriefStore:
             f"{_fenced(self.state.instruction)}\n"
         )
 
-    def _task_skill(self) -> str:
-        lines = [
-            "# Task-local Progress and Lessons",
-            "",
-            "> This file belongs only to the current task; it is not a reusable global skill.",
-            "",
-            f"- Current phase: `{self.state.current_phase}`",
-            "- Phase status: "
-            + (
-                ", ".join(
-                    f"{phase}={status}" for phase, status in self.state.phase_status.items()
-                )
-                or "not recorded"
-            ),
-            "",
-            "## Current plan",
-            "",
-        ]
-        if self.state.plan:
-            lines.extend(
-                f"- [{step.status}] {step.id}: {step.title} — verify: {step.verification}"
-                + (f"; note: {step.note}" if step.note else "")
-                for step in self.state.plan[-24:]
-            )
-        else:
-            lines.append("- No plan recorded yet.")
-        lines.extend(["", "## Recent task-local lessons", ""])
-        if self.state.lessons:
-            for lesson in self.state.lessons[-12:]:
-                lines.extend(
-                    [
-                        f"### {lesson.id}: {lesson.trigger or 'Observed pitfall'}",
-                        f"- Failure: {lesson.failure or 'Not specified'}",
-                        f"- Root cause: {lesson.root_cause or 'Not specified'}",
-                        f"- Fix: {lesson.fix}",
-                        f"- Validation: {lesson.validation or 'Not yet specified'}",
-                        f"- Scope/confidence: {lesson.scope} / {lesson.confidence}",
-                        "",
-                    ]
-                )
-        else:
-            lines.append("- No lessons recorded yet.")
-        return "\n".join(lines).rstrip() + "\n"
-
-    def sync_skill(self) -> None:
-        self._write("skill.md", self._task_skill())
-
     def sync(self) -> None:
         self._write("task_brief.md", self._task_brief())
-        self.sync_skill()
         requirements = [
             "# Requirements\n\n",
             "| ID | Title | Statement | Source | Revision | Status | Hard | Acceptance |\n",
@@ -198,21 +149,6 @@ class TaskBriefStore:
                 + " |\n"
             )
         self._write("calculation_ledger.md", "".join(calculations))
-
-        playbook = ["# Task Playbook\n\n"]
-        for lesson in self.state.lessons:
-            playbook.extend(
-                [
-                    f"## {lesson.id}: {lesson.trigger}\n\n",
-                    f"- failure: {lesson.failure}\n",
-                    f"- root_cause: {lesson.root_cause}\n",
-                    f"- fix: {lesson.fix}\n",
-                    f"- validation: {lesson.validation}\n",
-                    f"- scope: {lesson.scope}\n",
-                    f"- confidence: {lesson.confidence}\n\n",
-                ]
-            )
-        self._write("playbook.md", "".join(playbook))
 
     def cleanup(self) -> None:
         for path in self.root.glob("*"):

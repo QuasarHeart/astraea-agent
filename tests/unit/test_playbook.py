@@ -12,7 +12,6 @@ from astraea_agent.observability import Observer
 from astraea_agent.runtime import Budget
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
-from astraea_agent.state.brief import TaskBriefStore
 from astraea_agent.tools import ToolContext
 from astraea_agent.tools.playbook import record_lesson
 from tests.fakes import FakeTransport
@@ -57,7 +56,7 @@ async def test_record_lesson_is_injected_into_task_summary() -> None:
 
 
 @pytest.mark.asyncio
-async def test_plan_updates_and_task_skill_are_task_local() -> None:
+async def test_plan_updates_are_task_local() -> None:
     state = TaskState(
         session="s",
         workdir="/app",
@@ -83,14 +82,4 @@ async def test_plan_updates_and_task_skill_are_task_local() -> None:
     assert len(state.plan) == 1
     assert state.plan[0].status == "done"
 
-    store = TaskBriefStore(state)
-    try:
-        state.current_phase = "plan"
-        state.phase_status["plan"] = "in_progress"
-        store.sync_skill()
-        skill = (store.root / "skill.md").read_text()
-        assert "current task" in skill.lower()
-        assert "Inspect" in skill
-        assert "Evidence collected" in json.dumps(state.prompt_summary())
-    finally:
-        store.cleanup()
+    assert "Evidence collected" in json.dumps(state.prompt_summary())
