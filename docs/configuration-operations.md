@@ -36,7 +36,7 @@
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
 | `summary_timeout_sec` | 120 | 摘要超时 |
 | `max_output_tokens` | 32768 | 输出上限默认值 |
-| `reasoning_char_cap` | 300000 | 无可见文本/工具调用时，单次模型流的隐藏推理字符上限；0 禁用 |
+| `reasoning_char_cap` | 60000 | 无可见文本/工具调用时，单次模型流的隐藏推理字符上限；0 禁用 |
 | `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
 | `max_read_concurrency` | 4 | 读工具并发 |
 | `max_tool_output_chars` | 131072 | 工具输出上限 |

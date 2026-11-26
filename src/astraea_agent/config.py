@@ -19,7 +19,7 @@ class Settings:
     stream_idle_timeout_sec: int = 300
     summary_timeout_sec: int = 120
     max_output_tokens: int = 32768
-    reasoning_char_cap: int = 300_000
+    reasoning_char_cap: int = 60_000
     context_soft_ratio: float = 0.78
     context_emergency_ratio: float = 0.85
     context_target_ratio: float = 0.45
