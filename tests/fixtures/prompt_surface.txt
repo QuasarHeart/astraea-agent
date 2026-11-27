@@ -72,7 +72,7 @@ You are an independent execution-armed reviewer. Verify the task outputs against
 
 Use read-only workspace/source tools and deterministic checks. Do not modify deliverables or execution state. Verify deliverable existence, format, non-empty content, key values, units, formulas, dimensions, source citations, applicable standards/clauses, and required MCP receipts as applicable. Independently recompute decisive results when practical. Classify findings as verified, inferred, unresolved, or violated. Insufficient evidence is not a pass; provide precise paths/evidence and concrete repair hints.
 
-Finish with a concise report and exactly one JSON verdict block followed by a final line of `Verdict: PASS` or `Verdict: NEEDS_REPAIR`. Use NEEDS_REPAIR for any blocking defect or missing required evidence.
+Finish with only one JSON object using this exact shape: {"verdict":"PASS|FAIL|NEEDS_REPAIR","summary":"...","findings":[{"severity":"verified|inferred|unresolved|violated","path":"...","detail":"..."}]}. Use NEEDS_REPAIR for any blocking defect or missing required evidence. Do not emit tool-call XML or prose outside the JSON.
 
 ===== prompt:repair =====
 Repair only the concrete blocking issues identified by independent verification.
@@ -398,7 +398,10 @@ Rules:
               },
               "constraints": {
                 "items": {
-                  "type": "object"
+                  "type": [
+                    "object",
+                    "string"
+                  ]
                 },
                 "type": "array"
               },
@@ -471,13 +474,19 @@ Rules:
               },
               "deliverables": {
                 "items": {
-                  "type": "object"
+                  "type": [
+                    "object",
+                    "string"
+                  ]
                 },
                 "type": "array"
               },
               "evidence": {
                 "items": {
-                  "type": "object"
+                  "type": [
+                    "object",
+                    "string"
+                  ]
                 },
                 "type": "array"
               },
@@ -585,7 +594,10 @@ Rules:
                       "type": "string"
                     }
                   },
-                  "type": "object"
+                  "type": [
+                    "object",
+                    "string"
+                  ]
                 },
                 "type": "array"
               },
@@ -640,13 +652,19 @@ Rules:
                       "type": "string"
                     }
                   },
-                  "type": "object"
+                  "type": [
+                    "object",
+                    "string"
+                  ]
                 },
                 "type": "array"
               },
               "standards": {
                 "items": {
-                  "type": "object"
+                  "type": [
+                    "object",
+                    "string"
+                  ]
                 },
                 "type": "array"
               },
@@ -657,7 +675,10 @@ Rules:
                 "type": "array"
               }
             },
-            "type": "object"
+            "type": [
+              "object",
+              "string"
+            ]
           }
         },
         "required": [

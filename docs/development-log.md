@@ -1,0 +1,180 @@
+# 开发日志：重复读取与超长思考治理
+
+- 更新日期：2026-11-27
+- 适用范围：`astraea-agent` 主执行、Planning、Verifier 与 `harness-ui` 本地运行
+- 核心约束：不通过降低 `reasoning_effort` 或缩小 `max_output_tokens` 解决问题；本地强模型测试保持 `max` 与 65,536 输出预算
+
+## 1. 问题一：重复读取同一文件
+
+### 1.1 现象
+
+模型在 Requirements、Plan 或 Execute 阶段多次读取相同路径、相同分页参数的文件，尤其在门禁重试、输出恢复和 repair 开始时。重复读取不仅增加 token 和延迟，还会让后续推理反复围绕同一份证据展开。
+
+### 1.2 根因
+
+1. **Planning 门禁重试丢失工具历史**：早期重试会重新构造消息列表，上一轮的 `assistant(tool_calls)` 与 `tool` 结果没有完整保留，模型看不到“已经读过”。
+2. **阶段归档不完整**：Planning 只保留部分文本或状态摘要，文件正文和工具回执没有稳定进入共享 archive。
+3. **`read_file` 没有任务本地缓存**：相同读取会重新走容器提取、解析和渲染。
+4. **写后缓存一致性风险**：即使加入缓存，如果只在写成功后失效，远端已经写入但客户端超时时仍可能读到旧内容。
+5. **无进展检测使用错误信号**：曾把模型调用次数或读取次数当作进展，导致重复读取被误判为“有进展”。
+6. **输出恢复提示会诱发重做分析**：模型遇到 `length` / `reasoning_cap` 后，可能从头重读证据再推导。
+
+### 1.3 解决方案
+
+#### Planning 历史复用
+
+- `PlanningAgent._run()` 接受外部传入的 `messages`。
+- Requirements 和 Plan 的门禁重试复用同一份消息历史。
+- 工具调用与结果按批次追加，视觉块延迟到整批 tool 消息之后，保持严格 provider 的消息配对。
+- `_retain_turns()` 在阶段结束时统一把真实轮次写入共享 `state.archive`，避免阶段切换后只剩摘要。
+
+#### 任务本地读缓存
+
+- 新增 `ReadCache` / `CachedRead`，位于 `tools/registry.py`。
+- 默认上限：64 个条目、32,000,000 字符。
+- 缓存 key 包含规范化路径和完整读取参数：`max_bytes`、`offset_line`、`max_lines`、`pages`、`sheet`、`raw`。
+- 相同 key 的并发读取通过 `lock_for()` 合并，避免多个请求同时解析同一文件。
+- 命中时返回缓存副本并标记 `cache_hit`，记录 `tool.read_cache_hit`。
+
+#### 写前失效
+
+- `write_file`、`edit_file`、原子替换、交付元数据刷新都会失效对应路径缓存。
+- 任意 `run_command` 在执行前清空全部读缓存，因为命令可能修改任意工作区路径。
+- 失效发生在第一个可能修改文件的操作之前，覆盖“远端成功、客户端超时”的边界。
+
+#### 有效进展指纹
+
+`AgentRunner._progress_fingerprint()` 现在综合以下内容：
+
+- `TaskState.prompt_summary()`；
+- 交付物路径、状态、大小和 SHA-256；
+- 证据来源、SHA-256、完整性标记和写后陈旧标记。
+
+模型调用次数、工具调用次数和成功读取次数不再代表任务进展。默认连续 12 轮指纹不变才判定无进展。
+
+### 1.4 验证方式
+
+- 相同路径、相同参数的重复读取应命中缓存，而不是再次执行远端解析。
+- 写入或执行命令后，旧缓存必须失效。
+- Planning 门禁重试后，archive 中仍能找回上一轮工具结果。
+- 无进展检测应忽略“只读但没有新状态变化”的轮次。
+- 相关回归测试位于 `tests/unit/test_workspace_tools.py`、`tests/unit/test_runtime_regressions.py`。
+
+## 2. 问题二：超长思考、撞输出上限与无限恢复
+
+### 2.1 现象
+
+模型读取文件后长时间不进入可见输出或工具调用，出现以下一种或多种情况：
+
+- 流式 reasoning 持续增加，但没有可见 content 或 tool call；
+- 触发 `finish_reason=length` / `max_tokens`；
+- 恢复后再次从头推导，重复读取并再次超限；
+- Verifier 把执行侧的推理上限误判为交付物需要 repair。
+
+### 2.2 根因
+
+1. **缺少 reasoning episode 边界**：无法区分正常长推理、首个输出迟迟不来和推理空转。
+2. **输出恢复没有硬上限**：`length` / `reasoning_cap` 可以无限触发继续轮次。
+3. **恢复策略过于激进**：只告诉模型“继续”，没有要求立即使用已有证据调用工具。
+4. **模型画像绕过统一输出预算**：部分已知模型使用画像内固定输出值，而不是 `Settings.max_output_tokens`。
+5. **推理强度来源不唯一**：模型画像和本地配置可能提供不同默认值。
+6. **推理上限丢失可见文本**：早期实现触发 cap 时可能丢掉已经生成的可见 content。
+7. **验证器分类不准确**：验证侧连续超限被当成普通 FAIL，导致不必要的产品 repair。
+
+### 2.3 解决方案
+
+#### 统一推理强度与输出预算
+
+- `settings.reasoning_effort` 成为唯一来源，模型画像不再提供独立回退值。
+- 本地 `harness-ui` 在一次 run 内固定推理强度，强模型测试使用 `max`。
+- 所有模型画像统一遵守 `max_output_tokens` / `ASTRAEA_MAX_OUTPUT_TOKENS`，再与模型 ceiling 取最小值。
+- 默认输出预算保持 65,536，不因修复超长思考而缩小。
+
+#### Reasoning 软上限
+
+当前默认值：
+
+| 配置 | 当前值 | 语义 |
+|---|---:|---|
+| `reasoning_time_cap_sec` | 900 | 首个可见输出或当前隐藏推理 episode 的耗时软上限 |
+| `reasoning_char_cap` | 120,000 | 单次模型流的隐藏推理字符软上限 |
+| `stream_idle_timeout_sec` | 300 | 流式响应空闲超时 |
+| `model_call_timeout_sec` | 900 | 单次模型请求总超时 |
+| `max_consecutive_output_recoveries` | 3 | 连续 reasoning/length 恢复上限 |
+
+实现语义：
+
+- 首次 reasoning chunk 到达后开始当前 episode 计时。
+- 可见 content 会结束当前 reasoning episode；后续 reasoning 再开始新计时。
+- 出现 tool call 后不再应用 reasoning 时间上限。
+- 字符上限与时间上限任一达到即返回 `finish_reason=reasoning_cap`。
+- 触发时保留已经生成的可见文本，不清空本轮结果。
+
+#### 有界恢复
+
+Planning 和主执行都采用相同策略：
+
+1. 记录一次 recovery；
+2. 保留已有消息历史和证据；
+3. 注入明确的 runtime notice；
+4. 下一轮使用 `tool_choice=required`，要求立即调用有用工具；
+5. 连续达到 3 次后记录恢复上限并停止扩张，整理已有结果。
+
+恢复过程不改变 `reasoning_effort`，也不缩小输出预算。
+
+#### Strict Schema 与本地校验一致性
+
+2026-11-27 的 Kimi 测试暴露了另一个确定性问题：Strict wire Schema 要求所有可选字段必填且允许 `null`，模型按合同传回 `sheet: null` / `pages: null`，本地却用“字段可省略但不接受 null”的原始 Schema 校验，导致第一批工具调用全部误报 `SCHEMA_VALIDATION`。
+
+修复方式：
+
+- 新增 `normalize_optional_nulls()`，按原始 Schema 递归识别可选字段；
+- 本地校验前把可选字段的显式 `null` 归一化为省略，handler 继续使用原有默认值；
+- 必填字段的 `null` 不删除，仍由 JSON Schema 拒绝；
+- 工具结果 metadata 记录 `optional_nulls_omitted`，便于审计；
+- 增加 Strict wire Schema、原始 Schema、ToolExecutor 和嵌套对象四类回归测试。
+
+#### Verifier 超限分类
+
+- Verifier 自己的 `reasoning_cap` / `length` 使用 `tool_choice=none` 要求直接给出 verdict。
+- 连续超限标记为 `verification_incomplete`。
+- incomplete 不再被解释为“交付物需要 repair”，也不会把 plan 步骤标记为验证通过。
+
+### 2.4 调整记录
+
+| 阶段 | 调整 | 原因 |
+|---|---|---|
+| P0/P1 首轮修复 | 增加 reasoning 时间/字符软上限、3 次有界恢复、写前缓存失效、统一输出预算 | 消除无限恢复和重复读取 |
+| 初始上限 | `reasoning_time_cap_sec=300`、`reasoning_char_cap=60000` | 尽快拦截空转，但过于保守 |
+| 2026-11-27 Kimi 测试 | `moonshotai/kimi-k3.1-pro`、`reasoning_effort=max` 连续 3 次触发 `first_output_timeout`，推理字符分别为 12,505、12,558、7,225 | 证明模型仍在输出 reasoning 时被 5 分钟上限截断 |
+| 测试处置 | 终止 run `972b798463f0`，避免继续使用被降级门禁污染的结果 | 保证后续评测公平 |
+| 当前上限 | `reasoning_time_cap_sec=900`、`reasoning_char_cap=120000` | 给 max 推理更合理空间，同时保留请求级和任务级保护 |
+| Strict Schema 对齐 | 可选 `null` 本地归一化为省略，必填 `null` 仍拒绝 | 修复 provider 合法参数被原始 Schema 误拒的问题 |
+
+### 2.5 业界处理依据
+
+- **Anthropic**：extended thinking 主要使用 `budget_tokens` 控制推理深度；官方指出推理会增加响应时间，流式事件之间也可能有延迟，大预算长请求需要专门处理。参考 [Amazon Bedrock Claude extended thinking](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-extended-thinking.html)。
+- **请求超时**：Anthropic SDK 对非流式 Messages 请求使用 10 分钟默认超时；OpenAI 官方 SDK 的常见默认请求超时也是 10 分钟，长任务需要显式调大。参考 [Claude API errors](https://docs.anthropic.com/en/api/errors)、[OpenAI Flex processing](https://developers.openai.com/api/docs/guides/flex-processing)。
+- **Agent Runtime**：LangGraph 强调 long-running stateful agent、streaming、checkpoint 和 durable execution，而不是给每次思考固定一个很短的时限。参考 [LangGraph overview](https://docs.langchain.com/oss/python/langgraph/overview)。
+
+据此，当前实现把“推理软上限”作为保护边界，把请求总超时、流 idle 超时、任务总预算和连续恢复上限作为多层兜底。
+
+## 3. 当前回归检查清单
+
+- [ ] Planning 重试后工具历史仍然完整。
+- [ ] 相同 `read_file` 参数命中任务本地缓存。
+- [ ] 写文件或执行命令后旧缓存立即失效。
+- [ ] reasoning cap 触发后已生成的可见文本不丢失。
+- [ ] 连续 reasoning/length 恢复最多 3 次。
+- [ ] 恢复不改变 `reasoning_effort=max`。
+- [ ] 输出预算保持 65,536。
+- [ ] Verifier 连续超限归类为 incomplete，而不是产品 repair。
+- [ ] 无进展指纹不受模型调用次数影响。
+- [ ] Skill Review 仍为异步，不阻塞主执行。
+- [ ] Strict 可选字段的 `null` 可执行，必填字段的 `null` 仍被拒绝。
+
+## 4. 已知边界与后续观察
+
+- 当前 `reasoning_time_cap_sec=900` 与 `model_call_timeout_sec=900` 相等，请求总 deadline 仍是最终保护边界。若强模型仍频繁触发 15 分钟上限，下一步应优先把单次调用总超时提高到 1800 秒，再评估是否需要进一步放宽 reasoning 软上限。
+- 本地 `harness-ui` 使用 kaggle conda 环境，包集合可能与官方任务镜像不同。依赖 `ifcopenshell` 等库的本地通过结果，必须在干净任务镜像中复核。
+- 缓存解决的是“相同读取重复执行”，不能替代模型对证据的主动整理；无进展指纹和门禁仍然是防止语义层空转的核心。

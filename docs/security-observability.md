@@ -54,6 +54,7 @@
 `Observer` 是 metadata-first 的事件总线：
 
 - 运行时事件（phase 变化、tool 开始/完成、verification、package、task lifecycle）经 `emit()` 记录；
+- 可靠性事件包括 `tool.read_cache_hit`、`model.reasoning_cap`、`execute.reasoning_cap_recovery`、`planning.output_recovery_limit`、`model.strict_fallback`、`model.response_format_fallback`、`verification.verdict_repaired` 和 `skill_review.*`；
 - `Observer` 容量上限 50,000 事件；
 - sink 抛错会被吞掉，绝不影响 Agent 主循环。
 
@@ -73,6 +74,12 @@
 
 - `scripts/diagnose_run.py runs/<run_dir>`：输出轮次、工具分布、缓存命中、截断次数、交付漂移归因；
 - `scripts/audit_view.py`：浏览审计日志。
+
+### 5.4 本地 harness-ui 边界
+
+`harness-ui` 使用复制后的任务世界和宿主 conda 环境，不用硬链接，并过滤沙箱子进程中的凭据类环境变量。它仍运行在宿主用户权限下，不是安全隔离边界。
+
+本地 `python3` 被强制指向 kaggle conda 环境，包集合可能比官方任务镜像更丰富；依赖环境事实的测试必须在干净镜像中复核。
 
 ## 6. 审计不等于行为保证
 

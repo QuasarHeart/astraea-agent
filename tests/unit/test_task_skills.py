@@ -163,6 +163,78 @@ async def test_skill_reviewer_uses_tool_free_sanitized_transcript_copy(tmp_path:
 
 
 @pytest.mark.asyncio
+async def test_skill_reviewer_repairs_invalid_json(tmp_path: Path) -> None:
+    valid = json.dumps(
+        {
+            "skills": [
+                {
+                    "title": "Use bounded reads",
+                    "tool": "read_file",
+                    "when_to_use": "Large source files",
+                    "technique": "Read targeted line ranges.",
+                    "evidence": "Paginated read returned the missing section.",
+                    "confidence": "explicit",
+                }
+            ]
+        }
+    )
+    client = ScriptedModelClient(
+        [
+            ModelTurn(text='{"skills":[', finish_reason="stop"),
+            ModelTurn(text=valid, finish_reason="stop"),
+        ]
+    )
+    settings = Settings(max_structured_repairs=1)
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    state = TaskState(
+        session="review-repair",
+        workdir="/app",
+        instruction="Inspect source",
+        contract=TaskContract(goal="Inspect source"),
+    )
+
+    async def on_usage(_: ModelTurn) -> None:
+        return None
+
+    reviewer = TaskSkillReviewer(
+        state, gateway, settings, observer, Budget(600), on_usage
+    )
+    store = TaskSkillStore(tmp_path / "repair")
+    assert await reviewer.review([{"role": "user", "content": "Inspect source"}], store) == 1
+    assert len(client.calls) == 2
+    assert client.calls[0]["response_format"]["json_schema"]["name"] == "skill_review"
+    assert "failed structured validation" in client.calls[1]["messages"][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_skill_reviewer_extracts_embedded_json(tmp_path: Path) -> None:
+    payload = json.dumps({"skills": []})
+    client = ScriptedModelClient(
+        [ModelTurn(text=f"Review complete.\n```json\n{payload}\n```", finish_reason="stop")]
+    )
+    settings = Settings()
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    state = TaskState(
+        session="review-embedded",
+        workdir="/app",
+        instruction="Inspect source",
+        contract=TaskContract(goal="Inspect source"),
+    )
+
+    async def on_usage(_: ModelTurn) -> None:
+        return None
+
+    reviewer = TaskSkillReviewer(
+        state, gateway, settings, observer, Budget(600), on_usage
+    )
+    store = TaskSkillStore(tmp_path / "embedded")
+    assert await reviewer.review([{"role": "user", "content": "Inspect source"}], store) == 0
+    assert len(client.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_reviewer_runs_in_background_after_each_ten_main_tool_rounds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

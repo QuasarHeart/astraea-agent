@@ -10,16 +10,20 @@ from typing import Any
 import pytest
 
 from astraea_agent.agent.loop_helpers import append_skipped_tool_results, append_tool_result
-from astraea_agent.agent.verifier import parse_verdict
+from astraea_agent.agent.verifier import Verifier, parse_verdict
 from astraea_agent.config import Settings
 from astraea_agent.context import ContextBuilder
-from astraea_agent.contracts import ToolCall, ToolResult
+from astraea_agent.contracts import ModelTurn, TaskEnvelope, ToolCall, ToolResult
+from astraea_agent.mcp import MCPClient
 from astraea_agent.models import ModelGateway, ModelProfile
 from astraea_agent.observability import Observer
 from astraea_agent.ple import TaskCancelled
 from astraea_agent.runtime import Budget, BudgetExceeded
+from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
-from tests.fakes import FakeStream, ScriptedModelClient, text_chunk
+from astraea_agent.tools import ToolContext
+from astraea_agent.tools.catalog import build_registry
+from tests.fakes import FakeStream, FakeTransport, ScriptedModelClient, text_chunk
 
 
 class SlowClient:
@@ -251,6 +255,12 @@ async def test_execute_tool_calls_preserves_order_for_parallel_reads() -> None:
     results = await execute_tool_calls(calls, executor, context, registry)
     assert [result.tool_call_id for result in results] == ["r1", "r2", "w1"]
     assert all(result.ok for result in results)
+    read_requests = [
+        request
+        for request in transport.requests
+        if request.get("type") == "read_file" and request.get("path") == "/app/input.txt"
+    ]
+    assert len(read_requests) == 1
 
 
 @pytest.mark.asyncio
@@ -287,3 +297,179 @@ def test_needs_repair_when_verdict_missing() -> None:
     # 与 loop.py 中 model_needs_repair = verdict is not False 的语义一致
     verdict = parse_verdict("no verdict line here")
     assert (verdict is not False) is True
+
+
+@pytest.mark.asyncio
+async def test_execute_loop_stops_on_repeated_successful_reads() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(max_no_progress_turns=2, max_consecutive_output_recoveries=3)
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(id=f"read-{index}", name="read_file", arguments={"path": "input.txt"})
+                ],
+                finish_reason="tool_calls",
+            )
+            for index in range(3)
+        ]
+    )
+    profile = ModelProfile(default_effort="max", supports_reasoning_effort=True)
+    gateway = ModelGateway(settings, profile, observer, client)
+    envelope = TaskEnvelope(
+        session="s-repeat-read",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+
+    summary = await runner._execute_loop()
+
+    assert "No new progress" in summary
+    assert len(client.calls) == 3
+    assert all(call["reasoning_effort"] == "max" for call in client.calls)
+    read_requests = [
+        request
+        for request in transport.requests
+        if request.get("type") == "read_file" and request.get("path") == "/app/input.txt"
+    ]
+    assert len(read_requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish_reason", ["reasoning_cap", "length"])
+async def test_execute_loop_bounds_consecutive_output_recoveries(finish_reason: str) -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(max_consecutive_output_recoveries=2)
+    observer = Observer()
+    client = ScriptedModelClient(
+        [ModelTurn(text="", finish_reason=finish_reason) for _ in range(2)]
+    )
+    profile = ModelProfile(default_effort="max", supports_reasoning_effort=True)
+    gateway = ModelGateway(settings, profile, observer, client)
+    envelope = TaskEnvelope(
+        session="s-output-recovery",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+
+    summary = await runner._execute_loop()
+
+    assert "Consecutive" in summary
+    assert len(client.calls) == 2
+    assert client.calls[1]["tool_choice"] == "required"
+    assert all(call["reasoning_effort"] == "max" for call in client.calls)
+
+
+def _make_verifier(
+    settings: Settings, turns: list[ModelTurn]
+) -> tuple[Verifier, ScriptedModelClient]:
+    transport = FakeTransport()
+    observer = Observer()
+    state = TaskState(
+        session="s-verifier",
+        workdir="/app",
+        instruction="test",
+        contract=TaskContract(goal="test"),
+    )
+    client = ScriptedModelClient(turns)
+    profile = ModelProfile(default_effort="max", supports_reasoning_effort=True)
+    gateway = ModelGateway(settings, profile, observer, client)
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=settings,
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+    )
+    verifier = Verifier(
+        state, gateway, build_registry(), context, settings, observer
+    )
+    return verifier, client
+
+
+def test_verdict_parses_embedded_json() -> None:
+    report = 'Analysis first.\n```json\n{"verdict":"PASS","summary":"ok","findings":[]}\n```'
+    assert parse_verdict(report) is False
+    assert parse_verdict('{"verdict":"PASS"}') is None
+    first = '{"verdict":"PASS","summary":"first","findings":[]}'
+    last = '{"verdict":"FAIL","summary":"last","findings":[]}'
+    assert parse_verdict(f"{first}\n{last}") is True
+
+
+@pytest.mark.asyncio
+async def test_verifier_repairs_missing_verdict_with_structured_retry() -> None:
+    settings = Settings(max_structured_repairs=1)
+    verifier, client = _make_verifier(
+        settings,
+        [
+            ModelTurn(text="no verdict here", finish_reason="stop"),
+            ModelTurn(
+                text=json.dumps(
+                    {
+                        "verdict": "PASS",
+                        "summary": "All checks passed.",
+                        "findings": [],
+                    }
+                ),
+                finish_reason="stop",
+            ),
+        ],
+    )
+
+    report = await verifier.run([])
+
+    assert verifier.completed is True
+    assert parse_verdict(report) is False
+    assert len(client.calls) == 2
+    assert client.calls[1].get("tools", []) == []
+    assert client.calls[1]["response_format"]["json_schema"]["name"] == "verification_verdict"
+
+
+@pytest.mark.asyncio
+async def test_verifier_recovers_from_reasoning_cap_without_repair() -> None:
+    settings = Settings(max_consecutive_output_recoveries=2)
+    verifier, client = _make_verifier(
+        settings,
+        [
+            ModelTurn(text="", finish_reason="reasoning_cap"),
+            ModelTurn(text="Findings checked.\nVerdict: PASS", finish_reason="stop"),
+        ],
+    )
+
+    report = await verifier.run([])
+
+    assert verifier.completed is True
+    assert "PASS" in report
+    assert len(client.calls) == 2
+    assert client.calls[1]["tool_choice"] == "none"
+    assert all(call["reasoning_effort"] == "max" for call in client.calls)
+
+
+@pytest.mark.asyncio
+async def test_verifier_marks_repeated_reasoning_cap_incomplete() -> None:
+    settings = Settings(max_consecutive_output_recoveries=2)
+    verifier, client = _make_verifier(
+        settings,
+        [ModelTurn(text="", finish_reason="reasoning_cap") for _ in range(2)],
+    )
+
+    report = await verifier.run([])
+
+    assert verifier.completed is False
+    assert "Verification incomplete" in report
+    assert len(client.calls) == 2

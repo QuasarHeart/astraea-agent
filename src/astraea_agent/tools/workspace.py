@@ -14,7 +14,8 @@ from typing import Any
 from ..parsing import ArtifactParsingService
 from ..security import CommandPolicy
 from ..state.task import SOURCE_EXCERPT_LIMIT
-from .registry import ToolContext
+from ..structured import StructuredOutputError
+from .registry import CachedRead, ToolContext
 
 _CHUNK_BYTES = 8 * 1024 * 1024
 _PARSING = ArtifactParsingService()
@@ -289,7 +290,45 @@ async def _container_extract(
     }
 
 
+def _read_cache_key(path: str, args: dict[str, Any]) -> str:
+    max_bytes = max(1, min(int(args.get("max_bytes", 512 * 1024)), 10 * 1024 * 1024))
+    max_lines_raw = args.get("max_lines")
+    payload = {
+        "path": path,
+        "max_bytes": max_bytes,
+        "offset_line": int(args.get("offset_line", 1) or 1),
+        "max_lines": int(max_lines_raw) if max_lines_raw is not None else None,
+        "pages": str(args.get("pages") or ""),
+        "sheet": str(args.get("sheet") or ""),
+        "raw": bool(args.get("raw", False)),
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 async def read_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
+    path = ctx.path_policy.normalize(str(args["path"]))
+    key = _read_cache_key(path, args)
+    cached = ctx.read_cache.get(key)
+    if cached is not None:
+        metadata = cached.metadata
+        metadata["cache_hit"] = True
+        ctx.observer.audit_event("tool.read_cache_hit", path=path)
+        return cached.content, metadata
+    async with ctx.read_cache.lock_for(key):
+        cached = ctx.read_cache.get(key)
+        if cached is not None:
+            metadata = cached.metadata
+            metadata["cache_hit"] = True
+            ctx.observer.audit_event("tool.read_cache_hit", path=path)
+            return cached.content, metadata
+        text, metadata = await _read_file_uncached(args, ctx)
+        ctx.read_cache.put(key, CachedRead(path=path, content=text, metadata=metadata))
+        return text, metadata
+
+
+async def _read_file_uncached(
+    args: dict[str, Any], ctx: ToolContext
+) -> tuple[str, dict[str, Any]]:
     path = ctx.path_policy.normalize(str(args["path"]))
     max_bytes = max(1, min(int(args.get("max_bytes", 512 * 1024)), 10 * 1024 * 1024))
     offset_line = int(args.get("offset_line", 1) or 1)
@@ -507,6 +546,9 @@ async def _atomic_write(path: str, data: bytes, ctx: ToolContext) -> dict[str, A
             if not empty.get("ok"):
                 raise RuntimeError(str(empty.get("error", "Empty-file write failed")))
         move_command = f"mv -f -- {shlex.quote(temp_path)} {shlex.quote(path)}"
+        # Invalidate before the first operation that can replace the target;
+        # a transport exception may still mean the remote move succeeded.
+        ctx.read_cache.invalidate(path)
         move = await ctx.transport.request(
             {"type": "exec", "command": move_command, "timeout_sec": 30},
             timeout_sec=ctx.budget.clipped_timeout(30),
@@ -536,6 +578,8 @@ async def write_file(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[
     if len(data) > ctx.max_write_bytes:
         raise ValueError(f"Single write exceeds the task limit {ctx.max_write_bytes} bytes")
     if bool(args.get("append", False)):
+        # A later chunk may fail after earlier chunks already changed the file.
+        ctx.read_cache.invalidate(path)
         chunk_bytes = min(_CHUNK_BYTES, ctx.max_write_bytes)
         for offset in range(0, len(data), chunk_bytes):
             chunk = data[offset : offset + chunk_bytes]
@@ -733,6 +777,7 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
     """Re-read the full file to produce final fingerprints and parse metadata."""
 
     path = ctx.path_policy.normalize(path)
+    ctx.read_cache.invalidate(path)
     stat_result = await ctx.transport.request(
         {
             "type": "exec",
@@ -829,6 +874,9 @@ async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict
         int(ctx.budget.clipped_timeout(600)),
     )
     exec_command = f"cd -- {shlex.quote(workdir)} && ({command})" if workdir else command
+    # Commands may mutate any workspace path. Clear before execution because a
+    # client timeout can hide a successful remote mutation.
+    ctx.read_cache.invalidate()
     result = await ctx.transport.request(
         {"type": "exec", "command": exec_command, "timeout_sec": timeout},
         timeout_sec=ctx.budget.clipped_timeout(timeout + 5),
@@ -857,8 +905,10 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
         try:
             update = json.loads(update)
         except json.JSONDecodeError as exc:
-            raise ValueError(
-                "update must be a JSON object, not a string; retry with the object inline"
+            raise StructuredOutputError(
+                "INVALID_JSON",
+                "update must be a JSON object, not a string; retry with the object inline",
+                "update",
             ) from exc
     if not isinstance(update, dict):
         raise ValueError("update must be an object")
@@ -959,7 +1009,7 @@ COMMAND_SCHEMA = _object_schema(
 STATE_SCHEMA = _object_schema(
     {
         "update": {
-            "type": "object",
+            "type": ["object", "string"],
             "description": (
                 "Persist task state. Requirements accept statement, description, or text; "
                 "plans accept title/name/milestone and verification/evidence/exit_condition. "
@@ -982,12 +1032,18 @@ STATE_SCHEMA = _object_schema(
                     },
                     "additionalProperties": True,
                 },
-                "constraints": {"type": "array", "items": {"type": "object"}},
-                "evidence": {"type": "array", "items": {"type": "object"}},
+                "constraints": {
+                    "type": "array",
+                    "items": {"type": ["object", "string"]},
+                },
+                "evidence": {
+                    "type": "array",
+                    "items": {"type": ["object", "string"]},
+                },
                 "plan": {
                     "type": "array",
                     "items": {
-                        "type": "object",
+                        "type": ["object", "string"],
                         "properties": {
                             "id": {"type": "string"},
                             "title": {"type": "string"},
@@ -1027,7 +1083,7 @@ STATE_SCHEMA = _object_schema(
                 "requirements": {
                     "type": "array",
                     "items": {
-                        "type": "object",
+                        "type": ["object", "string"],
                         "description": (
                             "Requirement content: statement/description/text; include source, "
                             "revision, status, confidence, and an acceptance field when available"
@@ -1052,7 +1108,10 @@ STATE_SCHEMA = _object_schema(
                         "additionalProperties": True,
                     },
                 },
-                "standards": {"type": "array", "items": {"type": "object"}},
+                "standards": {
+                    "type": "array",
+                    "items": {"type": ["object", "string"]},
+                },
                 "lessons": {
                     "type": "array",
                     "items": {
@@ -1076,7 +1135,10 @@ STATE_SCHEMA = _object_schema(
                 "delete_requirements": {"type": "array", "items": {"type": "string"}},
                 "delete_standards": {"type": "array", "items": {"type": "string"}},
                 "delete_calculations": {"type": "array", "items": {"type": "string"}},
-                "deliverables": {"type": "array", "items": {"type": "object"}},
+                "deliverables": {
+                    "type": "array",
+                    "items": {"type": ["object", "string"]},
+                },
             },
             "additionalProperties": False,
         }

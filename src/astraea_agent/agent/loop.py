@@ -30,7 +30,7 @@ from ..security import RemotePathPolicy
 from ..state import TaskState
 from ..state.brief import TaskBriefStore
 from ..state.task_skills import TaskSkillStore
-from ..tools import ToolBudget, ToolContext, ToolExecutor
+from ..tools import ReadCache, ToolBudget, ToolContext, ToolExecutor
 from ..tools.catalog import build_registry
 from ..tools.mcp_tools import register_exposed_mcp_tools
 from ..tools.workspace import refresh_delivery_metadata
@@ -57,6 +57,12 @@ _LENGTH_NOTICE = (
     "every equation or inline a massive file in a single response. Instead: (1) write a "
     "Python script in /tmp/astraea_work/ to compute/generate artifacts programmatically "
     "via run_command, or (2) write/edit files incrementally with write_file/edit_file."
+)
+_REASONING_NOTICE = (
+    "[Runtime Notice] Your previous turn spent too long on hidden reasoning. Keep the "
+    "configured reasoning intensity unchanged, stop deliberating, and emit the next useful "
+    "tool call from the saved task state. Do not reread unchanged files or re-derive the "
+    "whole design."
 )
 _BACKGROUND_SKILL_TASKS: set[asyncio.Task[None]] = set()
 
@@ -107,6 +113,9 @@ class AgentRunner:
             max_write_bytes=envelope.limits.max_write_bytes,
             tool_budget=ToolBudget(settings.max_tool_calls),
             read_semaphore=asyncio.Semaphore(max(1, settings.max_read_concurrency)),
+            read_cache=ReadCache(
+                settings.read_cache_max_entries, settings.read_cache_max_chars
+            ),
         )
         self.mcp.set_schema_token_limit(
             max(0, self.profile.max_context_tokens - self.profile.effective_max_output_tokens)
@@ -116,6 +125,8 @@ class AgentRunner:
         self.brief_store: TaskBriefStore | None = None
         self.last_issues: list[ValidationIssue] = []
         self.model_needs_repair = False
+        self.verification_incomplete = False
+        self._output_recoveries = 0
         self.snapshot: Any = None
         self._tracker = DeliverableTracker(observer)
         self._snapshots = DeliverableSnapshotManager(observer)
@@ -291,6 +302,26 @@ class AgentRunner:
         if not task.cancelled():
             task.exception()
 
+    def _progress_fingerprint(self) -> str:
+        payload = {
+            "state": self.state.prompt_summary(),
+            "deliveries": sorted(
+                (path, item.status, item.size or 0, item.sha256)
+                for path, item in self.state.deliveries.items()
+            ),
+            "evidence": sorted(
+                (
+                    item.source,
+                    item.sha256,
+                    bool(item.metadata.get("excerpt_complete")),
+                    bool(item.metadata.get("stale_after_write")),
+                )
+                for item in self.state.evidence.values()
+            ),
+        }
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
     async def _execute_loop(
         self, *, prompt_name: str = "execution", phase_context: str = ""
     ) -> str:
@@ -298,13 +329,31 @@ class AgentRunner:
         if phase_context:
             prompt = f"{prompt}\n\n{phase_context}"
         last_text = ""
+        self._output_recoveries = 0
         no_progress_turns = 0
-        last_snapshot: tuple[int, int, int, int] | None = None
+        last_snapshot: str | None = None
+        force_tool = False
         while (
             self.model_calls < self.settings.max_model_calls
             and self.tool_calls < self.settings.max_tool_calls
         ):
             self.budget.ensure_soft_active()
+            snapshot = self._progress_fingerprint()
+            if last_snapshot is not None and snapshot == last_snapshot:
+                no_progress_turns += 1
+                if no_progress_turns >= self.settings.max_no_progress_turns:
+                    self.observer.audit_event(
+                        "execute.no_progress_detected",
+                        turns=no_progress_turns,
+                        snapshot=snapshot[:12],
+                    )
+                    return (
+                        last_text
+                        or "No new progress for consecutive rounds; stop and organize results"
+                    )
+            else:
+                no_progress_turns = 0
+            last_snapshot = snapshot
             self.registry.unregister_prefix("mcp__")
             register_exposed_mcp_tools(self.registry, self.tool_context)
             tools = self.registry.schemas()
@@ -323,6 +372,7 @@ class AgentRunner:
                 self.budget,
                 effort=None,
                 cancel_event=self.transport.cancelled,
+                tool_choice="required" if force_tool and tools else None,
             )
             self.model_calls += 1
             self.context_builder.persist_projection(self.state, messages)
@@ -338,25 +388,38 @@ class AgentRunner:
             if turn.text:
                 last_text = turn.text
 
-            # Hook 1a: reasoning soft-cap pause (same recovery path as length).
+            # Hook 1a: reasoning soft-cap pause. Reasoning effort remains
+            # unchanged; recovery only forces the next actionable tool call.
             if turn.finish_reason == "reasoning_cap":
-                self.state.archive.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "[Planning pause] This turn spent too long on hidden reasoning "
-                            "with no tool call. Stop deliberating and use the next useful "
-                            "available tool based on the current phase and task state. "
-                            "Continue from the saved task state; do not re-derive the whole design."
-                        ),
-                    }
-                )
+                self._output_recoveries += 1
+                if self._output_recoveries >= self.settings.max_consecutive_output_recoveries:
+                    self.observer.audit_event(
+                        "execute.output_recovery_limit",
+                        reason=turn.finish_reason,
+                        recoveries=self._output_recoveries,
+                    )
+                    return last_text or (
+                        "Consecutive reasoning limits reached; stop and organize existing results"
+                    )
+                self.state.archive.append({"role": "user", "content": _REASONING_NOTICE})
                 self.observer.audit_event("execute.reasoning_cap_recovery", turn=self.model_calls)
+                force_tool = True
                 continue
-            # Hook 1: length-truncation recovery (never exit mid-task).
+            # Hook 1: length-truncation recovery with a hard consecutive bound.
             if turn.finish_reason in {"length", "max_tokens"}:
+                self._output_recoveries += 1
+                if self._output_recoveries >= self.settings.max_consecutive_output_recoveries:
+                    self.observer.audit_event(
+                        "execute.output_recovery_limit",
+                        reason=turn.finish_reason,
+                        recoveries=self._output_recoveries,
+                    )
+                    return last_text or (
+                        "Consecutive output limits reached; stop and organize existing results"
+                    )
                 self.state.archive.append({"role": "user", "content": _LENGTH_NOTICE})
                 self.observer.audit_event("execute.length_recovery", turn=self.model_calls)
+                force_tool = True
                 continue
 
             if not turn.tool_calls:
@@ -375,9 +438,12 @@ class AgentRunner:
                         }
                     )
                     self.observer.audit_event("execute.precompletion_blocked", reason=reason[:500])
+                    force_tool = True
                     continue
                 return turn.text or last_text or "Task finished but the model provided no summary"
 
+            self._output_recoveries = 0
+            force_tool = False
             budget_remaining = self.settings.max_tool_calls - self.tool_calls
             executable_limit = min(MAX_TOOL_CALLS_PER_TURN, max(0, budget_remaining))
             executable = turn.tool_calls[:executable_limit]
@@ -450,28 +516,6 @@ class AgentRunner:
                 self.state.archive.append({"role": "user", "content": _EARLY_BASELINE_NOTICE})
                 self.observer.audit_event("execute.early_baseline")
 
-            # No-progress detection: generous threshold; only exact stalls count.
-            snapshot = (
-                sum(1 for _, _, ok in self._recent_calls if ok) + self.model_calls,
-                len(self.state.deliveries),
-                len(self.state.evidence),
-                len(self.state.constraints),
-            )
-            if last_snapshot is not None and snapshot == last_snapshot:
-                no_progress_turns += 1
-                if no_progress_turns >= self.settings.max_no_progress_turns:
-                    self.observer.audit_event(
-                        "execute.no_progress_detected",
-                        turns=no_progress_turns,
-                        snapshot=list(snapshot),
-                    )
-                    return (
-                        last_text
-                        or "No new progress for consecutive rounds; stop and organize results"
-                    )
-            else:
-                no_progress_turns = 0
-            last_snapshot = snapshot
         return last_text or "Call budget reached; stop expanding and organize existing results"
 
     async def _verify(self) -> None:
@@ -495,8 +539,11 @@ class AgentRunner:
         )
         model_report = await verifier.run(self.last_issues)
         verdict = parse_verdict(model_report)
-        self.model_needs_repair = verdict is not False
-        if verdict is None:
+        self.verification_incomplete = not verifier.completed
+        self.model_needs_repair = verdict is not False if verifier.completed else False
+        if self.verification_incomplete:
+            self.observer.audit_event("verification.incomplete", report=model_report)
+        elif verdict is None:
             self.observer.audit_event("verification.verdict_missing")
         self.state.verifier_summary = (
             f"## Deterministic checks\n{format_issues(self.last_issues)}\n\n"
@@ -622,7 +669,7 @@ class AgentRunner:
                         break
                     execution_summary = await self._repair()
                     await self._verify()
-                if not self._needs_repair():
+                if not self._needs_repair() and not self.verification_incomplete:
                     for step in self.state.plan:
                         if step.status == "running":
                             step.status = "done"
@@ -631,7 +678,10 @@ class AgentRunner:
                     for step in self.state.plan:
                         if step.status == "running":
                             step.status = "failed"
-                            step.note = "Verification still requires repair; see verifier summary."
+                            step.note = (
+                                "Verification incomplete or still requires repair; "
+                                "see verifier summary."
+                            )
             else:
                 self._transition(Phase.VERIFY)
                 self.state.verifier_summary = (

@@ -19,6 +19,12 @@ from ..ple import TaskCancelled
 from ..runtime import Budget, BudgetExceeded
 from ..state import TaskState
 from ..state.task_skills import TaskSkillStore
+from ..structured import (
+    SKILL_REVIEW_SCHEMA,
+    StructuredOutputError,
+    extract_json,
+    validate_structured,
+)
 
 UsageCallback = Callable[[ModelTurn], Awaitable[None]]
 
@@ -156,56 +162,96 @@ class TaskSkillReviewer:
             *transcript,
             {"role": "user", "content": load_prompt("skill_review")},
         ]
-        try:
-            messages = self.context_builder.compact(state_copy, messages, tools=[])
-            self.budget.ensure_soft_active()
-            soft_remaining = self.budget.soft_remaining_sec
-            review_timeout = 30.0 if soft_remaining is None else min(30.0, soft_remaining - 5.0)
-            if review_timeout <= 0:
-                self.observer.audit_event("skill_review.skipped", reason="insufficient_time")
+        messages = self.context_builder.compact(state_copy, messages, tools=[])
+        self.budget.ensure_soft_active()
+        soft_remaining = self.budget.soft_remaining_sec
+        review_timeout = 30.0 if soft_remaining is None else min(30.0, soft_remaining - 5.0)
+        if review_timeout <= 0:
+            self.observer.audit_event("skill_review.skipped", reason="insufficient_time")
+            return 0
+        deadline = asyncio.get_running_loop().time() + review_timeout
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "skill_review",
+                "strict": True,
+                "schema": SKILL_REVIEW_SCHEMA,
+            },
+        }
+        for attempt in range(self.settings.max_structured_repairs + 1):
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                self.observer.audit_event("skill_review.skipped", reason="review_timeout")
                 return 0
-            turn = await asyncio.wait_for(
-                self.gateway.call(
-                    messages,
-                    [],
-                    self.budget,
-                    effort=None,
-                    cancel_event=self.cancel_event,
-                ),
-                timeout=review_timeout,
-            )
+            try:
+                turn = await asyncio.wait_for(
+                    self.gateway.call(
+                        messages,
+                        [],
+                        self.budget,
+                        effort=None,
+                        cancel_event=self.cancel_event,
+                        response_format=response_format,
+                    ),
+                    timeout=remaining,
+                )
+            except TaskCancelled:
+                raise
+            except BudgetExceeded:
+                self.observer.audit_event("skill_review.skipped", reason="budget_exhausted")
+                return 0
+            except TimeoutError:
+                self.observer.audit_event("skill_review.skipped", reason="review_timeout")
+                return 0
+            except Exception as exc:
+                self.observer.audit_event(
+                    "skill_review.failed", error=f"{type(exc).__name__}: {exc}"
+                )
+                return 0
             self.context_builder.note_usage(turn.usage.input_tokens)
             await self.usage_callback(turn)
-        except TaskCancelled:
-            raise
-        except BudgetExceeded:
-            self.observer.audit_event("skill_review.skipped", reason="budget_exhausted")
-            return 0
-        except TimeoutError:
-            self.observer.audit_event("skill_review.skipped", reason="review_timeout")
-            return 0
-        except Exception as exc:
-            self.observer.audit_event("skill_review.failed", error=f"{type(exc).__name__}: {exc}")
-            return 0
-
-        if turn.tool_calls:
-            self.observer.audit_event("skill_review.rejected", reason="unexpected_tool_calls")
-            return 0
-        try:
-            response = json.loads(turn.text)
-        except (TypeError, json.JSONDecodeError):
-            self.observer.audit_event("skill_review.rejected", reason="invalid_json")
-            return 0
-        skills = response.get("skills") if isinstance(response, dict) else None
-        if not isinstance(skills, list):
-            self.observer.audit_event("skill_review.rejected", reason="missing_skills_list")
-            return 0
-        try:
-            added = store.add_skills([item for item in skills if isinstance(item, dict)])
-        except OSError as exc:
-            self.observer.audit_event(
-                "skill_review.store_failed", error=f"{type(exc).__name__}: {exc}"
-            )
-            return 0
-        self.observer.audit_event("skill_review.completed", added=added)
-        return added
+            if turn.tool_calls:
+                self.observer.audit_event("skill_review.rejected", reason="unexpected_tool_calls")
+                return 0
+            try:
+                response = extract_json(turn.text)
+                validate_structured(response, SKILL_REVIEW_SCHEMA)
+            except StructuredOutputError as exc:
+                self.observer.audit_event(
+                    "skill_review.repair",
+                    attempt=attempt + 1,
+                    category=exc.category,
+                    path=exc.path,
+                    error=str(exc),
+                )
+                if attempt >= self.settings.max_structured_repairs:
+                    self.observer.audit_event(
+                        "skill_review.rejected",
+                        reason=exc.category,
+                        path=exc.path,
+                        error=str(exc),
+                    )
+                    return 0
+                messages.append({"role": "assistant", "content": turn.text})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Previous response failed structured validation: {exc.category} "
+                            f"at {exc.path or '<root>'}: {exc}. Return only corrected JSON "
+                            "matching the required skill_review schema; no prose or Markdown."
+                        ),
+                    }
+                )
+                continue
+            skills = response["skills"]
+            try:
+                added = store.add_skills(skills)
+            except OSError as exc:
+                self.observer.audit_event(
+                    "skill_review.store_failed", error=f"{type(exc).__name__}: {exc}"
+                )
+                return 0
+            self.observer.audit_event("skill_review.completed", added=added, repairs=attempt)
+            return added
+        return 0

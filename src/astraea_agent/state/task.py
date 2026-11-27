@@ -774,8 +774,12 @@ class TaskState:
                 if not isinstance(item, dict) or not item.get("statement"):
                     continue
                 title = str(item.get("title", item["statement"]))
-                requested_id = str(item["id"]) if item.get("id") else None
-                existing_id = requested_id if requested_id in self.requirements else None
+                requested_requirement_id = str(item["id"]) if item.get("id") else None
+                existing_id = (
+                    requested_requirement_id
+                    if requested_requirement_id in self.requirements
+                    else None
+                )
                 if existing_id is None:
                     existing_id = next(
                         (key for key, value in self.requirements.items() if value.title == title),
@@ -791,7 +795,7 @@ class TaskState:
                     hard_constraint=bool(item.get("hard_constraint", True)),
                     acceptance_test=str(item.get("acceptance_test", "")),
                     confidence=str(item.get("confidence", "explicit")),
-                    item_id=existing_id or requested_id,
+                    item_id=existing_id or requested_requirement_id,
                     replace=existing_id is not None,
                 )
 
@@ -801,8 +805,12 @@ class TaskState:
                 if not isinstance(item, dict) or not item.get("code"):
                     continue
                 code = str(item["code"])
-                requested_id = str(item["id"]) if item.get("id") else None
-                existing_id = requested_id if requested_id in self.standards else None
+                requested_standard_id = str(item["id"]) if item.get("id") else None
+                existing_id = (
+                    requested_standard_id
+                    if requested_standard_id in self.standards
+                    else None
+                )
                 if existing_id is None:
                     existing_id = next(
                         (key for key, value in self.standards.items() if value.code == code),
@@ -835,8 +843,12 @@ class TaskState:
                     continue
                 title = str(item.get("title", "Calculation"))
                 symbol = str(item["symbol"]) if item.get("symbol") else None
-                requested_id = str(item["id"]) if item.get("id") else None
-                existing_id = requested_id if requested_id in self.calculations else None
+                requested_calculation_id = str(item["id"]) if item.get("id") else None
+                existing_id = (
+                    requested_calculation_id
+                    if requested_calculation_id in self.calculations
+                    else None
+                )
                 if existing_id is None and symbol:
                     existing_id = next(
                         (

@@ -7,7 +7,6 @@ install: >-
   && uv pip install --python /opt/harness/venv/bin/python --no-deps {src}
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
-  ASTRAEA_REASONING_EFFORT: "high"
   ASTRAEA_VERIFICATION_ENABLED: "true"
   # Local full audit; set to false before final submission.
   ASTRAEA_AUDIT: "true"

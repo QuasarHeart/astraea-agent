@@ -1,7 +1,7 @@
 # Astraea Harness 架构说明（主入口）
 
 - 版本：`v2.0`（持续维护）
-- 状态：与 `astraea-agent` 主线代码对齐（2026-11-26）
+- 状态：与 `astraea-agent` 主线代码对齐（2026-11-27）
 - 读者：接入、维护、评测 Astraea Harness 的工程师
 - 说明约定：本文件只给概述、边界和索引，具体模块设计在子文档中
 
@@ -34,7 +34,8 @@ Task Kernel（阶段机、预算、取消、收敛）
         ├── Context Builder（阶段提示组装、压缩、溢出保护）
         ├── Planning Agent（需求合同 + 计划）
         ├── Agent Runner（主执行循环、门禁、收敛）
-        ├── Model Gateway（画像感知、流式、降级、重试）
+        ├── Model Gateway（画像/预算、流式、结构化输出、降级、重试）
+        ├── Structured Output（共享 Schema、JSON 提取、校验、strictify）
         ├── Tool Executor（schema 校验、权限、并发、回执）
         ├── Verification Gate（确定性检查 + 独立模型审查）
         └── Observability / Audit（元数据事件、脱敏审计）
@@ -59,6 +60,7 @@ Task Kernel（阶段机、预算、取消、收敛）
 5. **工具权限在代码里执行**：阶段子集、验证只读 MCP 限制、schema 校验、路径/命令策略都在代码里，不只写在 prompt 里。
 6. **失败可收敛**：验证失败只进入有界 repair；预算耗尽时保留已确认的交付物并降级收尾。
 7. **学习异步化**：技能审查不阻塞主流程；失败只影响学习效果，不影响任务完成。
+8. **结构化输出分层**：provider 原生 strict / JSON Schema 与客户端解析、Schema 校验、有界修复同时存在；Auto 不支持时降级，Strict 不降级。
 
 ## 4. 文档索引
 
@@ -67,7 +69,8 @@ Task Kernel（阶段机、预算、取消、收敛）
 | 任务流水线与阶段机 | [runtime-workflow.md](runtime-workflow.md) | `agent/loop.py`、`agent/planning.py`、`runtime/kernel.py`、`runtime/bootstrap.py` |
 | 工具系统与 MCP | [tool-system.md](tool-system.md) | `tools/catalog.py`、`tools/registry.py`、`tools/executor.py`、`tools/workspace.py`、`tools/mcp_tools.py` |
 | 上下文与状态管理 | [context-state.md](context-state.md) | `context/builder.py`、`state/task.py`、`state/brief.py`、`state/task_skills.py`、`agent/skill_reviewer.py` |
-| 模型网关与预算 | [model-budget.md](model-budget.md) | `models/gateway.py`、`models/profiles.py`、`runtime/budget.py`、`config.py` |
+| 模型网关、预算与结构化输出 | [model-budget.md](model-budget.md) | `models/gateway.py`、`models/profiles.py`、`structured.py`、`runtime/budget.py`、`config.py` |
+| 可靠性调整记录 | [development-log.md](development-log.md) | `agent/planning.py`、`agent/loop.py`、`tools/registry.py`、`tools/workspace.py`
 | 验证与修复 | [verification-repair.md](verification-repair.md) | `verification/deterministic.py`、`agent/verifier.py`、`agent/loop.py` |
 | 安全与可观测性 | [security-observability.md](security-observability.md) | `security.py`、`audit.py`、`observability.py`、`scripts/diagnose_run.py` |
 | 配置与运维 | [configuration-operations.md](configuration-operations.md) | `config.py`、`config/default.toml`、`pyproject.toml`、`submission.yaml`、`scripts/` |
@@ -78,6 +81,7 @@ Task Kernel（阶段机、预算、取消、收敛）
 - 改工具行为：先读 [tool-system.md](tool-system.md)，再检查 `tests/unit/test_workspace_tools.py`、`tests/unit/test_mcp.py`。
 - 改状态或提示词：先读 [context-state.md](context-state.md)，再检查 `tests/architecture/test_prompt_surface.py`。
 - 改验证或 repair：先读 [verification-repair.md](verification-repair.md)。
+- 排查重复读取、超长思考或输出恢复：先读 [development-log.md](development-log.md)。
 - 本地评测：读 [configuration-operations.md](configuration-operations.md)，外部操作手册见仓库外的 `PLE_LOCAL_TESTING.md`。
 
 ## 6. 历史与外部文档说明
@@ -93,3 +97,4 @@ Task Kernel（阶段机、预算、取消、收敛）
 - 删除工具、合并工具或改变阶段可见性时，必须同步更新工具表、阶段表和 prompt surface 测试 fixture。
 - 文档中不要写凭据、任务答案、grader 信息或未验证结论。
 - 新增子文档时，在第 4 节补一行索引，保持单入口跳转。
+- 影响可靠性、预算或恢复策略的调整，同步追加到 [development-log.md](development-log.md)。

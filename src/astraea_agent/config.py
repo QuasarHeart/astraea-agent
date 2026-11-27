@@ -15,19 +15,25 @@ class Settings:
     max_tool_calls: int = 1200
     max_repair_rounds: int = 2
     max_no_progress_turns: int = 12
+    max_consecutive_output_recoveries: int = 3
     model_call_timeout_sec: int = 900
     stream_idle_timeout_sec: int = 300
+    reasoning_time_cap_sec: int = 900
     summary_timeout_sec: int = 120
-    max_output_tokens: int = 32768
-    reasoning_char_cap: int = 60_000
+    max_output_tokens: int = 65_536
+    reasoning_char_cap: int = 120_000
     context_soft_ratio: float = 0.78
     context_emergency_ratio: float = 0.85
     context_target_ratio: float = 0.45
     max_inflight_requests: int = 6
     max_read_concurrency: int = 6
-    max_tool_output_chars: int = 131_072
+    read_cache_max_entries: int = 64
+    read_cache_max_chars: int = 32_000_000
+    max_tool_output_chars: int = 131072
     max_final_message_chars: int = 131072
     reasoning_effort: str = ""
+    structured_output_mode: str = "auto"
+    max_structured_repairs: int = 2
     verification_enabled: bool = True
     audit_enabled: bool = False
     audit_raw_stream: bool = False
@@ -71,4 +77,14 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("PLE in-flight requests must not exceed 8")
     if merged["reasoning_char_cap"] < 0:
         raise ValueError("reasoning_char_cap must be non-negative; use 0 to disable the cap")
+    if merged["reasoning_time_cap_sec"] < 0:
+        raise ValueError("reasoning_time_cap_sec must be non-negative; use 0 to disable the cap")
+    if merged["max_consecutive_output_recoveries"] < 1:
+        raise ValueError("max_consecutive_output_recoveries must be at least 1")
+    if merged["read_cache_max_entries"] < 1 or merged["read_cache_max_chars"] < 1:
+        raise ValueError("read cache limits must be positive")
+    if merged["structured_output_mode"] not in {"auto", "strict", "off"}:
+        raise ValueError("structured_output_mode must be auto, strict, or off")
+    if not 0 <= merged["max_structured_repairs"] <= 3:
+        raise ValueError("max_structured_repairs must be between 0 and 3")
     return Settings(**merged)

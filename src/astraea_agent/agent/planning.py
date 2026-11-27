@@ -18,7 +18,7 @@ from .loop_helpers import (
     MAX_TOOL_CALLS_PER_TURN,
     append_assistant_turn,
     append_skipped_tool_results,
-    append_tool_result,
+    append_tool_results_batch,
     execute_tool_calls,
 )
 
@@ -76,16 +76,27 @@ class PlanningAgent:
         if len(messages) > 2:
             self.state.archive.extend(copy.deepcopy(messages[2:]))
 
-    async def _run(self, prompt_name: str, extra: str, max_calls: int = 6) -> str:
-        messages = [
-            {"role": "system", "content": self.policy},
-            {
-                "role": "user",
-                "content": f"{load_prompt(prompt_name)}\n\n{extra}",
-            },
-        ]
+    async def _run(
+        self,
+        prompt_name: str,
+        extra: str,
+        max_calls: int = 6,
+        messages: list[dict[str, Any]] | None = None,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        if messages is None:
+            messages = [
+                {"role": "system", "content": self.policy},
+                {
+                    "role": "user",
+                    "content": f"{load_prompt(prompt_name)}\n\n{extra}",
+                },
+            ]
+        else:
+            messages.append({"role": "user", "content": extra})
         last_text = ""
         wrote_state = False
+        output_recoveries = 0
+        force_tool = False
         for _ in range(max_calls):
             tools = self.registry.schemas()
             try:
@@ -98,6 +109,7 @@ class PlanningAgent:
                     self.context.budget,
                     effort=None,
                     cancel_event=self.context.transport.cancelled,
+                    tool_choice="required" if force_tool and tools else None,
                 )
             except BudgetExceeded:
                 break
@@ -106,33 +118,63 @@ class PlanningAgent:
             if turn.finish_reason in {"length", "max_tokens"}:
                 if turn.text:
                     messages.append({"role": "assistant", "content": turn.text})
-                break
-            append_assistant_turn(messages, turn)
-            if turn.text:
-                last_text = turn.text
-            if turn.finish_reason == "reasoning_cap":
+                output_recoveries += 1
+                if output_recoveries >= self.settings.max_consecutive_output_recoveries:
+                    self.observer.audit_event(
+                        "planning.output_recovery_limit",
+                        reason=turn.finish_reason,
+                        recoveries=output_recoveries,
+                    )
+                    break
                 messages.append(
                     {
                         "role": "user",
                         "content": (
-                            "[Planning pause] This turn spent too long on hidden reasoning "
-                            "with no tool call. Stop deliberating and use the next useful "
-                            "available tool based on the current phase and task state. "
-                            "Continue from the saved task state; do not re-derive the whole design."
+                            "[Planning pause] The previous turn hit the output limit before "
+                            "completing a tool call. Keep the same evidence and emit the next "
+                            "required tool call now; do not repeat the analysis or reread files."
+                        ),
+                    }
+                )
+                self.observer.audit_event("planning.length_recovery")
+                force_tool = True
+                continue
+            append_assistant_turn(messages, turn)
+            if turn.text:
+                last_text = turn.text
+            if turn.finish_reason == "reasoning_cap":
+                output_recoveries += 1
+                if output_recoveries >= self.settings.max_consecutive_output_recoveries:
+                    self.observer.audit_event(
+                        "planning.output_recovery_limit",
+                        reason=turn.finish_reason,
+                        recoveries=output_recoveries,
+                    )
+                    break
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[Planning pause] This turn spent too long on hidden reasoning. "
+                            "Keep the reasoning intensity unchanged, stop deliberating, and use "
+                            "the next useful tool from the saved evidence. Do not reread files "
+                            "or re-derive the whole design."
                         ),
                     }
                 )
                 self.observer.audit_event("planning.reasoning_cap_recovery")
+                force_tool = True
                 continue
             if not turn.tool_calls:
                 break
+            output_recoveries = 0
+            force_tool = False
             executable = turn.tool_calls[:MAX_TOOL_CALLS_PER_TURN]
             results = await execute_tool_calls(
                 executable, self.executor, self.context, self.registry
             )
             any_read = False
             for call, result in zip(executable, results, strict=True):
-                append_tool_result(messages, result)
                 if call.name == "update_task_state" and result.ok:
                     normalized = result.metadata.get("normalized", {})
                     if prompt_name == "contract":
@@ -150,6 +192,7 @@ class PlanningAgent:
                     "search_workspace",
                     "view_image",
                 )
+            append_tool_results_batch(messages, results)
             if len(turn.tool_calls) > len(executable):
                 append_skipped_tool_results(
                     messages,
@@ -172,8 +215,7 @@ class PlanningAgent:
                         ),
                     }
                 )
-        self._retain_turns(messages)
-        return last_text
+        return last_text, messages
 
     async def build_contract(self) -> None:
         repository = {
@@ -183,7 +225,7 @@ class PlanningAgent:
             ],
             "types": sorted({entry.kind for entry in self.state.repository.values()}),
         }
-        await self._run(
+        _, messages = await self._run(
             "contract",
             f"Original task:\n{self.state.instruction}\n\n"
             f"Workspace map:\n{self.workspace_context or '(unavailable)'}\n\n"
@@ -196,14 +238,16 @@ class PlanningAgent:
                 for requirement in self.state.requirements.values()
             ):
                 break
-            await self._run(
+            _, messages = await self._run(
                 "contract",
                 "Reminder: no actual requirements have been registered via update_task_state yet. "
                 "Call update_task_state now with update.requirements (each with statement, "
                 "description, or text plus source) and update.contract.deliverables / "
                 "acceptance_criteria from the evidence you just gathered. Inspect the previous "
                 "tool result and satisfy any ignored-record warning before rereading evidence.",
+                messages=messages,
             )
+        self._retain_turns(messages)
         if not self.state.requirements:
             self.state.add_requirement(
                 title="Original task objective",
@@ -219,7 +263,7 @@ class PlanningAgent:
             ]
 
     async def build_plan(self) -> None:
-        await self._run(
+        _, messages = await self._run(
             "planning",
             (
                 f"Original task:\n{self.state.instruction}\n\n"
@@ -234,14 +278,16 @@ class PlanningAgent:
             )
             if not fallback_only:
                 break
-            await self._run(
+            _, messages = await self._run(
                 "planning",
                 "Reminder: no real plan milestones have been registered via update_task_state yet. "
                 "Call update_task_state with update.plan (each entry needs a title/name/milestone "
                 "plus verification/evidence/exit_condition) from recorded requirements. "
                 "Inspect the previous tool result and satisfy any ignored-record warning before "
                 "rereading evidence.",
+                messages=messages,
             )
+        self._retain_turns(messages)
         if not self.state.plan:
             self.state.plan.append(
                 PlanStep(

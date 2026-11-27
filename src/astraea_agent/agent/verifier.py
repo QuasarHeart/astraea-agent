@@ -7,6 +7,7 @@ import copy
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from typing import Any
 
 from ..config import Settings
 from ..context import ContextBuilder, load_prompt
@@ -16,6 +17,12 @@ from ..observability import Observer
 from ..ple import TaskCancelled
 from ..runtime import BudgetExceeded
 from ..state import TaskState
+from ..structured import (
+    VERIFIER_SCHEMA,
+    StructuredOutputError,
+    extract_json_values,
+    validate_structured,
+)
 from ..tools import ToolContext, ToolDefinition, ToolExecutor, ToolRegistry
 from ..verification import ValidationIssue, format_issues
 from .loop_helpers import (
@@ -51,8 +58,19 @@ def _normalize_verdict_token(raw: str) -> bool:
 
 
 def parse_verdict(report: str) -> bool | None:
-    """Parse the verdict line; True = needs repair, None = no verdict."""
-    # Prefer an explicit JSON verdict block when present (most structured).
+    """Parse a structured verdict, then fall back to legacy text markers."""
+    candidates = extract_json_values(report)
+    for payload in reversed(candidates):
+        if not isinstance(payload, dict) or not isinstance(payload.get("verdict"), str):
+            continue
+        try:
+            validate_structured(payload, VERIFIER_SCHEMA)
+        except StructuredOutputError:
+            continue
+        return _normalize_verdict_token(payload["verdict"])
+    if candidates:
+        return None
+    # Legacy fallback for reports that only contain a verdict fragment.
     json_matches = _JSON_VERDICT_RE.findall(report)
     if json_matches:
         return _normalize_verdict_token(json_matches[-1])
@@ -112,9 +130,12 @@ class Verifier:
         self.executor = ToolExecutor(self.registry, settings, observer)
         self.prompt = load_prompt("verification")
         self.context_builder = ContextBuilder(settings, gateway.profile)
+        self.completed = False
 
     async def run(self, issues: list[ValidationIssue]) -> str:
+        self.completed = False
         if not self.settings.verification_enabled:
+            self.completed = True
             return "Verification disabled"
         self.context.budget.ensure_soft_active()
         messages = [
@@ -132,6 +153,8 @@ class Verifier:
             },
         ]
         report = ""
+        output_recoveries = 0
+        force_verdict = False
         for round_index in range(11):
             tools = self.registry.schemas() if round_index < 10 else []
             try:
@@ -142,6 +165,19 @@ class Verifier:
                     self.context.budget,
                     effort=None,
                     cancel_event=self.context.transport.cancelled,
+                    tool_choice="none" if force_verdict else None,
+                    response_format=(
+                        {
+                            "type": "json_schema",
+                            "json_schema": {
+                                "name": "verification_verdict",
+                                "strict": True,
+                                "schema": VERIFIER_SCHEMA,
+                            },
+                        }
+                        if not tools
+                        else None
+                    ),
                 )
             except BudgetExceeded:
                 break
@@ -153,15 +189,47 @@ class Verifier:
             self.context_builder.note_usage(turn.usage.input_tokens)
             if self.usage_callback is not None:
                 await self.usage_callback(turn)
-            if turn.finish_reason in {"length", "max_tokens"}:
+            if turn.finish_reason in {"reasoning_cap", "length", "max_tokens"}:
+                output_recoveries += 1
                 if turn.text:
                     messages.append({"role": "assistant", "content": turn.text})
-                report = turn.text or "Verification response truncated by output-token limit"
-                break
+                if output_recoveries >= self.settings.max_consecutive_output_recoveries:
+                    report = (
+                        "Verification incomplete: consecutive reasoning/output limits reached"
+                    )
+                    self.observer.audit_event(
+                        "verification.output_recovery_limit",
+                        reason=turn.finish_reason,
+                        recoveries=output_recoveries,
+                    )
+                    break
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[Verification pause] Keep the configured reasoning intensity "
+                            "unchanged. Stop deliberating and return a concise verdict now: "
+                            "PASS, FAIL, or NEEDS_REPAIR, followed only by decisive findings. "
+                            "Do not start another broad investigation."
+                        ),
+                    }
+                )
+                self.observer.audit_event(
+                    "verification.output_recovery",
+                    reason=turn.finish_reason,
+                    recoveries=output_recoveries,
+                )
+                force_verdict = True
+                continue
             append_assistant_turn(messages, turn)
             if not turn.tool_calls:
                 report = turn.text
+                if parse_verdict(report) is None:
+                    report = await self._repair_verdict(messages, report)
+                self.completed = True
                 break
+            output_recoveries = 0
+            force_verdict = False
             if round_index == 10:
                 report = turn.text
                 break
@@ -177,3 +245,55 @@ class Verifier:
                     f"At most {MAX_TOOL_CALLS_PER_TURN} tool calls/turn; batch your calls",
                 )
         return report or "Verification produced no verdict"
+
+    async def _repair_verdict(self, messages: list[dict[str, Any]], report: str) -> str:
+        repair_messages = copy.deepcopy(messages)
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "verification_verdict",
+                "strict": True,
+                "schema": VERIFIER_SCHEMA,
+            },
+        }
+        latest = report
+        for attempt in range(self.settings.max_structured_repairs):
+            repair_messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "Previous verification response had no parseable verdict. Return only "
+                        "JSON matching the required schema: verdict, summary, findings. "
+                        "Do not emit tool-call XML, Markdown, or prose outside the JSON."
+                    ),
+                }
+            )
+            try:
+                turn = await self.gateway.call(
+                    repair_messages,
+                    [],
+                    self.context.budget,
+                    effort=None,
+                    cancel_event=self.context.transport.cancelled,
+                    response_format=response_format,
+                )
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                self.observer.audit_event(
+                    "verification.verdict_repair_failed",
+                    attempt=attempt + 1,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+                return latest
+            self.context_builder.note_usage(turn.usage.input_tokens)
+            if self.usage_callback is not None:
+                await self.usage_callback(turn)
+            if turn.tool_calls:
+                return latest
+            latest = turn.text
+            if parse_verdict(latest) is not None:
+                self.observer.audit_event("verification.verdict_repaired", attempt=attempt + 1)
+                return latest
+            repair_messages.append({"role": "assistant", "content": latest})
+        return latest

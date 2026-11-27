@@ -13,6 +13,7 @@ from ..mcp import MCPToolCallError
 from ..observability import Observer
 from ..ple import TaskCancelled
 from ..runtime import BudgetExceeded
+from ..structured import StructuredOutputError, normalize_optional_nulls, schema_error_details
 from .registry import ToolContext, ToolRegistry
 
 
@@ -50,7 +51,9 @@ class ToolExecutor:
         metadata: dict[str, Any] = {}
         try:
             context.tool_budget.consume()
-            arguments = dict(call.arguments)
+            arguments, omitted_optional_nulls = normalize_optional_nulls(
+                dict(call.arguments), tool.schema
+            )
             # Dynamically registered MCP definitions carry the remote tool's exact
             # schema; enforce it locally before any HTTP side effect.
             validate(arguments, tool.schema)
@@ -65,6 +68,11 @@ class ToolExecutor:
                     content, metadata = await tool.handler(arguments, context)
             else:
                 content, metadata = await tool.handler(arguments, context)
+            if omitted_optional_nulls:
+                metadata = {
+                    **metadata,
+                    "optional_nulls_omitted": omitted_optional_nulls,
+                }
             raw_content = content
             if len(content) > self.settings.max_tool_output_chars:
                 limit = self.settings.max_tool_output_chars
@@ -104,8 +112,21 @@ class ToolExecutor:
             )
             raise
         except ValidationError as exc:
-            content = f"Invalid tool arguments: {exc.message}"
-            error_name = "ValidationError"
+            details = schema_error_details(exc)
+            content = (
+                f"INVALID_TOOL_ARGUMENTS [{details['error_category']}]: {exc.message} "
+                f"(path={details['schema_path']}). Correct the indicated field and retry."
+            )
+            metadata = details
+            error_name = "SCHEMA_VALIDATION"
+        except StructuredOutputError as exc:
+            content = f"INVALID_STRUCTURED_INPUT [{exc.category}]: {exc}"
+            metadata = {
+                "error_category": exc.category,
+                "schema_path": exc.path or "<root>",
+                "retryable": True,
+            }
+            error_name = exc.category
         except MCPToolCallError as exc:
             content = f"Tool execution failed: {type(exc).__name__}: {exc}"
             error_name = type(exc).__name__

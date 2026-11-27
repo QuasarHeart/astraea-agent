@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from astraea_agent.agent.planning import PlanningAgent
@@ -148,3 +150,95 @@ async def test_planning_gate_retries_then_falls_back_when_state_never_written() 
     )
     assert len(state.plan) == 1
     assert state.plan[0].title == "Analyze inputs and produce deliverables"
+
+
+@pytest.mark.asyncio
+async def test_contract_gate_retry_reuses_previous_tool_history() -> None:
+    transport = FakeTransport()
+    observer = Observer()
+    settings = Settings()
+    state = TaskState(
+        session="s-history",
+        workdir="/app",
+        instruction="完成工程报告",
+        contract=TaskContract(goal="完成工程报告"),
+    )
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(id="read-1", name="read_file", arguments={"path": "input.txt"})
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="证据已读取，但尚未写状态", finish_reason="stop"),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="req-state",
+                        name="update_task_state",
+                        arguments={
+                            "update": {
+                                "requirements": [
+                                    {
+                                        "title": "报告要求",
+                                        "statement": "提交工程报告",
+                                        "source": "/app/input.txt",
+                                    }
+                                ]
+                            }
+                        },
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="plan-state",
+                        name="update_task_state",
+                        arguments={
+                            "update": {
+                                "plan": [
+                                    {"title": "整理报告", "verification": "检查报告内容"}
+                                ]
+                            }
+                        },
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=settings,
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+    )
+
+    async def usage(_: ModelTurn) -> None:
+        return None
+
+    planner = PlanningAgent(state, gateway, build_registry(), context, settings, observer, usage)
+    await planner.build_contract()
+    await planner.build_plan()
+
+    retry_messages = client.calls[2]["messages"]
+    serialized = json.dumps(retry_messages, ensure_ascii=False)
+    assert "engineering input" in serialized
+    assert "read-1" in serialized
+    assert "no actual requirements" in retry_messages[-1]["content"]
+    assert len(client.calls) == 4
+    read_requests = [
+        request
+        for request in transport.requests
+        if request.get("type") == "read_file" and request.get("path") == "/app/input.txt"
+    ]
+    assert len(read_requests) == 1

@@ -20,7 +20,12 @@
 - `0 < context_soft_ratio < context_emergency_ratio <= 1`；
 - `0 < context_target_ratio < context_soft_ratio`；
 - `max_inflight_requests <= 8`；
-- `reasoning_char_cap >= 0`，0 表示禁用隐藏推理字符上限。
+- `reasoning_char_cap >= 0`，0 表示禁用隐藏推理字符上限；
+- `reasoning_time_cap_sec >= 0`，0 表示禁用推理耗时上限；
+- `max_consecutive_output_recoveries >= 1`；
+- `read_cache_max_entries` / `read_cache_max_chars` 必须为正数；
+- `structured_output_mode` 必须是 `auto`、`strict` 或 `off`；
+- `max_structured_repairs` 必须在 0～3 之间。
 
 不满足直接抛错，不让坏配置跑起来。
 
@@ -31,19 +36,30 @@
 | `max_model_calls` | 400 | 模型调用上限 |
 | `max_tool_calls` | 1200 | 工具调用上限 |
 | `max_repair_rounds` | 2 | repair 轮次上限 |
-| `max_no_progress_turns` | 12 | 无进展检测阈值 |
+| `max_no_progress_turns` | 12 | 有效 TaskState 无进展检测阈值 |
+| `max_consecutive_output_recoveries` | 3 | 连续 reasoning/length 恢复上限 |
 | `model_call_timeout_sec` | 900 | 模型调用超时 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
+| `reasoning_time_cap_sec` | 900 | 首个可见输出/隐藏推理 episode 耗时上限；0 禁用 |
 | `summary_timeout_sec` | 120 | 摘要超时 |
-| `max_output_tokens` | 32768 | 输出上限默认值 |
-| `reasoning_char_cap` | 60000 | 无可见文本/工具调用时，单次模型流的隐藏推理字符上限；0 禁用 |
+| `max_output_tokens` | 65536 | 输出上限默认值，所有模型画像统一遵守 |
+| `reasoning_char_cap` | 120000 | 单次模型流的隐藏推理字符上限；0 禁用 |
+| `read_cache_max_entries` / `read_cache_max_chars` | 64 / 32000000 | 任务本地读取缓存上限 |
 | `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
-| `max_read_concurrency` | 4 | 读工具并发 |
+| `max_read_concurrency` | 6 | 读工具并发 |
 | `max_tool_output_chars` | 131072 | 工具输出上限 |
 | `max_final_message_chars` | 131072 | 最终消息上限 |
-| `reasoning_effort` | `""`（空=跟随模型默认） | 全局推理强度覆盖（设非空值时覆盖 requirements/plan/execute/verify 全阶段） |
+| `reasoning_effort` | `""`（空=不发送参数） | 唯一推理强度来源；本地测试由 harness-ui 设置，非空值覆盖 requirements/plan/execute/verify 全阶段 |
+| `structured_output_mode` | auto | Strict tool calling / JSON Schema 输出模式；auto 不支持时自动降级 |
+| `max_structured_repairs` | 2 | Skill Review / Verifier 结构化输出最大修复次数 |
 | `verification_enabled` | true | 是否跑独立验证 |
 | `audit_enabled` | false | 是否开完整审计（`ASTRAEA_AUDIT`） |
+
+### 2.1 harness-ui 本地运行参数
+
+本地 `harness-ui` 每次启动 run 时，从界面读取模型名、Base URL、API Key、`reasoning_effort` 和 `structured_output_mode`，写入仅存在于内存的临时环境变量。一次 run 内这些值固定，不在阶段切换时改变。
+
+推理时间/字符上限、模型调用超时、输出预算等仍由 `config/default.toml` 加载，UI 当前不覆盖它们。API Key 不写浏览器 localStorage，也不写入运行配置。
 
 模型侧 env：
 
@@ -52,7 +68,7 @@
 | `ASTRAEA_MODEL_NAME` / `MODEL_NAME` | 模型名（决定画像和 token 记账） |
 | `MODEL_BASE_URL` / `OPENAI_BASE_URL` | endpoint |
 | `MODEL_API_KEY` / `OPENAI_API_KEY` | 密钥 |
-| `ASTRAEA_MAX_CONTEXT_TOKENS` / `ASTRAEA_MAX_OUTPUT_TOKENS` | openai-compatible / 未知模型的上下文/输出覆盖 |
+| `ASTRAEA_MAX_CONTEXT_TOKENS` / `ASTRAEA_MAX_OUTPUT_TOKENS` | 上下文/输出覆盖；输出覆盖对所有模型画像生效，并与模型 ceiling 取最小值 |
 
 凭据只从 env 读取，不要写入仓库、文档或日志。
 
@@ -73,6 +89,8 @@ python -m compileall -q src
 git diff --check
 ```
 
+本机 kaggle 开发环境使用 `conda run -n kaggle ...` 执行上述检查。
+
 其中 `tests/architecture/test_prompt_surface.py` 是 prompt 与工具 schema 的护栏：改工具或改 prompt 必须同步更新 fixture，否则架构测试会失败。重生成 fixture 时用：
 
 ```bash
@@ -86,6 +104,9 @@ PYTHONPATH=src python tests/architecture/test_prompt_surface.py --render
 - `scripts/check_local.sh`：本地检查入口；
 - `scripts/diagnose_run.py`：对已有 run 目录做诊断（轮次/工具分布/缓存/截断/交付漂移）；
 - `scripts/audit_view.py`：浏览审计日志。
+- `../harness-ui/README.md`：无 Docker 的本地测试台、三栏 AI IDE 时间线和本地沙箱说明。
+
+本地沙箱会把 `python3` 指向 kaggle conda 环境，因此可能包含官方任务镜像没有的包（例如 `ifcopenshell`）。原始任务声称“工作区没有 BIM 库”时，本地行为不等于官方容器行为；涉及环境依赖的结论必须在干净任务镜像中复核。
 
 ## 6. 变更节奏建议
 

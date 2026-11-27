@@ -16,6 +16,7 @@ from ..contracts import ModelTurn, ModelUsage, ToolCall
 from ..observability import Observer
 from ..ple import TaskCancelled
 from ..runtime import Budget, BudgetExceeded
+from ..structured import strictify_tool_schema
 from .profiles import ModelProfile
 
 
@@ -80,6 +81,9 @@ class ModelGateway:
         )
         self._model_calls = 0
         self._no_reasoning_effort = False
+        self._unsupported_tool_choices: set[str] = set()
+        self._strict_tools_unsupported = False
+        self._response_format_unsupported = False
         self._no_vision = False
 
     def _marked_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -174,6 +178,12 @@ class ModelGateway:
             "top_p",
             "thinking",
             "cache_control",
+            "strict",
+            "response_format",
+            "json_schema",
+            "invalid schema",
+            "additionalproperties",
+            "required field",
         )
         return any(marker in text for marker in markers)
 
@@ -260,6 +270,8 @@ class ModelGateway:
         budget: Budget,
         effort: str | None = None,
         cancel_event: asyncio.Event | None = None,
+        tool_choice: str | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> ModelTurn:
         budget.ensure_active()
         self._model_calls += 1
@@ -281,6 +293,8 @@ class ModelGateway:
                     tools,
                     remaining,
                     effort or self.profile.default_effort,
+                    tool_choice,
+                    response_format,
                 )
             )
             cancel_task = (
@@ -341,18 +355,55 @@ class ModelGateway:
                         error=str(exc)[:800],
                     )
                     text = str(exc).lower()
+                    handled = False
+                    if (
+                        self.settings.structured_output_mode == "auto"
+                        and any(
+                            marker in text
+                            for marker in (
+                                "strict",
+                                "invalid schema",
+                                "additionalproperties",
+                                "required field",
+                            )
+                        )
+                        and not self._strict_tools_unsupported
+                    ):
+                        self._strict_tools_unsupported = True
+                        handled = True
+                        self.observer.audit_event(
+                            "model.strict_fallback", model=self.model, error=str(exc)[:800]
+                        )
+                    if (
+                        self.settings.structured_output_mode == "auto"
+                        and any(marker in text for marker in ("response_format", "json_schema"))
+                        and not self._response_format_unsupported
+                    ):
+                        self._response_format_unsupported = True
+                        handled = True
+                        self.observer.audit_event(
+                            "model.response_format_fallback",
+                            model=self.model,
+                            error=str(exc)[:800],
+                        )
                     if any(marker in text for marker in ("reasoning", "thinking")):
                         self._no_reasoning_effort = True
+                        handled = True
+                    if "tool_choice" in text and tool_choice:
+                        self._unsupported_tool_choices.add(tool_choice)
+                        handled = True
                     if any(marker in text for marker in ("image", "vision")):
                         self._no_vision = True
                         if request_messages is messages:
                             request_messages = _strip_images(messages)
                         else:
                             request_messages = _strip_images(request_messages)
-                    # If neither flag matched, still drop reasoning effort as a
-                    # safe degradation for unknown 400s mentioning verbosity.
-                    if not self._no_reasoning_effort and not self._no_vision:
-                        self._no_reasoning_effort = True
+                        handled = True
+                    # Never silently drop the configured reasoning effort for
+                    # an unrelated parameter error. Explicit reasoning-parameter
+                    # incompatibility is the only effort fallback.
+                    if not handled:
+                        raise
                     continue
                 if isinstance(exc, ModelProtocolError) and attempt < 2 and remaining > 0:
                     # Length-truncated tool JSON is not a format error to retry
@@ -439,12 +490,41 @@ class ModelGateway:
                     await asyncio.gather(cancel_task, return_exceptions=True)
         raise RuntimeError("Model retry logic did not complete")
 
+    def _reasoning_cap_turn(
+        self,
+        usage: ModelUsage,
+        reasoning_chars: int,
+        trigger: str,
+        text: str = "",
+    ) -> ModelTurn:
+        self.observer.audit_event(
+            "model.reasoning_cap",
+            model=self.model,
+            reasoning_chars=reasoning_chars,
+            reasoning_cap=self.settings.reasoning_char_cap,
+            trigger=trigger,
+        )
+        turn = ModelTurn(
+            text=text,
+            tool_calls=[],
+            finish_reason="reasoning_cap",
+            usage=usage,
+        )
+        self.observer.audit_event(
+            "model.response",
+            model=self.model,
+            response=turn.model_dump(),
+        )
+        return turn
+
     async def _call_once(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         timeout: float,
         effort: str,
+        tool_choice: str | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> ModelTurn:
         kwargs: dict[str, Any] = {
             "model": self.model,
@@ -453,16 +533,57 @@ class ModelGateway:
             "stream_options": {"include_usage": True},
             "max_tokens": self.profile.effective_max_output_tokens,
         }
-        if self.profile.supports_reasoning_effort and not self._no_reasoning_effort:
+        if (
+            self.profile.supports_reasoning_effort
+            and effort
+            and not self._no_reasoning_effort
+        ):
             kwargs["reasoning_effort"] = effort
+        strict_tools = (
+            self.settings.structured_output_mode != "off"
+            and not self._strict_tools_unsupported
+        )
+        strict_skipped: list[str] = []
         if tools:
-            kwargs["tools"] = tools
+            request_tools = copy.deepcopy(tools)
+            if strict_tools:
+                for tool in request_tools:
+                    function = tool.get("function")
+                    if not isinstance(function, dict):
+                        continue
+                    name = str(function.get("name", "unknown"))
+                    strict_schema = strictify_tool_schema(function.get("parameters", {}))
+                    if strict_schema is None:
+                        if self.settings.structured_output_mode == "strict":
+                            raise ValueError(
+                                f"Force Strict cannot represent tool schema safely: {name}"
+                            )
+                        strict_skipped.append(name)
+                        continue
+                    function["parameters"] = strict_schema
+                    function["strict"] = True
+            kwargs["tools"] = request_tools
+            if tool_choice and tool_choice not in self._unsupported_tool_choices:
+                kwargs["tool_choice"] = tool_choice
+        if (
+            response_format
+            and self.settings.structured_output_mode != "off"
+            and not self._response_format_unsupported
+        ):
+            kwargs["response_format"] = response_format
         self.observer.audit_event(
             "model.request",
             model=self.model,
             timeout_sec=timeout,
+            structured_output_mode=self.settings.structured_output_mode,
+            strict_tools=strict_tools,
+            strict_tools_skipped=strict_skipped,
+            response_format_enabled="response_format" in kwargs,
             request=kwargs,
         )
+        loop = asyncio.get_running_loop()
+        call_started_at = loop.time()
+        reasoning_started_at: float | None = None
         async with asyncio.timeout(timeout):
             stream = await self.client.chat.completions.create(**kwargs)
             text_parts: list[str] = []
@@ -472,13 +593,54 @@ class ModelGateway:
             reasoning_chars = 0
             try:
                 while True:
+                    now = loop.time()
+                    wait_timeout: float = self.settings.stream_idle_timeout_sec
+                    time_cap = self.settings.reasoning_time_cap_sec
+                    if time_cap > 0 and not tool_parts:
+                        if not text_parts:
+                            first_output_remaining = time_cap - (now - call_started_at)
+                            if first_output_remaining <= 0:
+                                return self._reasoning_cap_turn(
+                                    usage,
+                                    reasoning_chars,
+                                    "first_output_timeout",
+                                    "".join(text_parts),
+                                )
+                            wait_timeout = min(wait_timeout, first_output_remaining)
+                        if reasoning_started_at is not None:
+                            reasoning_remaining = time_cap - (now - reasoning_started_at)
+                            if reasoning_remaining <= 0:
+                                return self._reasoning_cap_turn(
+                                    usage,
+                                    reasoning_chars,
+                                    "reasoning_timeout",
+                                    "".join(text_parts),
+                                )
+                            wait_timeout = min(wait_timeout, reasoning_remaining)
                     try:
                         chunk = await asyncio.wait_for(
                             stream.__anext__(),
-                            timeout=self.settings.stream_idle_timeout_sec,
+                            timeout=wait_timeout,
                         )
                     except StopAsyncIteration:
                         break
+                    except TimeoutError:
+                        now = loop.time()
+                        first_output_hit = (
+                            not text_parts and now - call_started_at >= time_cap
+                        )
+                        reasoning_hit = (
+                            reasoning_started_at is not None
+                            and now - reasoning_started_at >= time_cap
+                        )
+                        if time_cap > 0 and not tool_parts and (first_output_hit or reasoning_hit):
+                            trigger = (
+                                "reasoning_timeout" if reasoning_hit else "first_output_timeout"
+                            )
+                            return self._reasoning_cap_turn(
+                                usage, reasoning_chars, trigger, "".join(text_parts)
+                            )
+                        raise
                     if self.settings.audit_raw_stream:
                         self.observer.audit_event("model.stream_chunk", chunk=jsonable(chunk))
                     chunk_usage = _field(chunk, "usage")
@@ -499,49 +661,15 @@ class ModelGateway:
                         for reasoning_name in ("reasoning_content", "thinking", "reasoning"):
                             reasoning_delta = _field(delta, reasoning_name)
                             if isinstance(reasoning_delta, str) and reasoning_delta:
+                                if reasoning_started_at is None:
+                                    reasoning_started_at = loop.time()
                                 reasoning_chars += len(reasoning_delta)
                         content = _field(delta, "content")
                         if content:
                             text_parts.append(content)
-                        # Soft reasoning cap (IDE TodoWrite idea): if hidden
-                        # reasoning grows past the cap with no visible output
-                        # and no tool call yet, pause the stream early so the
-                        # loop can nudge "emit a tool now" instead of burning
-                        # the whole call timeout on pure thought. This does
-                        # NOT truncate max_tokens; it only switches the turn
-                        # into a planning pause (finish_reason=reasoning_cap).
-                        reasoning_cap = self.settings.reasoning_char_cap
-                        if (
-                            reasoning_cap > 0
-                            and reasoning_chars >= reasoning_cap
-                            and not text_parts
-                            and not tool_parts
-                            and not finish_reason
-                        ):
-                            try:
-                                close_fn = _field(stream, "close")
-                                if close_fn is not None:
-                                    await close_fn()
-                            finally:
-                                pass
-                            self.observer.audit_event(
-                                "model.reasoning_cap",
-                                model=self.model,
-                                reasoning_chars=reasoning_chars,
-                                reasoning_cap=reasoning_cap,
-                            )
-                            _cap_turn = ModelTurn(
-                                text="",
-                                tool_calls=[],
-                                finish_reason="reasoning_cap",
-                                usage=usage,
-                            )
-                            self.observer.audit_event(
-                                "model.response",
-                                model=self.model,
-                                response=_cap_turn.model_dump(),
-                            )
-                            return _cap_turn
+                            # Visible output ends the current hidden-reasoning
+                            # episode. Later reasoning chunks start a fresh timer.
+                            reasoning_started_at = None
                         for item in _field(delta, "tool_calls", []) or []:
                             index = int(_field(item, "index", 0))
                             part = tool_parts.setdefault(
@@ -557,6 +685,28 @@ class ModelGateway:
                                     part["arguments"] += _field(function, "arguments")
                         if _field(choice, "finish_reason"):
                             finish_reason = _field(choice, "finish_reason")
+                        reasoning_cap = self.settings.reasoning_char_cap
+                        time_cap = self.settings.reasoning_time_cap_sec
+                        now = loop.time()
+                        char_cap_hit = reasoning_cap > 0 and reasoning_chars >= reasoning_cap
+                        time_cap_hit = time_cap > 0 and (
+                            (not text_parts and now - call_started_at >= time_cap)
+                            or (
+                                reasoning_started_at is not None
+                                and now - reasoning_started_at >= time_cap
+                            )
+                        )
+                        if not tool_parts and not finish_reason and (char_cap_hit or time_cap_hit):
+                            trigger = (
+                                "reasoning_chars"
+                                if char_cap_hit
+                                else "reasoning_timeout"
+                                if reasoning_started_at is not None
+                                else "first_output_timeout"
+                            )
+                            return self._reasoning_cap_turn(
+                                usage, reasoning_chars, trigger, "".join(text_parts)
+                            )
             finally:
                 close = _field(stream, "close")
                 if close is not None:

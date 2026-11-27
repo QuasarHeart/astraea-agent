@@ -8,7 +8,7 @@
 
 1. 从任务信封构造 `TaskState`，并把原始指令放入 `archive`。
 2. 创建 `Budget`（任务硬截止 + 软截止）、`TaskKernel`、`ModelGateway`、`ContextBuilder`。
-3. 构建工具注册表和 `ToolContext`，其中包含 MCP 客户端、路径策略、执行超时、读并发信号量。
+3. 构建工具注册表和 `ToolContext`，其中包含 MCP 客户端、路径策略、执行超时、工具预算、读并发信号量、任务本地读缓存和写锁。
 4. 创建任务本地临时目录：`TaskBriefStore` 和 `TaskSkillStore`（后者位于 brief 目录下的 `skill.md`）。
 
 此时的 `TaskState.archive` 只保留不可变的任务指令；真正的大型工作区地图不会钉在每一次后续请求里，而是先提供给需求分析阶段。
@@ -53,7 +53,7 @@ RECEIVED → SURVEY → REQUIREMENTS → PLAN → EXECUTE → VERIFY → PACKAGE
 
 - 输入是原始指令、Bootstrap 工作区地图、仓库线索和当前状态摘要；
 - 模型用 `update_task_state` 记录 deliverables、requirements、standards、constraints、evidence；
-- 门禁重试：写完至少一条真实需求后才算满足条件；如果模型只读了证据却没调用 `update_task_state`，运行时会继续提示登记，并最多重试两次；仍没写上的才落入运行时回退（至少加入任务目标本身和泛化交付项）。
+- 门禁重试：写完至少一条真实需求后才算满足条件；如果模型只读了证据却没调用 `update_task_state`，运行时会继续提示登记，并最多重试两次；重试复用同一份消息历史，上一轮 tool call/result 不会丢失；仍没写上的才落入运行时回退（至少加入任务目标本身和泛化交付项）。
 
 计划阶段：
 
@@ -62,16 +62,25 @@ RECEIVED → SURVEY → REQUIREMENTS → PLAN → EXECUTE → VERIFY → PACKAGE
 
 两个阶段每轮最多 6 次模型往返；只要本阶段出现过一次 `update_task_state` 就提前停下，避免在建模阶段反复打转。只读不写的轮次会收到一次明确的登记提醒，避免下一阶段因状态为空而重复读取。
 
+Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做有界恢复：保留已有消息历史，下一轮要求立即调用工具，连续达到 `max_consecutive_output_recoveries=3` 后记录 `planning.output_recovery_limit` 并结束本阶段扩张。恢复不降低 `reasoning_effort`。
+
+### 4.1 轮次定义
+
+- **模型轮次**：一次 `gateway.call()` 到 `model.response`，包含该次生成的文本、reasoning 或 tool calls。
+- **工具轮次**：一个模型轮次实际执行了一批工具调用；同一批里的多个工具仍算 1 个工具轮次。
+- **Repair 轮次**：一次完整 `_repair()` 执行循环加随后一次完整 `_verify()`，不等于一次模型回复。
+- **Verifier 内部轮次**：独立验证器自己的模型/工具迭代，最多 11 轮，与主执行轮次分开计数。
+
 ## 5. 主执行循环
 
 主执行循环是单连续时间线，不做子代理交接。关键机制：
 
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。
 - 工具结果追加到 `state.archive`；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。
-- `length` / `max_tokens` / `reasoning_cap` 是可恢复中断：注入 runtime notice 提示分片写文件或改用脚本，不要直接退出。
+- `length` / `max_tokens` / `reasoning_cap` 是有界恢复：注入 runtime notice，并在下一轮用 `tool_choice=required` 要求立即调用工具；连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。
 - 第 35 个模型调用后，如果还没有任何交付物落盘，只发一次早期基线提醒。
-- 精确重复失败会触发循环检测；长期无进展（默认 12 轮）会停止扩张并整理已有结果。
+- 精确重复失败会触发循环检测；无进展指纹由 `TaskState.prompt_summary()`、交付物路径/状态/大小/SHA-256、证据来源/哈希/完整性标记共同计算，不再把模型调用次数或成功读取次数当作进展。默认连续 12 轮无有效状态变化会停止扩张并整理已有结果。
 - 每 10 个主执行工具轮次，调度一次异步技能审查；审查只读深拷贝，失败不影响主循环。
 
 预算边界：`max_model_calls=400`、`max_tool_calls=1200`。感觉排不完时，循环返回现有结果并收尾，而不是无限追加。

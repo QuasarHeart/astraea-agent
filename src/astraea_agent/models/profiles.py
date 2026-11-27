@@ -12,7 +12,7 @@ from ..config import Settings
 class ModelProfile:
     max_context_tokens: int = 131_072
     max_output_tokens: int = 32_768
-    default_effort: str = "high"
+    default_effort: str = ""
     explicit_cache: bool = False
     # Only send reasoning_effort for models whose official docs explicitly support it,
     # Avoid 400s from unknown parameters on Gemma/Llama-style models.
@@ -37,9 +37,13 @@ def _env_int(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
-def _resolve_effort(settings: Settings, fallback: str) -> str:
-    configured = settings.reasoning_effort.strip()
-    return configured or fallback
+def _resolve_effort(settings: Settings) -> str:
+    return settings.reasoning_effort.strip()
+
+
+def _output_budget(settings: Settings, ceiling: int) -> int:
+    configured = _env_int("ASTRAEA_MAX_OUTPUT_TOKENS", settings.max_output_tokens)
+    return max(1, min(configured, ceiling))
 
 
 def profile_for(model_name: str, settings: Settings) -> ModelProfile:
@@ -47,8 +51,8 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     if "claude" in name:
         return ModelProfile(
             max_context_tokens=200_000,
-            max_output_tokens=32_000,
-            default_effort=_resolve_effort(settings, "max"),
+            max_output_tokens=_output_budget(settings, 64_000),
+            default_effort=_resolve_effort(settings),
             explicit_cache=True,
             supports_reasoning_effort=True,
             supports_vision=True,
@@ -57,8 +61,8 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     if "gemini-4-argon" in name:
         return ModelProfile(
             max_context_tokens=1_048_576,
-            max_output_tokens=65_536,
-            default_effort=_resolve_effort(settings, "high"),
+            max_output_tokens=_output_budget(settings, 65_536),
+            default_effort=_resolve_effort(settings),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -66,8 +70,8 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     if "gemini-4" in name or "gemini-3" in name or "gemini" in name:
         return ModelProfile(
             max_context_tokens=1_048_576,
-            max_output_tokens=65_536,
-            default_effort=_resolve_effort(settings, "high"),
+            max_output_tokens=_output_budget(settings, 65_536),
+            default_effort=_resolve_effort(settings),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -75,8 +79,8 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     if "gpt-oss" in name:
         return ModelProfile(
             max_context_tokens=131_072,
-            max_output_tokens=32_768,
-            default_effort=_resolve_effort(settings, "high"),
+            max_output_tokens=_output_budget(settings, 32_768),
+            default_effort=_resolve_effort(settings),
             supports_reasoning_effort=True,
             supports_vision=False,
             max_output_ceiling=32_768,
@@ -84,13 +88,13 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     if "deepseek" in name:
         # Server-reported for deepseek-flash (DeepSeek-V4.1-Flash):
         # context_window=1048576, max_output_tokens=393216,
-        # effort supported levels low/high/max (default high).
+        # effort supported levels low/high/max; the caller supplies the level.
         # Context is opened to the full window; output is capped at 65536
         # per turn (well below the 393k ceiling) to bound cost/latency.
         return ModelProfile(
             max_context_tokens=1_048_576,
-            max_output_tokens=65_536,
-            default_effort=_resolve_effort(settings, "high"),
+            max_output_tokens=_output_budget(settings, 65_536),
+            default_effort=_resolve_effort(settings),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -100,8 +104,8 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         # the full context and raise per-turn output to the 65k ceiling.
         return ModelProfile(
             max_context_tokens=1_048_576,
-            max_output_tokens=65_536,
-            default_effort=_resolve_effort(settings, "high"),
+            max_output_tokens=_output_budget(settings, 65_536),
+            default_effort=_resolve_effort(settings),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -109,8 +113,8 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     if "llama-4" in name or "llama" in name:
         return ModelProfile(
             max_context_tokens=131_072,
-            max_output_tokens=32_768,
-            default_effort=_resolve_effort(settings, "high"),
+            max_output_tokens=_output_budget(settings, 32_768),
+            default_effort=_resolve_effort(settings),
             supports_reasoning_effort=False,
             supports_vision=True,
             max_output_ceiling=32_768,
@@ -118,19 +122,19 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     if "gemma-4" in name or "gemma" in name:
         return ModelProfile(
             max_context_tokens=131_072,
-            max_output_tokens=32_768,
-            default_effort=_resolve_effort(settings, "high"),
+            max_output_tokens=_output_budget(settings, 32_768),
+            default_effort=_resolve_effort(settings),
             supports_reasoning_effort=False,
             supports_vision=True,
             max_output_ceiling=32_768,
         )
     if "openai-compatible" in name or "compatible" in name:
         ctx = _env_int("ASTRAEA_MAX_CONTEXT_TOKENS", 131_072)
-        out = _env_int("ASTRAEA_MAX_OUTPUT_TOKENS", settings.max_output_tokens)
+        out = _output_budget(settings, 65_536)
         return ModelProfile(
             max_context_tokens=ctx,
             max_output_tokens=out,
-            default_effort=_resolve_effort(settings, "high"),
+            default_effort=_resolve_effort(settings),
             supports_reasoning_effort=True,
             supports_vision=True,
             max_output_ceiling=65_536,
@@ -139,11 +143,11 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
     # Default to the same ceiling as the largest first-party profiles so an
     # unknown hosted model is never needlessly cramped.
     ctx = _env_int("ASTRAEA_MAX_CONTEXT_TOKENS", 1_048_576)
-    out = _env_int("ASTRAEA_MAX_OUTPUT_TOKENS", max(settings.max_output_tokens, 65_536))
+    out = _output_budget(settings, 65_536)
     return ModelProfile(
         max_context_tokens=ctx,
         max_output_tokens=out,
-        default_effort=_resolve_effort(settings, "high"),
+        default_effort=_resolve_effort(settings),
         supports_reasoning_effort=True,
         supports_vision=True,
         max_output_ceiling=65_536,

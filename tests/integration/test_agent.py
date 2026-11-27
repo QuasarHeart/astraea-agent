@@ -84,7 +84,14 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
         ),
         ModelTurn(text="已生成工程报告并完成文件检查。", finish_reason="stop"),
         ModelTurn(
-            text='独立验证通过：报告存在且包含计算结果。\n{"verdict": "PASS"}',
+            text=json.dumps(
+                {
+                    "verdict": "PASS",
+                    "summary": "报告存在且包含计算结果。",
+                    "findings": [],
+                },
+                ensure_ascii=False,
+            ),
             finish_reason="stop",
         ),
     ]
@@ -106,7 +113,7 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert runner.kernel.phase == Phase.DONE
     assert transport.files["/app/report.md"].decode().startswith("# 工程报告")
     assert runner.state.deliveries["/app/report.md"].status == "packaged"
-    assert "独立验证通过" in summary
+    assert "报告存在且包含计算结果" in summary
     assert len(client.calls) == 5
     assert "task contract" in client.calls[0]["messages"][1]["content"]
     assert "bounded, evidence-led plan" in client.calls[1]["messages"][1]["content"]
@@ -182,7 +189,12 @@ async def test_agent_runner_honors_gateway_effort_across_all_phases(monkeypatch)
             finish_reason="tool_calls",
         ),
         ModelTurn(text="完成", finish_reason="stop"),
-        ModelTurn(text='通过\n{"verdict": "PASS"}', finish_reason="stop"),
+        ModelTurn(
+            text=json.dumps(
+                {"verdict": "PASS", "summary": "通过", "findings": []}
+            ),
+            finish_reason="stop",
+        ),
     ]
     client = ScriptedModelClient(turns)
     settings = Settings(verification_enabled=True, max_repair_rounds=0, reasoning_effort="low")

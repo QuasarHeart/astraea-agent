@@ -111,8 +111,9 @@ system（policy.md + tools.md）
 - 没有任何工具 schema（`tools=[]`），只能输出 JSON；
 - `write_file` / `edit_file` 的参数在副本里被替换为占位符；
 - 密钥、Bearer token、邮箱、私钥等模式被额外正则脱敏；
-- 输出必须符合 `{"skills": [...]}` 结构且不能含工具调用，否则整轮作废；
-- 审查用独立的 `ModelGateway` 和 `Budget(None)`，有 30 秒上限，超时跳过；
+- 请求使用 `response_format=json_schema`，输出还必须通过 `SKILL_REVIEW_SCHEMA` 完整校验；
+- JSON 解析或 Schema 失败时，最多进行 `max_structured_repairs` 次无工具 reformat retry；仍失败则整轮作废；
+- 审查用独立的 `ModelGateway` 和 `Budget(None)`，首次请求与修复重试共享 30 秒总上限，超时跳过；
 - 审查用量记为 `skill_review.usage` 事件，不直接改主任务预算。
 
 ### 5.3 skill.md 的结构

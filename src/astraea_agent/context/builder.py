@@ -17,7 +17,7 @@ from ..state import TaskState
 try:
     import tiktoken  # type: ignore[import-not-found]
 except ImportError:
-    tiktoken = None
+    tiktoken = None  # type: ignore[assignment]
 
 
 class ContextBudgetExceeded(RuntimeError):
@@ -352,6 +352,7 @@ class ContextBuilder:
                 self._frozen_summary, ensure_ascii=False, indent=2
             )
         else:
+            assert self._frozen_summary is not None
             state_block = _delta_note(state, self._frozen_summary)
         reminder = "\n\n".join(
             [
@@ -396,6 +397,7 @@ class ContextBuilder:
             return messages
 
         compacted = copy.deepcopy(messages)
+        prefix: list[dict[str, Any]]
         if (
             persist_task_archive
             and len(compacted) >= 3
@@ -407,7 +409,7 @@ class ContextBuilder:
         else:
             # Keep system policy and the first user brief immutable, but do not
             # accidentally pin a large assistant response/tool call as a brief.
-            prefix: list[dict[str, Any]] = []
+            prefix = []
             first_user_index: int | None = None
             for index, message in enumerate(compacted):
                 if message.get("role") == "system":

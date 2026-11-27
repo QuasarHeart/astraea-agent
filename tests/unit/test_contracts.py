@@ -64,3 +64,9 @@ def test_settings_validate_thresholds(tmp_path: Path) -> None:
     invalid_reasoning_cap.write_text("reasoning_char_cap = -1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="reasoning_char_cap"):
         load_settings(invalid_reasoning_cap)
+
+
+def test_default_reasoning_caps() -> None:
+    settings = load_settings(Path(__file__).parents[2] / "config" / "default.toml")
+    assert settings.reasoning_time_cap_sec == 900
+    assert settings.reasoning_char_cap == 120_000

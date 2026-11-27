@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -38,6 +40,57 @@ class ToolBudget:
 
 
 @dataclass(slots=True)
+class CachedRead:
+    path: str
+    content: str
+    metadata: dict[str, Any]
+
+
+class ReadCache:
+    """Bounded task-local cache for identical rendered file reads."""
+
+    def __init__(self, max_entries: int = 64, max_chars: int = 32_000_000) -> None:
+        self.max_entries = max(1, max_entries)
+        self.max_chars = max(1, max_chars)
+        self._items: OrderedDict[str, CachedRead] = OrderedDict()
+        self._chars = 0
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def get(self, key: str) -> CachedRead | None:
+        item = self._items.get(key)
+        if item is None:
+            return None
+        self._items.move_to_end(key)
+        return CachedRead(item.path, item.content, copy.deepcopy(item.metadata))
+
+    def put(self, key: str, item: CachedRead) -> None:
+        weight = len(item.content)
+        if weight > self.max_chars:
+            return
+        previous = self._items.pop(key, None)
+        if previous is not None:
+            self._chars -= len(previous.content)
+        self._items[key] = CachedRead(item.path, item.content, copy.deepcopy(item.metadata))
+        self._chars += weight
+        while len(self._items) > self.max_entries or self._chars > self.max_chars:
+            _, evicted = self._items.popitem(last=False)
+            self._chars -= len(evicted.content)
+
+    def invalidate(self, path: str | None = None) -> None:
+        if path is None:
+            self._items.clear()
+            self._chars = 0
+            return
+        for key, item in tuple(self._items.items()):
+            if item.path == path:
+                self._items.pop(key, None)
+                self._chars -= len(item.content)
+
+    def lock_for(self, key: str) -> asyncio.Lock:
+        return self._locks.setdefault(key, asyncio.Lock())
+
+
+@dataclass(slots=True)
 class ToolContext:
     transport: PLETransport
     state: TaskState
@@ -55,6 +108,7 @@ class ToolContext:
     task_skills: TaskSkillStore | None = None
     tool_budget: ToolBudget = field(default_factory=lambda: ToolBudget(1200))
     read_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
+    read_cache: ReadCache = field(default_factory=ReadCache)
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 

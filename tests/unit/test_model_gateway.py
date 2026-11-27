@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -9,7 +10,7 @@ import pytest
 
 from astraea_agent.config import Settings
 from astraea_agent.contracts import ModelTurn, ToolCall
-from astraea_agent.models import IncompleteStream, ModelGateway, ModelProfile
+from astraea_agent.models import IncompleteStream, ModelGateway, ModelProfile, profile_for
 from astraea_agent.observability import Observer
 from astraea_agent.runtime import Budget
 from tests.fakes import FakeStream, ScriptedModelClient, text_chunk
@@ -128,6 +129,107 @@ async def test_reasoning_cap_uses_configured_threshold() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reasoning_cap_applies_after_visible_preamble() -> None:
+    reasoning_chunk = SimpleNamespace(
+        usage=None,
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(
+                    content=None,
+                    tool_calls=None,
+                    reasoning_content="abcd",
+                ),
+                finish_reason=None,
+            )
+        ],
+    )
+
+    class Client:
+        def __init__(self) -> None:
+            self.stream = FakeStream([text_chunk("Let me inspect the evidence."), reasoning_chunk])
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            return self.stream
+
+    client = Client()
+    gateway = ModelGateway(Settings(reasoning_char_cap=3), ModelProfile(), Observer(), client)
+    result = await gateway._call_once([], [], 60, "max")
+    assert result.finish_reason == "reasoning_cap"
+    assert result.text == "Let me inspect the evidence."
+    assert client.stream.closed is True
+
+
+@pytest.mark.asyncio
+async def test_reasoning_time_cap_does_not_interrupt_visible_output() -> None:
+    class SlowVisibleStream(FakeStream):
+        def __init__(self) -> None:
+            super().__init__(
+                [
+                    text_chunk("one "),
+                    text_chunk("two "),
+                    text_chunk("three", "stop"),
+                ]
+            )
+
+        async def __anext__(self):
+            chunk = await super().__anext__()
+            await asyncio.sleep(0.6)
+            return chunk
+
+    class Client:
+        def __init__(self) -> None:
+            self.stream = SlowVisibleStream()
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            return self.stream
+
+    settings = Settings(reasoning_time_cap_sec=1, stream_idle_timeout_sec=5)
+    gateway = ModelGateway(settings, ModelProfile(), Observer(), Client())
+    result = await gateway._call_once([], [], 5, "max")
+    assert result.finish_reason == "stop"
+    assert result.text == "one two three"
+
+
+@pytest.mark.asyncio
+async def test_reasoning_time_cap_interrupts_continuous_reasoning() -> None:
+    reasoning_chunk = SimpleNamespace(
+        usage=None,
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(
+                    content=None,
+                    tool_calls=None,
+                    reasoning_content="still thinking",
+                ),
+                finish_reason=None,
+            )
+        ],
+    )
+
+    class SlowReasoningStream(FakeStream):
+        async def __anext__(self):
+            await asyncio.sleep(2)
+            return reasoning_chunk
+
+    class Client:
+        def __init__(self) -> None:
+            self.stream = SlowReasoningStream([])
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            return self.stream
+
+    client = Client()
+    settings = Settings(reasoning_time_cap_sec=1, stream_idle_timeout_sec=5)
+    gateway = ModelGateway(settings, ModelProfile(), Observer(), client)
+    result = await gateway._call_once([], [], 5, "max")
+    assert result.finish_reason == "reasoning_cap"
+    assert client.stream.closed is True
+
+
+@pytest.mark.asyncio
 async def test_reasoning_cap_can_be_disabled() -> None:
     reasoning_chunk = SimpleNamespace(
         usage=None,
@@ -182,18 +284,325 @@ async def test_reasoning_effort_only_sent_to_supporting_profiles() -> None:
     assert captured[-1]["reasoning_effort"] == "high"
 
 
+@pytest.mark.parametrize(
+    ("model_name", "ceiling"),
+    [
+        ("claude-opus", 64_000),
+        ("gemini-3-flash", 65_536),
+        ("gpt-oss-120b", 32_768),
+        ("deepseek-flash", 65_536),
+        ("z-ai/glm-5.3-flash", 65_536),
+        ("llama-4", 32_768),
+        ("gemma-4", 32_768),
+        ("openai-compatible/custom", 65_536),
+        ("unknown-model", 65_536),
+    ],
+)
+def test_profile_for_honors_configured_output_budget(model_name: str, ceiling: int) -> None:
+    profile = profile_for(model_name, Settings(max_output_tokens=4096))
+    assert profile.effective_max_output_tokens == 4096
+    assert profile.effective_max_output_tokens <= ceiling
+
+
+def test_default_output_budget_remains_large() -> None:
+    assert Settings().max_output_tokens == 65_536
+    glm = profile_for("z-ai/glm-5.3-flash", Settings())
+    assert glm.effective_max_output_tokens == 65_536
+    assert glm.default_effort == ""
+
+
+@pytest.mark.asyncio
+async def test_empty_reasoning_effort_omits_parameter() -> None:
+    captured: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            captured.append(kwargs)
+            return FakeStream([text_chunk("done", "stop")])
+
+    profile = ModelProfile(default_effort="", supports_reasoning_effort=True)
+    gateway = ModelGateway(Settings(), profile, Observer(), Client())
+    await gateway.call([], [], Budget(60))
+
+    assert "reasoning_effort" not in captured[0]
+
+
+@pytest.mark.asyncio
+async def test_unrelated_parameter_error_does_not_drop_reasoning_effort() -> None:
+    class UnsupportedTemperature(Exception):
+        status_code = 400
+
+    captured: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            captured.append(kwargs)
+            raise UnsupportedTemperature("Unsupported parameter: temperature")
+
+    profile = ModelProfile(default_effort="max", supports_reasoning_effort=True)
+    gateway = ModelGateway(Settings(), profile, Observer(), Client())
+    with pytest.raises(UnsupportedTemperature):
+        await gateway.call([], [], Budget(60))
+
+    assert len(captured) == 1
+    assert captured[0]["reasoning_effort"] == "max"
+
+
+@pytest.mark.asyncio
+async def test_tool_choice_fallback_is_value_specific_and_keeps_effort() -> None:
+    class UnsupportedToolChoice(Exception):
+        status_code = 400
+
+    captured: list[dict[str, Any]] = []
+    required_attempts = 0
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            nonlocal required_attempts
+            captured.append(kwargs)
+            if kwargs.get("tool_choice") == "required":
+                required_attempts += 1
+                if required_attempts == 1:
+                    raise UnsupportedToolChoice("Unsupported parameter: tool_choice")
+            return FakeStream([text_chunk("done", "stop")])
+
+    profile = ModelProfile(default_effort="max", supports_reasoning_effort=True)
+    gateway = ModelGateway(Settings(), profile, Observer(), Client())
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "read_file", "parameters": {"type": "object"}},
+        }
+    ]
+    await gateway.call([], tools, Budget(60), tool_choice="required")
+    await gateway.call([], tools, Budget(60), tool_choice="none")
+
+    assert captured[0]["tool_choice"] == "required"
+    assert "tool_choice" not in captured[1]
+    assert captured[2]["tool_choice"] == "none"
+    assert all(call["reasoning_effort"] == "max" for call in captured)
+
+
 def test_profile_for_honors_configured_reasoning_effort() -> None:
     from astraea_agent.models import profile_for
 
     default_deepseek = profile_for("deepseek-flash", Settings())
     default_claude = profile_for("claude-opus", Settings())
-    assert default_deepseek.default_effort == "high"
-    assert default_claude.default_effort == "max"
+    default_glm = profile_for("z-ai/glm-5.3-flash", Settings())
+    assert default_deepseek.default_effort == ""
+    assert default_claude.default_effort == ""
+    assert default_glm.default_effort == ""
 
     low_deepseek = profile_for("deepseek-flash", Settings(reasoning_effort="low"))
     medium_claude = profile_for("claude-opus", Settings(reasoning_effort="medium"))
+    max_glm = profile_for("z-ai/glm-5.3-flash", Settings(reasoning_effort="max"))
     assert low_deepseek.default_effort == "low"
     assert medium_claude.default_effort == "medium"
+    assert max_glm.default_effort == "max"
+
+
+@pytest.mark.asyncio
+async def test_auto_strict_is_added_to_tool_schemas() -> None:
+    captured: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            captured.append(kwargs)
+            return FakeStream([text_chunk("done", "stop")])
+
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "read_file", "parameters": {"type": "object"}},
+        }
+    ]
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), Client())
+    await gateway.call([], tools, Budget(60))
+    assert captured[0]["tools"][0]["function"]["strict"] is True
+
+
+@pytest.mark.asyncio
+async def test_auto_strict_normalizes_optional_fields_and_skips_open_schema() -> None:
+    captured: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            captured.append(kwargs)
+            return FakeStream([text_chunk("done", "stop")])
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "max_lines": {"type": "integer"},
+                    },
+                    "required": ["path"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "open_payload",
+                "parameters": {"type": "object", "additionalProperties": True},
+            },
+        },
+    ]
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), Client())
+    await gateway.call([], tools, Budget(60))
+    strict_function = captured[0]["tools"][0]["function"]
+    assert strict_function["strict"] is True
+    assert set(strict_function["parameters"]["required"]) == {"path", "max_lines"}
+    assert "anyOf" in strict_function["parameters"]["properties"]["max_lines"]
+    assert "strict" not in captured[0]["tools"][1]["function"]
+
+
+@pytest.mark.asyncio
+async def test_force_strict_rejects_incompatible_tool_schema_before_model_call() -> None:
+    class Client:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            self.calls += 1
+            return FakeStream([text_chunk("done", "stop")])
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "open_payload",
+                "parameters": {"type": "object", "additionalProperties": True},
+            },
+        }
+    ]
+    client = Client()
+    gateway = ModelGateway(
+        Settings(structured_output_mode="strict"), ModelProfile(), Observer(), client
+    )
+    with pytest.raises(ValueError, match="Force Strict"):
+        await gateway.call([], tools, Budget(60))
+    assert client.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_strict_falls_back_without_changing_effort() -> None:
+    class UnsupportedStrict(Exception):
+        status_code = 400
+
+    captured: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            captured.append(kwargs)
+            if len(captured) == 1:
+                raise UnsupportedStrict("Unsupported parameter: strict")
+            return FakeStream([text_chunk("done", "stop")])
+
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "read_file", "parameters": {"type": "object"}},
+        }
+    ]
+    profile = ModelProfile(default_effort="max", supports_reasoning_effort=True)
+    gateway = ModelGateway(Settings(), profile, Observer(), Client())
+    await gateway.call([], tools, Budget(60))
+    assert captured[0]["tools"][0]["function"]["strict"] is True
+    assert "strict" not in captured[1]["tools"][0]["function"]
+    assert all(call["reasoning_effort"] == "max" for call in captured)
+
+
+@pytest.mark.asyncio
+async def test_force_strict_does_not_fallback() -> None:
+    class UnsupportedStrict(Exception):
+        status_code = 400
+
+    class Client:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            self.calls += 1
+            raise UnsupportedStrict("Unsupported parameter: strict")
+
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "read_file", "parameters": {"type": "object"}},
+        }
+    ]
+    client = Client()
+    gateway = ModelGateway(
+        Settings(structured_output_mode="strict"), ModelProfile(), Observer(), client
+    )
+    with pytest.raises(UnsupportedStrict):
+        await gateway.call([], tools, Budget(60))
+    assert client.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_response_format_auto_fallback_and_off_mode() -> None:
+    class UnsupportedResponseFormat(Exception):
+        status_code = 400
+
+    captured: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            captured.append(kwargs)
+            if kwargs.get("response_format") and len(captured) == 1:
+                raise UnsupportedResponseFormat("Unsupported parameter: response_format")
+            return FakeStream([text_chunk("{}", "stop")])
+
+    response_format = {"type": "json_object"}
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), Client())
+    await gateway.call([], [], Budget(60), response_format=response_format)
+    assert captured[0]["response_format"] == response_format
+    assert "response_format" not in captured[1]
+
+    captured.clear()
+    off = ModelGateway(
+        Settings(structured_output_mode="off"), ModelProfile(), Observer(), Client()
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "read_file", "parameters": {"type": "object"}},
+        }
+    ]
+    await off.call([], tools, Budget(60), response_format=response_format)
+    assert "response_format" not in captured[0]
+    assert "strict" not in captured[0]["tools"][0]["function"]
 
 
 def test_transient_classification_is_explicit() -> None:

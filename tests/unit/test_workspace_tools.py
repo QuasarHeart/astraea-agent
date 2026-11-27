@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 
 import pytest
 
@@ -13,9 +14,14 @@ from astraea_agent.observability import Observer
 from astraea_agent.runtime import Budget, BudgetExceeded
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
+from astraea_agent.structured import (
+    normalize_optional_nulls,
+    strictify_tool_schema,
+    validate_structured,
+)
 from astraea_agent.tools import ToolBudget, ToolContext, ToolExecutor
 from astraea_agent.tools.catalog import build_registry
-from astraea_agent.tools.workspace import read_file, run_command, write_file
+from astraea_agent.tools.workspace import READ_SCHEMA, read_file, run_command, write_file
 from tests.fakes import FakeTransport
 
 
@@ -66,6 +72,115 @@ async def test_read_file_records_evidence_and_quantities() -> None:
 
 
 @pytest.mark.asyncio
+async def test_read_file_cache_avoids_duplicate_transport_reads() -> None:
+    ctx = _context()
+    first_content, first_metadata = await read_file({"path": "input.txt"}, ctx)
+    second_content, second_metadata = await read_file({"path": "input.txt"}, ctx)
+
+    assert second_content == first_content
+    assert second_metadata["sha256"] == first_metadata["sha256"]
+    assert second_metadata["cache_hit"] is True
+    read_requests = [
+        request
+        for request in ctx.transport.requests
+        if request.get("type") == "read_file" and request.get("path") == "/app/input.txt"
+    ]
+    assert len(read_requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_read_cache_invalidates_after_write() -> None:
+    ctx = _context()
+    await read_file({"path": "input.txt"}, ctx)
+    await write_file({"path": "input.txt", "content": "updated engineering input\n"}, ctx)
+    content, metadata = await read_file({"path": "input.txt"}, ctx)
+
+    assert "updated engineering input" in content
+    assert metadata.get("cache_hit") is not True
+
+
+@pytest.mark.asyncio
+async def test_read_cache_invalidates_after_command() -> None:
+    ctx = _context()
+    await read_file({"path": "input.txt"}, ctx)
+    await run_command({"command": "cat /app/input.txt"}, ctx)
+    _, metadata = await read_file({"path": "input.txt"}, ctx)
+
+    assert metadata.get("cache_hit") is not True
+
+
+@pytest.mark.asyncio
+async def test_read_cache_invalidates_when_append_times_out_after_remote_write() -> None:
+    class TimeoutAfterAppend(FakeTransport):
+        failed = False
+
+        async def request(self, payload: dict, timeout_sec: float | None = None) -> dict:
+            result = await super().request(payload, timeout_sec)
+            if (
+                not self.failed
+                and payload.get("type") == "write_file"
+                and payload.get("path") == "/app/input.txt"
+            ):
+                self.failed = True
+                raise TimeoutError
+            return result
+
+    ctx = _context()
+    ctx.transport = TimeoutAfterAppend()
+    await read_file({"path": "input.txt"}, ctx)
+    with pytest.raises(TimeoutError):
+        await write_file({"path": "input.txt", "content": "appended\n", "append": True}, ctx)
+    content, metadata = await read_file({"path": "input.txt"}, ctx)
+
+    assert "appended" in content
+    assert metadata.get("cache_hit") is not True
+
+
+@pytest.mark.asyncio
+async def test_read_cache_invalidates_when_command_times_out_after_mutation() -> None:
+    class TimeoutAfterCommand(FakeTransport):
+        async def request(self, payload: dict, timeout_sec: float | None = None) -> dict:
+            if payload.get("type") == "exec":
+                self.files["/app/input.txt"] = b"changed by command\n"
+                raise TimeoutError
+            return await super().request(payload, timeout_sec)
+
+    ctx = _context()
+    ctx.transport = TimeoutAfterCommand()
+    await read_file({"path": "input.txt"}, ctx)
+    with pytest.raises(TimeoutError):
+        await run_command({"command": "cat /app/input.txt"}, ctx)
+    content, metadata = await read_file({"path": "input.txt"}, ctx)
+
+    assert "changed by command" in content
+    assert metadata.get("cache_hit") is not True
+
+
+@pytest.mark.asyncio
+async def test_read_cache_invalidates_when_atomic_move_times_out_after_replace() -> None:
+    class TimeoutAfterMove(FakeTransport):
+        failed = False
+
+        async def request(self, payload: dict, timeout_sec: float | None = None) -> dict:
+            result = await super().request(payload, timeout_sec)
+            command = str(payload.get("command", ""))
+            if not self.failed and payload.get("type") == "exec" and command.startswith("mv -f"):
+                self.failed = True
+                raise TimeoutError
+            return result
+
+    ctx = _context()
+    ctx.transport = TimeoutAfterMove()
+    await read_file({"path": "input.txt"}, ctx)
+    with pytest.raises(TimeoutError):
+        await write_file({"path": "input.txt", "content": "atomically replaced\n"}, ctx)
+    content, metadata = await read_file({"path": "input.txt"}, ctx)
+
+    assert "atomically replaced" in content
+    assert metadata.get("cache_hit") is not True
+
+
+@pytest.mark.asyncio
 async def test_write_empty_file_and_append() -> None:
     ctx = _context()
     await write_file({"path": "empty.txt", "content": ""}, ctx)
@@ -111,7 +226,107 @@ async def test_tool_executor_returns_typed_errors() -> None:
         ToolCall(id="2", name="read_file", arguments={"path": 123}), ctx
     )
     assert not invalid.ok
-    assert "Invalid tool arguments" in invalid.content
+    assert "INVALID_TOOL_ARGUMENTS" in invalid.content
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_normalizes_strict_optional_nulls() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    result = await executor.execute(
+        ToolCall(
+            id="strict-read",
+            name="read_file",
+            arguments={
+                "path": "input.txt",
+                "max_bytes": None,
+                "offset_line": None,
+                "max_lines": None,
+                "pages": None,
+                "sheet": None,
+                "raw": None,
+            },
+        ),
+        ctx,
+    )
+
+    assert result.ok is True
+    assert "engineering input" in result.content
+    assert set(result.metadata["optional_nulls_omitted"]) == {
+        "max_bytes",
+        "offset_line",
+        "max_lines",
+        "pages",
+        "sheet",
+        "raw",
+    }
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_rejects_required_null_after_normalization() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    result = await executor.execute(
+        ToolCall(id="required-null", name="read_file", arguments={"path": None, "sheet": None}),
+        ctx,
+    )
+
+    assert result.ok is False
+    assert result.metadata["schema_path"] == "path"
+    assert result.metadata["received"] is None
+
+
+def test_strict_and_canonical_read_schemas_share_optional_semantics() -> None:
+    strict_schema = strictify_tool_schema(READ_SCHEMA)
+    assert strict_schema is not None
+    arguments = {
+        "path": "input.txt",
+        "max_bytes": None,
+        "offset_line": None,
+        "max_lines": None,
+        "pages": None,
+        "sheet": None,
+        "raw": None,
+    }
+    validate_structured(arguments, strict_schema)
+
+    normalized, omitted = normalize_optional_nulls(arguments, READ_SCHEMA)
+
+    assert normalized == {"path": "input.txt"}
+    assert set(omitted) == {
+        "max_bytes",
+        "offset_line",
+        "max_lines",
+        "pages",
+        "sheet",
+        "raw",
+    }
+    validate_structured(normalized, READ_SCHEMA)
+
+
+def test_optional_null_normalization_recurses_into_nested_objects() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "options": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "enabled": {"type": "boolean"},
+                },
+                "required": ["name"],
+            }
+        },
+        "required": ["options"],
+    }
+
+    normalized, omitted = normalize_optional_nulls(
+        {"options": {"name": "demo", "enabled": None}}, schema
+    )
+
+    assert normalized == {"options": {"name": "demo"}}
+    assert omitted == ["options.enabled"]
+    validate_structured(normalized, schema)
 
 
 @pytest.mark.asyncio
@@ -195,6 +410,63 @@ async def test_read_file_preserves_complete_medium_source_excerpt_and_invalidate
     assert all(
         item["source"] != "/app/agent_view.json" for item in summary_after_write["source_notes"]
     )
+
+
+@pytest.mark.asyncio
+async def test_tool_schema_error_returns_structured_metadata() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    result = await executor.execute(
+        ToolCall(id="bad-state", name="update_task_state", arguments={"update": {"bogus": True}}),
+        ctx,
+    )
+
+    assert result.ok is False
+    assert "INVALID_TOOL_ARGUMENTS" in result.content
+    assert result.metadata["error_category"] == "SCHEMA_VALIDATION"
+    assert result.metadata["schema_path"] == "update"
+    assert result.metadata["retryable"] is True
+
+
+@pytest.mark.asyncio
+async def test_update_task_state_accepts_string_records_and_double_encoded_update() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    result = await executor.execute(
+        ToolCall(
+            id="string-state",
+            name="update_task_state",
+            arguments={
+                "update": {
+                    "constraints": ["Keep outside wetland buffer"],
+                    "requirements": ["Submit engineering report"],
+                    "deliverables": ["/app/report.md"],
+                }
+            },
+        ),
+        ctx,
+    )
+    assert result.ok is True
+    assert any(
+        item.text == "Keep outside wetland buffer"
+        for item in ctx.state.constraints.values()
+    )
+    assert any(
+        item.statement == "Submit engineering report"
+        for item in ctx.state.requirements.values()
+    )
+    assert "/app/report.md" in ctx.state.deliveries
+
+    encoded = await executor.execute(
+        ToolCall(
+            id="encoded-state",
+            name="update_task_state",
+            arguments={"update": json.dumps({"plan": [{"title": "Inspect inputs"}]})},
+        ),
+        ctx,
+    )
+    assert encoded.ok is True
+    assert any(step.title == "Inspect inputs" for step in ctx.state.plan)
 
 
 @pytest.mark.asyncio

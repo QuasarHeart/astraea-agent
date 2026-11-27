@@ -21,22 +21,27 @@
 
 | 模型族 | 上下文 | 输出 | 推理强度 | 特点 |
 |---|---|---|---|---|
-| Claude | 200,000 | 32,000 | max | 显式前缀缓存 |
-| Gemini 3/4 | 1,048,576 | 65,536 | high | 长上下文 |
-| DeepSeek | 1,048,576 | 65,536 | high | 单轮输出上限 65,536 |
-| GLM | 200,000 | 32,768 | high | 32k 输出上限 |
-| GPT-OSS | 131,072 | 32,768 | high | 不支持视觉 |
-| Llama / Gemma | 131,072 | 32,768 | high | 不发 `reasoning_effort`，避免未知参数 400 |
-| openai-compatible / 未知 | 可由 env 覆盖 | 同左 | high | 未知默认用 131072 上下文，不回退小窗口 |
+| Claude | 200,000 | ≤64,000 | UI/配置 | 显式前缀缓存 |
+| Gemini 3/4 | 1,048,576 | 65,536 | UI/配置 | 长上下文 |
+| DeepSeek | 1,048,576 | 65,536 | UI/配置 | 单轮输出上限 65,536 |
+| GLM | 1,048,576 | 65,536 | UI/配置 | 不再单独指定推理强度 |
+| GPT-OSS | 131,072 | 32,768 | UI/配置 | 不支持视觉 |
+| Llama / Gemma | 131,072 | 32,768 | UI/配置 | 默认不发送；UI 显式选择时由调用方覆盖能力标记 |
+| openai-compatible | 131,072（可由 env 覆盖） | 同左 | UI/配置 | 通用 endpoint 画像 |
+| 未知模型 | 1,048,576（可由 env 覆盖） | 同左 | UI/配置 | 不回退到小上下文窗口 |
 
-一个通用约束：`effective_max_output_tokens` 取 `min(max_output_tokens, max_context_tokens // 4)`，保证小/自定义画像也不会把输出预留撑爆。
+推理强度不再由模型画像提供独立默认值。`settings.reasoning_effort` 是唯一来源；本地测试时由 `harness-ui` 写入。空值表示不发送 `reasoning_effort`，使用 provider 自己的默认行为。
+
+所有模型画像统一遵守 `max_output_tokens` / `ASTRAEA_MAX_OUTPUT_TOKENS`，再与模型家族 ceiling 取最小值；默认输出预算保持 65,536，不因已知模型匹配而被绕过。`effective_max_output_tokens` 还会取 `min(max_output_tokens, max_context_tokens // 4)`，保证小/自定义画像也不会把输出预留撑爆。
 
 ## 3. 参数降级与错误处理
 
 网关的错误处理是保守的（只认精确类名，不猜子串）：
 
 - 可重试：`APIConnectionError`、`APITimeoutError`、`RateLimitError`、`InternalServerError`、状态码 429/5xx、超时/连接错误、`IncompleteStream`；
-- 400 且文案含 `reasoning_effort`、`vision`、`tool_choice`、`temperature`、`cache_control` 等：逐项关掉对应参数后重试；
+- 400 且文案含 `reasoning_effort`、`vision`、`tool_choice`、`temperature`、`cache_control` 等：逐项关掉对应参数后重试；`tool_choice` 按具体取值记录，拒绝 `required` 不会误禁用 `none`；
+- 隐藏推理同时受字符和耗时上限约束。默认 `reasoning_time_cap_sec=900`、`reasoning_char_cap=120000`；计时从首次 reasoning chunk 开始，可见 content 会结束当前 episode，出现 tool call 后不再应用推理时间上限；触发上限时保留已生成的可见文本；
+- `structured_output_mode=auto` 时对可安全规范化的 tool Schema 发送 `strict: true`。可选字段变为 required + nullable；本地执行器在原始 Schema 校验前递归省略这些可选 `null`，避免 provider 合法参数被本地拒绝，必填 `null` 仍会被拒绝；含 `$ref`、`oneOf`、`allOf`、类型数组或开放式对象的 Schema 跳过 strict 并继续本地校验；provider 明确拒绝后记录审计事件并自动移除对应参数；`strict` 模式遇到不安全 Schema 会在调用前报错且不降级；`off` 模式只使用本地校验与修复；
 - 400 且文案含 context length / too long / overflow 等：收缩历史（保留前缀和完整交互组）后重试；
 - 视觉输入被 provider 拒绝时，把图片块替换为文本占位符后重试。
 
@@ -63,15 +68,24 @@ soft deadline  = hard deadline - reserve
 | `max_model_calls` | 400 | 主/子阶段模型调用总上限 |
 | `max_tool_calls` | 1200 | 工具调用总量上限 |
 | `max_repair_rounds` | 2 | 有界 repair 轮次 |
-| `max_no_progress_turns` | 12 | 无进展检测阈值 |
+| `max_no_progress_turns` | 12 | 有效状态无进展检测阈值 |
+| `max_consecutive_output_recoveries` | 3 | 连续 reasoning/length 恢复上限 |
 | `model_call_timeout_sec` | 900 | 单次模型调用超时 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
+| `reasoning_time_cap_sec` | 900 | 首个可见输出/当前隐藏推理 episode 的耗时上限 |
+| `max_output_tokens` | 65,536 | 单轮输出预算，受模型 ceiling 限制 |
+| `reasoning_char_cap` | 120,000 | 隐藏推理字符上限 |
+| `structured_output_mode` | auto | auto / strict / off |
+| `max_structured_repairs` | 2 | 结构化输出解析或校验失败后的最大修复次数 |
+| `read_cache_max_entries` / `read_cache_max_chars` | 64 / 32,000,000 | 任务本地读取缓存上限 |
 | `summary_timeout_sec` | 120 | 摘要/收尾超时 |
-| `max_read_concurrency` | 4 | 读工具并发 |
+| `max_read_concurrency` | 6 | 读工具并发 |
 | `max_tool_output_chars` | 131072 | 单次工具输出上限 |
 | `max_final_message_chars` | 131072 | 最终消息上限 |
 | `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
 | `max_inflight_requests` | 6（上限 8） | PLE 并发请求上限 |
+
+当前嵌套时间边界：任务总超时由 UI/任务信封决定；单次模型调用总超时 900 秒；流 idle 超时 300 秒；首个可见输出/隐藏推理 episode 软上限 900 秒。推理软上限与单次调用总超时相等时，请求总 deadline 仍是最终保护边界。
 
 预算纪律：
 
