@@ -27,24 +27,27 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
                     name="update_task_state",
                     arguments={
                         "update": {
-                            "deliverables": ["/app/report.md"],
-                            "hard_constraints": ["报告必须包含计算结果"],
-                            "assumptions": ["输入数据有效"],
-                            "requirements": [
+                            "operations": [
                                 {
+                                    "op": "set_contract",
+                                    "deliverables": ["/app/report.md"],
+                                    "hard_constraints": ["报告必须包含计算结果"],
+                                    "assumptions": ["输入数据有效"],
+                                },
+                                {
+                                    "op": "upsert_requirement",
                                     "statement": "报告必须包含计算结果",
                                     "source": "/app/task.txt",
                                     "acceptance": "文件包含计算结果",
                                     "hard": True,
-                                }
-                            ],
-                            "standards": [
+                                },
                                 {
+                                    "op": "add_standard",
                                     "code": "ENG-STD",
                                     "source": "/app/spec.md",
                                     "clause": "1.0",
-                                }
-                            ],
+                                },
+                            ]
                         }
                     },
                 )
@@ -57,7 +60,15 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
                     id="plan-1",
                     name="update_task_state",
                     arguments={
-                        "update": {"plan": [{"title": "生成报告", "verification": "检查文件存在"}]}
+                        "update": {
+                            "operations": [
+                                {
+                                    "op": "upsert_plan",
+                                    "title": "生成报告",
+                                    "verification": "检查文件存在",
+                                }
+                            ]
+                        }
                     },
                 )
             ],
@@ -113,6 +124,9 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert "bounded, evidence-led plan" in client.calls[1]["messages"][1]["content"]
     execution_messages = json.dumps(client.calls[2]["messages"], ensure_ascii=False)
     assert "Execute the approved task plan" in execution_messages
+    assert "[Baseline mode]" in execution_messages
+    execution_tools = {item["function"]["name"] for item in client.calls[2]["tools"]}
+    assert execution_tools == {"write_file", "run_command"}
     assert "independent execution-armed reviewer" in json.dumps(
         client.calls[-1]["messages"], ensure_ascii=False
     )
@@ -143,6 +157,98 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
+async def test_execute_baseline_mode_rejects_survey_then_accepts_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODEL_NAME", "fake-model")
+    transport = FakeTransport()
+    turns = [
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="req",
+                    name="update_task_state",
+                    arguments={
+                        "update": {
+                            "operations": [
+                                {
+                                    "op": "upsert_requirement",
+                                    "statement": "生成工程报告",
+                                }
+                            ]
+                        }
+                    },
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="plan",
+                    name="update_task_state",
+                    arguments={
+                        "update": {
+                            "operations": [{"op": "upsert_plan", "title": "生成报告"}]
+                        }
+                    },
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
+        ModelTurn(
+            tool_calls=[
+                ToolCall(id="survey", name="survey_repository", arguments={"path": "/app"})
+            ],
+            finish_reason="tool_calls",
+        ),
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="write",
+                    name="write_file",
+                    arguments={"path": "/app/report.md", "content": "# 报告\n"},
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
+        ModelTurn(text="完成", finish_reason="stop"),
+        ModelTurn(
+            text=json.dumps({"verdict": "PASS", "summary": "通过", "findings": []}),
+            finish_reason="stop",
+        ),
+    ]
+    client = ScriptedModelClient(turns)
+    settings = Settings(verification_enabled=True, max_repair_rounds=0)
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="session-baseline",
+        instruction="请生成工程报告",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+
+    await runner.run()
+
+    assert len(client.calls) == 6
+    assert {item["function"]["name"] for item in client.calls[2]["tools"]} == {
+        "write_file",
+        "run_command",
+    }
+    assert {item["function"]["name"] for item in client.calls[3]["tools"]} == {
+        "write_file",
+        "run_command",
+    }
+    assert "read_file" in {item["function"]["name"] for item in client.calls[4]["tools"]}
+    archive = json.dumps(runner.state.archive, ensure_ascii=False)
+    assert "Baseline mode only accepts write_file or run_command" in archive
+    assert "[Baseline accepted]" in archive
+
+
+@pytest.mark.asyncio
 async def test_agent_runner_honors_gateway_effort_across_all_phases(monkeypatch) -> None:
     monkeypatch.setenv("ASTRAEA_MODEL_NAME", "deepseek-flash")
     transport = FakeTransport()
@@ -154,8 +260,10 @@ async def test_agent_runner_honors_gateway_effort_across_all_phases(monkeypatch)
                     name="update_task_state",
                     arguments={
                         "update": {
-                            "deliverables": ["/app/report.md"],
-                            "requirements": [{"statement": "生成工程报告"}],
+                            "operations": [
+                                {"op": "set_contract", "deliverables": ["/app/report.md"]},
+                                {"op": "upsert_requirement", "statement": "生成工程报告"},
+                            ]
                         }
                     },
                 )
@@ -167,7 +275,11 @@ async def test_agent_runner_honors_gateway_effort_across_all_phases(monkeypatch)
                 ToolCall(
                     id="plan-1",
                     name="update_task_state",
-                    arguments={"update": {"plan": [{"title": "生成报告"}]}},
+                    arguments={
+                        "update": {
+                            "operations": [{"op": "upsert_plan", "title": "生成报告"}]
+                        }
+                    },
                 )
             ],
             finish_reason="tool_calls",

@@ -42,8 +42,9 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 - `read_file` 的格式匹配是实现细节，模型只调用一个入口；DWG 和旧版 XLS 目前不支持。
 - `read_file` 使用任务本地、有界 LRU 缓存；键包含规范化路径和完整分页/提取参数，相同读取直接返回缓存并标记 `cache_hit`。相同 key 的并发读取通过 `lock_for()` 合并，避免同时重复解析。写入、编辑、原子替换和任意 `run_command` 都会使相关缓存失效；写请求在可能修改文件之前失效，避免远端已写入但客户端超时时读到旧内容。
 - 工具参数先做 JSON 解析，再做 JSON Schema 和业务语义校验。Strict 工具调用会把可选字段变成 required + nullable；本地校验前会递归把这些可选 `null` 归一化为省略，必填 `null` 仍保留并拒绝。Schema 失败返回 `INVALID_TOOL_ARGUMENTS`，metadata 包含 `error_category`、`schema_path`、`expected`、`received` 和 `retryable`，模型可据此精确修正。
-- `update_task_state` 使用扁平、strict-friendly 的 canonical Schema：`goal`、contract 数组、requirements、plan、constraints、evidence、standards、calculations、decisions、open_questions、lessons、deliveries。Requirement 只保留 `statement`、`source`、`acceptance`、`hard` 和可选 `id`；plan 只保留 `title`、`verification`、`status` 和可选 `id`。内部归一化仍兼容直接调用方的旧 alias，但模型只看 canonical Schema。
-- 单次 requirements 最多 8 条、plan 最多 7 条，其他列表最多 20 条；JSON 超过 `max_state_payload_chars=20000` 返回 `PAYLOAD_TOO_LARGE` 并要求拆分。工具 metadata 记录 `payload_chars`，审计记录 `task_state.updated`。
+- `update_task_state` 使用 typed `update.operations` 数组，每个操作只包含该动作需要的字段：`set_goal`、`set_contract`、`upsert_requirement`、`upsert_plan`、`add_constraint`、`add_evidence`、`add_standard`、`add_calculation`、`add_decision`、`add_open_question`、`add_lesson`、`register_delivery`。模型不再看到 16 个可选顶层字段，也不会被迫生成无关 null。
+- 单次最多 8 个 operations；JSON 超过 `max_state_payload_chars=20000` 返回 `PAYLOAD_TOO_LARGE` 并要求拆分。工具 metadata 记录 `payload_chars`，审计记录 `task_state.updated`。
+- operations Schema 使用 `oneOf` 区分操作类型，Auto 会跳过该工具的 strict，保留本地 JSON Schema 校验；这比生成宽 null JSON 更可靠。内部归一化仍兼容直接调用方的旧 flat shape。
 - `view_image` 返回的 base64 不进入普通文本日志，归档里只放投影和 `tool_metadata` 摘要。
 
 ## 3. 阶段可见性

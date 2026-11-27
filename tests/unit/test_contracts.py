@@ -73,4 +73,6 @@ def test_default_reasoning_caps() -> None:
     assert settings.max_transport_timeouts == 2
     assert settings.planning_phase_timeout_sec == 1800
     assert settings.planning_read_rounds_before_force == 2
+    assert settings.execute_baseline_timeout_sec == 900
+    assert settings.model_call_timeout_sec == 1800
     assert settings.max_state_payload_chars == 20_000

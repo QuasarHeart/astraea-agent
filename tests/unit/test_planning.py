@@ -41,14 +41,15 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
                         name="update_task_state",
                         arguments={
                             "update": {
-                                "requirements": [
+                                "operations": [
+                                    {"op": "set_contract", "deliverables": ["report.md"]},
                                     {
+                                        "op": "upsert_requirement",
                                         "statement": "提交工程报告",
                                         "source": "task_instruction",
                                         "acceptance": "报告存在且可解析",
-                                    }
-                                ],
-                                "deliverables": ["report.md"],
+                                    },
+                                ]
                             }
                         },
                     )
@@ -62,8 +63,12 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
                         name="update_task_state",
                         arguments={
                             "update": {
-                                "plan": [
-                                    {"title": "检查输入", "verification": "记录来源"}
+                                "operations": [
+                                    {
+                                        "op": "upsert_plan",
+                                        "title": "检查输入",
+                                        "verification": "记录来源",
+                                    }
                                 ]
                             }
                         },
@@ -182,8 +187,12 @@ async def test_planning_timeout_forces_immediate_state_update() -> None:
                             "update_task_state",
                             {
                                 "update": {
-                                    "requirements": [
-                                        {"statement": "提交工程报告", "source": "task"}
+                                    "operations": [
+                                        {
+                                            "op": "upsert_requirement",
+                                            "statement": "提交工程报告",
+                                            "source": "task",
+                                        }
                                     ]
                                 }
                             },
@@ -195,7 +204,13 @@ async def test_planning_timeout_forces_immediate_state_update() -> None:
                     tool_chunk(
                         "plan-state",
                         "update_task_state",
-                        {"update": {"plan": [{"title": "整理报告"}]}},
+                        {
+                            "update": {
+                                "operations": [
+                                    {"op": "upsert_plan", "title": "整理报告"}
+                                ]
+                            }
+                        },
                     )
                 ]
             )
@@ -301,8 +316,9 @@ async def test_contract_gate_retry_reuses_previous_tool_history() -> None:
                         name="update_task_state",
                         arguments={
                             "update": {
-                                "requirements": [
+                                "operations": [
                                     {
+                                        "op": "upsert_requirement",
                                         "statement": "提交工程报告",
                                         "source": "/app/input.txt",
                                     }
@@ -320,8 +336,12 @@ async def test_contract_gate_retry_reuses_previous_tool_history() -> None:
                         name="update_task_state",
                         arguments={
                             "update": {
-                                "plan": [
-                                    {"title": "整理报告", "verification": "检查报告内容"}
+                                "operations": [
+                                    {
+                                        "op": "upsert_plan",
+                                        "title": "整理报告",
+                                        "verification": "检查报告内容",
+                                    }
                                 ]
                             }
                         },

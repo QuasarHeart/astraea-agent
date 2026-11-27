@@ -310,16 +310,24 @@ def test_strict_and_canonical_read_schemas_share_optional_semantics() -> None:
     validate_structured(normalized, READ_SCHEMA)
 
 
-def test_state_schema_is_strict_friendly_and_minimal() -> None:
-    strict_schema = strictify_tool_schema(STATE_SCHEMA)
-    assert strict_schema is not None
-    properties = STATE_SCHEMA["properties"]["update"]["properties"]
-    assert "contract" not in properties
-    assert {"goal", "open_questions", "deliveries"} <= set(properties)
-    requirement_fields = set(properties["requirements"]["items"]["properties"])
-    assert requirement_fields == {"id", "statement", "source", "acceptance", "hard"}
-    assert properties["requirements"]["maxItems"] == 8
-    assert properties["plan"]["maxItems"] == 7
+def test_state_schema_uses_small_typed_operations() -> None:
+    assert strictify_tool_schema(STATE_SCHEMA) is None
+    update_schema = STATE_SCHEMA["properties"]["update"]
+    assert set(update_schema["properties"]) == {"operations"}
+    operations = update_schema["properties"]["operations"]
+    assert operations["maxItems"] == 8
+    variants = operations["items"]["oneOf"]
+    requirement = next(
+        item for item in variants if item["properties"]["op"]["const"] == "upsert_requirement"
+    )
+    assert set(requirement["properties"]) == {
+        "op",
+        "id",
+        "statement",
+        "source",
+        "acceptance",
+        "hard",
+    }
 
 
 def test_optional_null_normalization_recurses_into_nested_objects() -> None:
@@ -454,19 +462,20 @@ async def test_update_task_state_uses_small_canonical_patch() -> None:
             name="update_task_state",
             arguments={
                 "update": {
-                    "goal": "Produce a verified engineering report",
-                    "constraints": ["Keep outside wetland buffer"],
-                    "requirements": [
+                    "operations": [
+                        {"op": "set_goal", "goal": "Produce a verified engineering report"},
+                        {"op": "add_constraint", "text": "Keep outside wetland buffer"},
                         {
+                            "op": "upsert_requirement",
                             "statement": "Submit engineering report",
                             "source": "task_instruction",
                             "acceptance": "Report exists and parses",
                             "hard": True,
-                        }
-                    ],
-                    "deliverables": ["/app/report.md"],
-                    "deliveries": [{"path": "/app/report.md"}],
-                    "open_questions": ["Confirm survey datum"],
+                        },
+                        {"op": "set_contract", "deliverables": ["/app/report.md"]},
+                        {"op": "register_delivery", "path": "/app/report.md"},
+                        {"op": "add_open_question", "text": "Confirm survey datum"},
+                    ]
                 }
             },
         ),
@@ -497,7 +506,9 @@ async def test_update_task_state_rejects_oversized_payload() -> None:
         ToolCall(
             id="large-state",
             name="update_task_state",
-            arguments={"update": {"decisions": ["x" * 100]}},
+            arguments={
+                "update": {"operations": [{"op": "add_decision", "text": "x" * 100}]}
+            },
         ),
         ctx,
     )
@@ -516,10 +527,18 @@ async def test_update_task_state_keeps_open_questions_separate_from_decisions() 
             name="update_task_state",
             arguments={
                 "update": {
-                    "deliverables": ["/app/out.ifc"],
-                    "requirements": [{"statement": "Keep outside wetland buffer"}],
-                    "assumptions": ["Survey datum assumed NAVD88"],
-                    "open_questions": ["Confirm governing edition"],
+                    "operations": [
+                        {
+                            "op": "set_contract",
+                            "deliverables": ["/app/out.ifc"],
+                            "assumptions": ["Survey datum assumed NAVD88"],
+                        },
+                        {
+                            "op": "upsert_requirement",
+                            "statement": "Keep outside wetland buffer",
+                        },
+                        {"op": "add_open_question", "text": "Confirm governing edition"},
+                    ]
                 }
             },
         ),

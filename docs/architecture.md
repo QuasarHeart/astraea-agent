@@ -62,6 +62,7 @@ Task Kernel（阶段机、预算、取消、收敛）
 7. **学习异步化**：技能审查不阻塞主流程；失败只影响学习效果，不影响任务完成。
 8. **结构化输出分层**：provider 原生 strict / JSON Schema 与客户端解析、Schema 校验、有界修复同时存在；Auto 不支持时降级，Strict 不降级。
 9. **Prompt 与工具权限同源**：system prompt 由基础 policy、阶段指令和本轮真实工具动态生成；无工具审查和只读验证不注入写工具指南。
+10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command`，产生具体动作后才进入 Optimize mode；未产生 baseline 时受独立 wall-clock deadline 约束。
 
 ## 4. 文档索引
 

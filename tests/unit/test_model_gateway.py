@@ -72,7 +72,7 @@ async def test_bad_request_is_not_retried() -> None:
 
 
 @pytest.mark.asyncio
-async def test_auto_strictifies_canonical_state_tool() -> None:
+async def test_auto_skips_strict_for_typed_state_operations() -> None:
     client = ScriptedModelClient([ModelTurn(text="done", finish_reason="stop")])
     gateway = ModelGateway(Settings(), ModelProfile(), Observer(), client)
     await gateway.call([], build_registry().schemas(), Budget(60))
@@ -81,7 +81,7 @@ async def test_auto_strictifies_canonical_state_tool() -> None:
         for tool in client.calls[0]["tools"]
         if tool["function"]["name"] == "update_task_state"
     )
-    assert state_tool["function"]["strict"] is True
+    assert state_tool["function"].get("strict") is None
 
 
 @pytest.mark.asyncio

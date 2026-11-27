@@ -54,7 +54,7 @@
 `Observer` 是 metadata-first 的事件总线：
 
 - 运行时事件（phase 变化、tool 开始/完成、verification、package、task lifecycle）经 `emit()` 记录；
-- 可靠性事件包括 `tool.read_cache_hit`、`model.reasoning_cap`、`model.transport_timeout`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repaired` 和 `skill_review.*`；
+- 可靠性事件包括 `tool.read_cache_hit`、`model.reasoning_cap`、`model.transport_timeout`、`execute.mode_changed`、`execute.baseline_action_required`、`execute.baseline_action_rejected`、`execute.baseline_created`、`execute.baseline_timeout`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repaired` 和 `skill_review.*`；
 - `Observer` 容量上限 50,000 事件；
 - sink 抛错会被吞掉，绝不影响 Agent 主循环。
 

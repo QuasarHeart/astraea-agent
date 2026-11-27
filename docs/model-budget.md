@@ -73,8 +73,9 @@ soft deadline  = hard deadline - reserve
 | `max_transport_timeouts` | 2 | 传输超时恢复上限；Planning/Execute/Verify 使用 |
 | `planning_phase_timeout_sec` | 1800 | Requirements/Plan 阶段墙钟上限 |
 | `planning_read_rounds_before_force` | 2 | Planning 只读未写状态的强制行动阈值 |
+| `execute_baseline_timeout_sec` | 900 | Execute baseline 动作 deadline |
 | `max_state_payload_chars` | 20000 | 单次状态更新 JSON 上限 |
-| `model_call_timeout_sec` | 900 | 单次模型调用超时 |
+| `model_call_timeout_sec` | 1800 | 单次模型调用总超时 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
 | `reasoning_time_cap_sec` | 900 | 首个可见输出/当前隐藏推理 episode 的耗时上限 |
 | `max_output_tokens` | 65,536 | 单轮输出预算，受模型 ceiling 限制 |
@@ -89,7 +90,7 @@ soft deadline  = hard deadline - reserve
 | `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
 | `max_inflight_requests` | 6（上限 8） | PLE 并发请求上限 |
 
-当前嵌套时间边界：任务总超时由 UI/任务信封决定；单次模型调用总超时 900 秒；流 idle 超时 300 秒；首个可见输出/隐藏推理 episode 软上限 900 秒；Planning 单阶段墙钟上限 1800 秒。推理软上限与单次调用总超时相等时，请求总 deadline 仍是最终保护边界。
+当前嵌套时间边界：任务总超时由 UI/任务信封决定；单次模型调用总超时 1800 秒；流 idle 超时 300 秒；首个可见输出/隐藏推理 episode 软上限 900 秒；Planning 单阶段墙钟上限 1800 秒；Execute baseline deadline 900 秒。持续 reasoning 会先触发 `reasoning_cap`，不会被误分类为 transport timeout。
 
 Planning、Execute 和 Verify 调用网关时设置 `retry_timeouts=false`：第一次传输超时返回 `finish_reason=transport_timeout`，由阶段循环注入明确的立即行动提示并设置 `tool_choice=required`（Verifier 为 `none`）；连续达到 `max_transport_timeouts=2` 后，Planning 使用最小状态兜底，Execute 整理已有结果，Verifier 标记 incomplete。其他瞬态错误仍由网关按原有策略重试。
 

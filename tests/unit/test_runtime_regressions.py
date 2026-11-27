@@ -300,6 +300,44 @@ def test_needs_repair_when_verdict_missing() -> None:
 
 
 @pytest.mark.asyncio
+async def test_execute_baseline_deadline_stops_before_optimization() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    class SlowTextClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            self.calls += 1
+            await asyncio.sleep(1.1)
+            return FakeStream([text_chunk("still planning", "stop")])
+
+    transport = FakeTransport()
+    settings = Settings(
+        execute_baseline_timeout_sec=1,
+        model_call_timeout_sec=5,
+        stream_idle_timeout_sec=5,
+    )
+    observer = Observer()
+    client = SlowTextClient()
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-baseline-deadline",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+
+    summary = await runner._execute_loop()
+
+    assert "Baseline deadline reached" in summary
+    assert client.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_execute_loop_stops_on_repeated_successful_reads() -> None:
     from astraea_agent.agent.loop import AgentRunner
 
@@ -327,6 +365,9 @@ async def test_execute_loop_stops_on_repeated_successful_reads() -> None:
         mcp_servers=[],
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.mark_delivery(
+        "/app/baseline.txt", status="written", size=1, sha256="baseline"
+    )
 
     summary = await runner._execute_loop()
 

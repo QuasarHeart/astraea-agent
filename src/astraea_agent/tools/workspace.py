@@ -897,6 +897,58 @@ async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict
     }
 
 
+def _state_update_from_operations(update: dict[str, Any]) -> dict[str, Any]:
+    if "operations" not in update:
+        # Direct callers may still use the legacy flat shape. The model-facing
+        # schema exposes only typed operations.
+        return update
+    operations = update.get("operations")
+    if not isinstance(operations, list):
+        raise StructuredOutputError(
+            "SEMANTIC_VALIDATION", "update.operations must be an array", "update.operations"
+        )
+    flat: dict[str, Any] = {}
+    contract: dict[str, Any] = {}
+    for operation in operations:
+        if not isinstance(operation, dict):
+            continue
+        kind = str(operation.get("op", ""))
+        data = {key: value for key, value in operation.items() if key != "op" and value is not None}
+        if kind == "set_goal":
+            flat["goal"] = data.get("goal")
+        elif kind == "set_contract":
+            contract.update(data)
+        elif kind == "upsert_requirement":
+            flat.setdefault("requirements", []).append(data)
+        elif kind == "upsert_plan":
+            flat.setdefault("plan", []).append(data)
+        elif kind == "add_constraint":
+            flat.setdefault("constraints", []).append(data)
+        elif kind == "add_evidence":
+            flat.setdefault("evidence", []).append(data)
+        elif kind == "add_standard":
+            flat.setdefault("standards", []).append(data)
+        elif kind == "add_calculation":
+            flat.setdefault("calculations", []).append(data)
+        elif kind == "add_decision":
+            flat.setdefault("decisions", []).append(data.get("text", ""))
+        elif kind == "add_open_question":
+            flat.setdefault("open_questions", []).append(data.get("text", ""))
+        elif kind == "add_lesson":
+            flat.setdefault("lessons", []).append(data)
+        elif kind == "register_delivery":
+            flat.setdefault("deliveries", []).append(data)
+        else:
+            raise StructuredOutputError(
+                "SEMANTIC_VALIDATION",
+                f"Unknown task-state operation: {kind or '<missing>'}",
+                "update.operations",
+            )
+    if contract:
+        flat["contract"] = contract
+    return flat
+
+
 async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     update = args.get("update")
     if isinstance(update, str):
@@ -922,7 +974,8 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
             ),
             "update",
         )
-    report = ctx.state.apply_update(update)
+    state_update = _state_update_from_operations(update)
+    report = ctx.state.apply_update(state_update)
     ctx.observer.audit_event(
         "task_state.updated",
         payload_chars=payload_chars,
@@ -951,8 +1004,8 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
     if not report.get("applied_anything"):
         content = (
             "Task state unchanged: no recognized fields contained persistable data. "
-            "Use update.requirements[].statement (or text/description), "
-            "update.plan[].title, or the documented contract fields."
+            "Use typed update.operations such as upsert_requirement, upsert_plan, "
+            "set_contract, add_open_question, or register_delivery."
         )
         if ignored:
             content += "; ignored invalid/incomplete records: " + ", ".join(
@@ -1023,166 +1076,169 @@ COMMAND_SCHEMA = _object_schema(
     },
     ["command"],
 )
+def _state_operation(
+    name: str, properties: dict[str, Any], required: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {"op": {"const": name},
+            **properties,
+        },
+        "required": ["op", *required],
+        "additionalProperties": False,
+    }
+
+
 STATE_SCHEMA = _object_schema(
     {
         "update": {
             "type": "object",
             "description": (
-                "Persist a small task-state patch. Write the minimum useful contract first, "
-                "then add records in small batches. Do not include file contents or secrets."
+                "Persist task state as a small list of typed operations. Each operation "
+                "contains only the fields needed for that action. Do not include file "
+                "contents or secrets."
             ),
             "properties": {
-                "goal": {"type": "string", "minLength": 1},
-                "deliverables": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "maxItems": 20,
-                },
-                "hard_constraints": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "maxItems": 20,
-                },
-                "soft_objectives": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "maxItems": 20,
-                },
-                "assumptions": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "maxItems": 20,
-                },
-                "acceptance_criteria": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "maxItems": 20,
-                },
-                "requirements": {
+                "operations": {
                     "type": "array",
                     "maxItems": 8,
                     "items": {
-                        "type": "object",
-                        "properties": {
-                            "id": {"type": "string"},
-                            "statement": {"type": "string", "minLength": 1},
-                            "source": {"type": "string"},
-                            "acceptance": {"type": "string"},
-                            "hard": {"type": "boolean"},
-                        },
-                        "required": ["statement"],
-                        "additionalProperties": False,
+                        "oneOf": [
+                            _state_operation(
+                                "set_goal",
+                                {"goal": {"type": "string", "minLength": 1}},
+                                ("goal",),
+                            ),
+                            _state_operation(
+                                "set_contract",
+                                {
+                                    "deliverables": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "maxItems": 20,
+                                    },
+                                    "hard_constraints": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "maxItems": 20,
+                                    },
+                                    "soft_objectives": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "maxItems": 20,
+                                    },
+                                    "assumptions": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "maxItems": 20,
+                                    },
+                                    "acceptance_criteria": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "maxItems": 20,
+                                    },
+                                },
+                            ),
+                            _state_operation(
+                                "upsert_requirement",
+                                {
+                                    "id": {"type": "string"},
+                                    "statement": {"type": "string", "minLength": 1},
+                                    "source": {"type": "string"},
+                                    "acceptance": {"type": "string"},
+                                    "hard": {"type": "boolean"},
+                                },
+                                ("statement",),
+                            ),
+                            _state_operation(
+                                "upsert_plan",
+                                {
+                                    "id": {"type": "string"},
+                                    "title": {"type": "string", "minLength": 1},
+                                    "verification": {"type": "string"},
+                                    "status": {
+                                        "type": "string",
+                                        "enum": [
+                                            "pending",
+                                            "running",
+                                            "done",
+                                            "failed",
+                                            "skipped",
+                                        ],
+                                    },
+                                },
+                                ("title",),
+                            ),
+                            _state_operation(
+                                "add_constraint",
+                                {"text": {"type": "string", "minLength": 1}},
+                                ("text",),
+                            ),
+                            _state_operation(
+                                "add_evidence",
+                                {
+                                    "source": {"type": "string"},
+                                    "summary": {"type": "string"},
+                                },
+                                ("source", "summary"),
+                            ),
+                            _state_operation(
+                                "add_standard",
+                                {
+                                    "code": {"type": "string"},
+                                    "source": {"type": "string"},
+                                    "clause": {"type": "string"},
+                                },
+                                ("code",),
+                            ),
+                            _state_operation(
+                                "add_calculation",
+                                {
+                                    "title": {"type": "string"},
+                                    "formula": {"type": "string"},
+                                    "value": {"type": "number"},
+                                    "unit": {"type": "string"},
+                                    "dimension": {
+                                        "type": "array",
+                                        "items": {"type": "integer"},
+                                        "minItems": 7,
+                                        "maxItems": 7,
+                                    },
+                                },
+                                ("formula", "value", "unit", "dimension"),
+                            ),
+                            _state_operation(
+                                "add_decision",
+                                {"text": {"type": "string", "minLength": 1}},
+                                ("text",),
+                            ),
+                            _state_operation(
+                                "add_open_question",
+                                {"text": {"type": "string", "minLength": 1}},
+                                ("text",),
+                            ),
+                            _state_operation(
+                                "add_lesson",
+                                {
+                                    "trigger": {"type": "string"},
+                                    "fix": {"type": "string", "minLength": 1},
+                                    "validation": {"type": "string"},
+                                },
+                                ("fix",),
+                            ),
+                            _state_operation(
+                                "register_delivery",
+                                {
+                                    "path": {"type": "string"},
+                                    "note": {"type": "string"},
+                                },
+                                ("path",),
+                            ),
+                        ]
                     },
-                },
-                "plan": {
-                    "type": "array",
-                    "maxItems": 7,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "id": {"type": "string"},
-                            "title": {"type": "string", "minLength": 1},
-                            "verification": {"type": "string"},
-                            "status": {
-                                "type": "string",
-                                "enum": ["pending", "running", "done", "failed", "skipped"],
-                            },
-                        },
-                        "required": ["title"],
-                        "additionalProperties": False,
-                    },
-                },
-                "constraints": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "maxItems": 20,
-                },
-                "evidence": {
-                    "type": "array",
-                    "maxItems": 8,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "source": {"type": "string"},
-                            "summary": {"type": "string"},
-                        },
-                        "required": ["source", "summary"],
-                        "additionalProperties": False,
-                    },
-                },
-                "standards": {
-                    "type": "array",
-                    "maxItems": 8,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "code": {"type": "string"},
-                            "source": {"type": "string"},
-                            "clause": {"type": "string"},
-                        },
-                        "required": ["code"],
-                        "additionalProperties": False,
-                    },
-                },
-                "calculations": {
-                    "type": "array",
-                    "maxItems": 8,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "title": {"type": "string"},
-                            "formula": {"type": "string"},
-                            "value": {"type": "number"},
-                            "unit": {"type": "string"},
-                            "dimension": {
-                                "type": "array",
-                                "items": {"type": "integer"},
-                                "minItems": 7,
-                                "maxItems": 7,
-                            },
-                        },
-                        "required": ["formula", "value", "unit", "dimension"],
-                        "additionalProperties": False,
-                    },
-                },
-                "decisions": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "maxItems": 20,
-                },
-                "open_questions": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "maxItems": 20,
-                },
-                "lessons": {
-                    "type": "array",
-                    "maxItems": 8,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "trigger": {"type": "string"},
-                            "fix": {"type": "string", "minLength": 1},
-                            "validation": {"type": "string"},
-                        },
-                        "required": ["fix"],
-                        "additionalProperties": False,
-                    },
-                },
-                "deliveries": {
-                    "type": "array",
-                    "maxItems": 20,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": "string"},
-                            "note": {"type": "string"},
-                        },
-                        "required": ["path"],
-                        "additionalProperties": False,
-                    },
-                },
+                }
             },
+            "required": ["operations"],
             "additionalProperties": False,
         }
     },

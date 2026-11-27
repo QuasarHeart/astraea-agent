@@ -103,8 +103,9 @@ def build_registry() -> ToolRegistry:
     registry.register(
         ToolDefinition(
             "update_task_state",
-            "Update the task contract, requirements, standards, constraints, evidence, "
-            "calculations, plan, decisions, lessons, and delivery list",
+            "Persist task state with small typed operations for contract, requirements, "
+            "standards, constraints, evidence, calculations, plan, decisions, questions, "
+            "lessons, and deliveries",
             STATE_SCHEMA,
             update_task_state,
             "state",

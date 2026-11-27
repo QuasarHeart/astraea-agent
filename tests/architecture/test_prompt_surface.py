@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 
 from astraea_agent.agent.loop import (
+    _BASELINE_ACTION_NOTICE,
+    _BASELINE_CREATED_NOTICE,
     _EARLY_BASELINE_NOTICE,
     _LENGTH_NOTICE,
     _REASONING_NOTICE,
@@ -48,6 +50,8 @@ RUNTIME_NOTICES = {
     "transport_timeout": _TRANSPORT_TIMEOUT_NOTICE,
     "planning_timeout": _PLANNING_TIMEOUT_NOTICE,
     "early_baseline": _EARLY_BASELINE_NOTICE,
+    "baseline_action": _BASELINE_ACTION_NOTICE,
+    "baseline_created": _BASELINE_CREATED_NOTICE,
 }
 
 
@@ -108,8 +112,11 @@ def test_workspace_map_is_data_only() -> None:
         assert tool_name not in rendered
 
 
-def test_state_schema_is_strict_friendly() -> None:
-    assert strictify_tool_schema(STATE_SCHEMA) is not None
+def test_state_schema_uses_small_typed_operations() -> None:
+    assert strictify_tool_schema(STATE_SCHEMA) is None
+    update_schema = STATE_SCHEMA["properties"]["update"]
+    assert set(update_schema["properties"]) == {"operations"}
+    assert update_schema["properties"]["operations"]["maxItems"] == 8
 
 
 def test_verifier_prompt_and_schema_share_verdict_enum() -> None:

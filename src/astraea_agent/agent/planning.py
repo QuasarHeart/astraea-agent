@@ -295,10 +295,10 @@ class PlanningAgent:
             _, messages = await self._run(
                 "contract",
                 "Reminder: no actual requirements have been registered via update_task_state yet. "
-                "Call update_task_state now with a small update containing deliverables, "
-                "acceptance_criteria, and up to 8 requirements. Each requirement needs only "
-                "statement, source, optional acceptance, and optional hard. Inspect the previous "
-                "tool result before rereading evidence.",
+                "Call update_task_state now with typed operations: set_contract plus up "
+                "to 8 upsert_requirement operations. Each requirement needs only statement, "
+                "source, optional acceptance, and optional hard. Inspect the previous tool "
+                "result before rereading evidence.",
                 messages=messages,
                 phase_deadline=phase_deadline,
             )
@@ -339,9 +339,9 @@ class PlanningAgent:
             _, messages = await self._run(
                 "planning",
                 "Reminder: no real plan milestones have been registered via update_task_state yet. "
-                "Call update_task_state with update.plan. Each milestone needs only title, "
-                "verification, and optional id/status. Inspect the previous tool result before "
-                "rereading evidence.",
+                "Call update_task_state with upsert_plan operations. Each milestone needs "
+                "only title, verification, and optional id/status. Inspect the previous tool "
+                "result before rereading evidence.",
                 messages=messages,
                 phase_deadline=phase_deadline,
             )

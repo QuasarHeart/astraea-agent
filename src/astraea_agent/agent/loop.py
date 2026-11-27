@@ -69,6 +69,17 @@ _TRANSPORT_TIMEOUT_NOTICE = (
     "Keep the configured reasoning intensity unchanged. Use the saved task state and emit "
     "the next useful tool call now. Do not reread unchanged files or repeat broad analysis."
 )
+_BASELINE_ACTION_NOTICE = (
+    "[Baseline mode] Produce a concrete executable artifact before optimizing. "
+    "Use write_file to create a generator/check script or a baseline deliverable, or use "
+    "run_command to create and verify it. Do not survey the repository, reread unchanged "
+    "sources, update task state, or perform broad layout optimization in this mode."
+)
+_BASELINE_CREATED_NOTICE = (
+    "[Baseline accepted] A concrete write or command action succeeded. Continue from that "
+    "artifact: verify it, then optimize incrementally. Do not restart broad analysis."
+)
+_BASELINE_ACTION_TOOLS = {"write_file", "run_command"}
 _BACKGROUND_SKILL_TASKS: set[asyncio.Task[None]] = set()
 
 
@@ -327,6 +338,15 @@ class AgentRunner:
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+    def _has_changed_artifact(self) -> bool:
+        for path, item in self.state.deliveries.items():
+            if item.status not in {"written", "packaged", "verified"} or not (item.size or 0):
+                continue
+            initial = self.snapshot.initial_hashes.get(path) if self.snapshot is not None else None
+            if initial is None or item.sha256 != initial[1]:
+                return True
+        return False
+
     async def _execute_loop(
         self, *, prompt_name: str = "execution", phase_context: str = ""
     ) -> str:
@@ -338,12 +358,35 @@ class AgentRunner:
         transport_timeouts = 0
         no_progress_turns = 0
         last_snapshot: str | None = None
-        force_tool = False
+        execute_started_at = asyncio.get_running_loop().time()
+        baseline_created = self._has_changed_artifact()
+        execute_mode = "optimize" if baseline_created else "baseline"
+        self.observer.audit_event(
+            "execute.mode_changed",
+            mode=execute_mode,
+            baseline_created=baseline_created,
+        )
+        force_tool = not baseline_created
         while (
             self.model_calls < self.settings.max_model_calls
             and self.tool_calls < self.settings.max_tool_calls
         ):
             self.budget.ensure_soft_active()
+            if (
+                not baseline_created
+                and asyncio.get_running_loop().time() - execute_started_at
+                >= self.settings.execute_baseline_timeout_sec
+            ):
+                self.observer.audit_event(
+                    "execute.baseline_timeout",
+                    elapsed_sec=asyncio.get_running_loop().time() - execute_started_at,
+                    model_calls=self.model_calls,
+                    tool_calls=self.tool_calls,
+                )
+                return (
+                    "Baseline deadline reached before a concrete write or command action; "
+                    "stop and organize existing results"
+                )
             snapshot = self._progress_fingerprint()
             if last_snapshot is not None and snapshot == last_snapshot:
                 no_progress_turns += 1
@@ -363,8 +406,18 @@ class AgentRunner:
             self.registry.unregister_prefix("mcp__")
             register_exposed_mcp_tools(self.registry, self.tool_context)
             tools = self.registry.schemas()
+            request_prompt = prompt
+            if not baseline_created:
+                tools = [
+                    tool
+                    for tool in tools
+                    if tool.get("function", {}).get("name") in _BASELINE_ACTION_TOOLS
+                ]
+                request_prompt = f"{prompt}\n\n{_BASELINE_ACTION_NOTICE}"
             try:
-                messages = self.context_builder.build(self.state, self.budget, prompt, tools=tools)
+                messages = self.context_builder.build(
+                    self.state, self.budget, request_prompt, tools=tools
+                )
             except ContextBudgetExceeded as exc:
                 self.observer.audit_event(
                     "context.budget_exceeded",
@@ -378,7 +431,7 @@ class AgentRunner:
                 self.budget,
                 effort=None,
                 cancel_event=self.transport.cancelled,
-                tool_choice="required" if force_tool and tools else None,
+                tool_choice="required" if (force_tool or not baseline_created) and tools else None,
                 retry_timeouts=False,
             )
             self.model_calls += 1
@@ -445,6 +498,13 @@ class AgentRunner:
                 continue
 
             if not turn.tool_calls:
+                if not baseline_created:
+                    self.state.archive.append({"role": "user", "content": _BASELINE_ACTION_NOTICE})
+                    self.observer.audit_event(
+                        "execute.baseline_action_required", turn=self.model_calls
+                    )
+                    force_tool = True
+                    continue
                 # Hook 3: pre-completion gate (stop with no tools).
                 reason = await self._pre_completion_check()
                 if reason is not None and self._gate_interceptions < 3:
@@ -466,6 +526,24 @@ class AgentRunner:
 
             self._output_recoveries = 0
             force_tool = False
+            if not baseline_created and any(
+                call.name not in _BASELINE_ACTION_TOOLS for call in turn.tool_calls
+            ):
+                blocked = turn.tool_calls
+                self.tool_calls += len(blocked)
+                append_skipped_tool_results(
+                    self.state.archive,
+                    blocked,
+                    "Baseline mode only accepts write_file or run_command; "
+                    "produce a concrete artifact",
+                )
+                self.observer.audit_event(
+                    "execute.baseline_action_rejected",
+                    turn=self.model_calls,
+                    tools=[call.name for call in blocked],
+                )
+                force_tool = True
+                continue
             budget_remaining = self.settings.max_tool_calls - self.tool_calls
             executable_limit = min(MAX_TOOL_CALLS_PER_TURN, max(0, budget_remaining))
             executable = turn.tool_calls[:executable_limit]
@@ -482,6 +560,37 @@ class AgentRunner:
                 self.registry.unregister_prefix("mcp__")
                 register_exposed_mcp_tools(self.registry, self.tool_context)
             append_tool_results_batch(self.state.archive, results)
+            if not baseline_created:
+                accepted = next(
+                    (
+                        (call, result)
+                        for call, result in zip(executable, results, strict=True)
+                        if call.name in _BASELINE_ACTION_TOOLS and result.ok
+                    ),
+                    None,
+                )
+                if accepted is not None:
+                    call, result = accepted
+                    baseline_created = True
+                    execute_mode = "optimize"
+                    self._early_baseline_sent = True
+                    elapsed = asyncio.get_running_loop().time() - execute_started_at
+                    self.observer.audit_event(
+                        "execute.baseline_created",
+                        elapsed_sec=elapsed,
+                        tool=call.name,
+                        path=result.metadata.get("path", ""),
+                        model_calls=self.model_calls,
+                        tool_calls=self.tool_calls,
+                    )
+                    self.observer.audit_event(
+                        "execute.mode_changed",
+                        mode=execute_mode,
+                        baseline_created=True,
+                    )
+                    self.state.archive.append(
+                        {"role": "user", "content": _BASELINE_CREATED_NOTICE}
+                    )
             if skipped:
                 append_skipped_tool_results(
                     self.state.archive,

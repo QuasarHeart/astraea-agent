@@ -233,3 +233,50 @@ Kimi 在 Requirements 阶段连续出现：
 - 状态 Schema strict-friendly 与字段最小化测试；
 - Verifier Prompt/Schema enum 一致性测试；
 - Prompt surface fixture 增加 runtime notices，覆盖原来遗漏的隐藏提示。
+
+## 6. 2026-11-27：Baseline 硬门禁、typed operations 与超时分类
+
+### 6.1 实验证据
+
+Run `9b73bd24c93b` 使用 `moonshotai/kimi-k3.1-pro`、`reasoning_effort=max`。Requirements 和 Plan 正常完成，但 Execute 出现两轮纯推理：
+
+- 第一轮 42,656 reasoning chars、900 秒、0 tool call；
+- 恢复后只调用一次 `survey_repository`；
+- 第二轮 48,608 reasoning chars、900 秒、0 tool call；
+- 两轮合计 91,264 reasoning chars、约 30 分钟，没有 write/run action；
+- 最终进入 Verify，确定性检查报 `no_deliveries`，IFC stub 未变化。
+
+同时发现状态工具虽已精简记录字段，但 Strict 仍迫使模型发送 16 个顶层字段，其中大量为 null。
+
+### 6.2 业界调研结论
+
+- Anthropic interleaved thinking：推理应穿插工具结果，而不是一次性长独白。
+- OpenAI Agents SDK：max turns、model timeout、guardrails 和 tool error behavior 应由 runtime 管理。
+- LangGraph：用离散节点和固定控制流约束 Agent，错误按类型重试或兜底。
+- Temporal：区分总超时、单次执行超时和 heartbeat，长操作必须持续表达进展。
+- OpenAI Structured Outputs：strict 要求所有 properties required，宽 optional patch 会产生大量 null；小工具或 typed operations 更合适。
+- AWS gated review：先运行确定性门禁，再让 Agent 做有界 self-correction。
+
+### 6.3 P0 改动
+
+- Execute 初始进入 Baseline mode，只暴露 `write_file` / `run_command`；
+- `survey_repository`、重复读取和状态更新在 baseline 未完成时被拒绝；
+- 成功 write/command 后记录 `execute.baseline_created`，切到 Optimize mode；
+- Baseline wall-clock deadline 900 秒，超时记录 `execute.baseline_timeout` 并结束 Execute；
+- `model_call_timeout_sec` 提高到 1800 秒，reasoning 软上限保持 900 秒，持续 reasoning 不再被误报为 transport timeout。
+
+### 6.4 P1 改动
+
+- `update_task_state` 改为 typed `update.operations`；
+- 每个 operation 只包含该动作需要的字段；
+- 单次最多 8 个 operations，JSON 上限 20,000 字符；
+- operations 使用 `oneOf`，Auto 跳过 state tool strict，避免宽 null JSON；
+- 保留内部 legacy flat shape 兼容，但不再暴露给模型。
+
+### 6.5 P2 改动
+
+- 新增 baseline/mode/action/timeout 审计事件；
+- harness-ui 展示 Baseline/Optimize mode、baseline 创建和拒绝事件；
+- 修复阶段事件双通道重复显示；
+- Inspector 将工具 Schema 数量改名为 `tool_schemas`，与顶部已执行 tools 统计区分；
+- Baseline 限制工具集是 Provider 无关方案，不依赖 forced specific function，兼容 Claude thinking 和 OpenAI-compatible 模型。
