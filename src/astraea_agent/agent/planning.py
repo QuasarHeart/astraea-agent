@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -25,6 +26,13 @@ from .loop_helpers import (
 UsageCallback = Callable[[ModelTurn], Awaitable[None]]
 BudgetCheck = Callable[[], None]
 
+_PLANNING_TIMEOUT_NOTICE = (
+    "[Planning timeout] The previous model request stalled before producing a tool call. "
+    "Keep the configured reasoning intensity unchanged. Use the evidence already in task "
+    "state and call update_task_state now with the minimum useful contract or plan. "
+    "Do not reread files or start another broad analysis."
+)
+
 
 class PlanningAgent:
     def __init__(
@@ -36,7 +44,6 @@ class PlanningAgent:
         settings: Settings,
         observer: Observer,
         usage_callback: UsageCallback,
-        workspace_context: str = "",
         budget_check: BudgetCheck | None = None,
     ) -> None:
         self.state = state
@@ -45,10 +52,11 @@ class PlanningAgent:
         self.settings = settings
         self.observer = observer
         self.usage_callback = usage_callback
-        self.workspace_context = workspace_context
         self.budget_check = budget_check
         self.context_builder = ContextBuilder(settings, gateway.profile)
         self.policy = self.context_builder.policy
+        self._phase_transport_timeouts = 0
+        self._phase_started_at = 0.0
         self.registry = ToolRegistry()
         for name in (
             "survey_repository",
@@ -82,10 +90,14 @@ class PlanningAgent:
         extra: str,
         max_calls: int = 6,
         messages: list[dict[str, Any]] | None = None,
+        phase_deadline: float | None = None,
     ) -> tuple[str, list[dict[str, Any]]]:
         if messages is None:
             messages = [
-                {"role": "system", "content": self.policy},
+                {
+                    "role": "system",
+                    "content": self.context_builder.system_prompt(self.registry.schemas()),
+                },
                 {
                     "role": "user",
                     "content": f"{load_prompt(prompt_name)}\n\n{extra}",
@@ -96,8 +108,14 @@ class PlanningAgent:
         last_text = ""
         wrote_state = False
         output_recoveries = 0
+        read_rounds = 0
         force_tool = False
         for _ in range(max_calls):
+            if self._phase_transport_timeouts >= self.settings.max_transport_timeouts:
+                break
+            if phase_deadline is not None and asyncio.get_running_loop().time() >= phase_deadline:
+                self.observer.audit_event("planning.phase_timeout", prompt=prompt_name)
+                break
             tools = self.registry.schemas()
             try:
                 messages = self.context_builder.compact(self.state, messages, tools=tools)
@@ -110,11 +128,24 @@ class PlanningAgent:
                     effort=None,
                     cancel_event=self.context.transport.cancelled,
                     tool_choice="required" if force_tool and tools else None,
+                    retry_timeouts=False,
                 )
             except BudgetExceeded:
                 break
             self.context_builder.note_usage(turn.usage.input_tokens)
             await self.usage_callback(turn)
+            if turn.finish_reason == "transport_timeout":
+                self._phase_transport_timeouts += 1
+                self.observer.audit_event(
+                    "planning.transport_timeout",
+                    prompt=prompt_name,
+                    timeouts=self._phase_transport_timeouts,
+                )
+                if self._phase_transport_timeouts >= self.settings.max_transport_timeouts:
+                    break
+                messages.append({"role": "user", "content": _PLANNING_TIMEOUT_NOTICE})
+                force_tool = True
+                continue
             if turn.finish_reason in {"length", "max_tokens"}:
                 if turn.text:
                     messages.append({"role": "assistant", "content": turn.text})
@@ -193,6 +224,26 @@ class PlanningAgent:
                     "view_image",
                 )
             append_tool_results_batch(messages, results)
+            if any_read:
+                read_rounds += 1
+                if (
+                    not wrote_state
+                    and read_rounds >= self.settings.planning_read_rounds_before_force
+                ):
+                    force_tool = True
+                    self.observer.audit_event(
+                        "planning.read_round_without_state",
+                        prompt=prompt_name,
+                        read_rounds=read_rounds,
+                    )
+            if wrote_state:
+                self.observer.audit_event(
+                    "planning.state_written",
+                    prompt=prompt_name,
+                    elapsed_sec=asyncio.get_running_loop().time() - self._phase_started_at,
+                    read_rounds=read_rounds,
+                    transport_timeouts=self._phase_transport_timeouts,
+                )
             if len(turn.tool_calls) > len(executable):
                 append_skipped_tool_results(
                     messages,
@@ -225,12 +276,15 @@ class PlanningAgent:
             ],
             "types": sorted({entry.kind for entry in self.state.repository.values()}),
         }
+        self._phase_transport_timeouts = 0
+        self._phase_started_at = asyncio.get_running_loop().time()
+        phase_deadline = self._phase_started_at + self.settings.planning_phase_timeout_sec
         _, messages = await self._run(
             "contract",
             f"Original task:\n{self.state.instruction}\n\n"
-            f"Workspace map:\n{self.workspace_context or '(unavailable)'}\n\n"
             f"Repository clues:\n{repository}\n\n"
             f"Current task state:\n{self.state.prompt_summary()}",
+            phase_deadline=phase_deadline,
         )
         for _ in range(2):
             if any(
@@ -241,11 +295,12 @@ class PlanningAgent:
             _, messages = await self._run(
                 "contract",
                 "Reminder: no actual requirements have been registered via update_task_state yet. "
-                "Call update_task_state now with update.requirements (each with statement, "
-                "description, or text plus source) and update.contract.deliverables / "
-                "acceptance_criteria from the evidence you just gathered. Inspect the previous "
-                "tool result and satisfy any ignored-record warning before rereading evidence.",
+                "Call update_task_state now with a small update containing deliverables, "
+                "acceptance_criteria, and up to 8 requirements. Each requirement needs only "
+                "statement, source, optional acceptance, and optional hard. Inspect the previous "
+                "tool result before rereading evidence.",
                 messages=messages,
+                phase_deadline=phase_deadline,
             )
         self._retain_turns(messages)
         if not self.state.requirements:
@@ -263,13 +318,16 @@ class PlanningAgent:
             ]
 
     async def build_plan(self) -> None:
+        self._phase_transport_timeouts = 0
+        self._phase_started_at = asyncio.get_running_loop().time()
+        phase_deadline = self._phase_started_at + self.settings.planning_phase_timeout_sec
         _, messages = await self._run(
             "planning",
             (
                 f"Original task:\n{self.state.instruction}\n\n"
-                f"Workspace map:\n{self.workspace_context or '(unavailable)'}\n\n"
                 f"Current task state:\n{self.state.prompt_summary()}"
             ),
+            phase_deadline=phase_deadline,
         )
         for _ in range(2):
             fallback_only = (
@@ -281,11 +339,11 @@ class PlanningAgent:
             _, messages = await self._run(
                 "planning",
                 "Reminder: no real plan milestones have been registered via update_task_state yet. "
-                "Call update_task_state with update.plan (each entry needs a title/name/milestone "
-                "plus verification/evidence/exit_condition) from recorded requirements. "
-                "Inspect the previous tool result and satisfy any ignored-record warning before "
+                "Call update_task_state with update.plan. Each milestone needs only title, "
+                "verification, and optional id/status. Inspect the previous tool result before "
                 "rereading evidence.",
                 messages=messages,
+                phase_deadline=phase_deadline,
             )
         self._retain_turns(messages)
         if not self.state.plan:

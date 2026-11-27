@@ -23,6 +23,8 @@
 - `reasoning_char_cap >= 0`，0 表示禁用隐藏推理字符上限；
 - `reasoning_time_cap_sec >= 0`，0 表示禁用推理耗时上限；
 - `max_consecutive_output_recoveries >= 1`；
+- `max_transport_timeouts >= 1`；
+- `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `max_state_payload_chars` 必须为正数；
 - `read_cache_max_entries` / `read_cache_max_chars` 必须为正数；
 - `structured_output_mode` 必须是 `auto`、`strict` 或 `off`；
 - `max_structured_repairs` 必须在 0～3 之间。
@@ -38,6 +40,10 @@
 | `max_repair_rounds` | 2 | repair 轮次上限 |
 | `max_no_progress_turns` | 12 | 有效 TaskState 无进展检测阈值 |
 | `max_consecutive_output_recoveries` | 3 | 连续 reasoning/length 恢复上限 |
+| `max_transport_timeouts` | 2 | Planning/Execute/Verify 连续传输超时上限；达到后强制行动或兜底 |
+| `planning_phase_timeout_sec` | 1800 | Requirements/Plan 单阶段墙钟上限 |
+| `planning_read_rounds_before_force` | 2 | 只读未写状态的轮次阈值，之后强制下一次工具调用 |
+| `max_state_payload_chars` | 20000 | 单次 `update_task_state` JSON 字符上限 |
 | `model_call_timeout_sec` | 900 | 模型调用超时 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
 | `reasoning_time_cap_sec` | 900 | 首个可见输出/隐藏推理 episode 耗时上限；0 禁用 |

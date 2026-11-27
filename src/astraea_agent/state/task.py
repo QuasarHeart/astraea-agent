@@ -101,6 +101,7 @@ def _normalize_state_update(
             ),
             "supersedes": ("supersedes", "supersedes_id", "replaces"),
             "confidence": ("confidence",),
+            "hard_constraint": ("hard_constraint", "hard"),
         },
         ("statement",),
     )
@@ -178,7 +179,7 @@ def _normalize_state_update(
             normalized["calculations"]
         )
     normalize_records(
-        "deliverables",
+        "deliveries",
         {"path": ("path", "file_path", "output_path"), "note": ("note", "description", "format")},
         ("path",),
     )
@@ -188,10 +189,21 @@ def _normalize_state_update(
         ("fix",),
     )
 
-    # Models sometimes put requirements inside contract or use "milestones"
-    # instead of the documented top-level keys. Promote those without losing
-    # explicitly supplied top-level values.
+    # Flat contract fields are the canonical model-facing shape. Keep nested
+    # contract normalization for direct callers and older stored updates.
     contract = update.get("contract")
+    contract = dict(contract) if isinstance(contract, dict) else {}
+    for target in (
+        "deliverables",
+        "hard_constraints",
+        "soft_objectives",
+        "assumptions",
+        "acceptance_criteria",
+    ):
+        if target in update and target not in contract:
+            contract[target] = update[target]
+    if contract:
+        normalized["contract"] = contract
     if isinstance(contract, dict):
         nested_requirements = contract.get("requirements")
         if "requirements" not in update and nested_requirements is not None:
@@ -261,7 +273,7 @@ def _normalize_state_update(
                     item.setdefault("verification", "Check output and record evidence")
                 break
 
-    for alias in ("assumptions_notes", "notes", "open_questions"):
+    for alias in ("assumptions_notes", "notes"):
         extra_raw = normalized.get(alias)
         if extra_raw in (None, ""):
             continue
@@ -373,6 +385,7 @@ class TaskState:
     evidence: dict[str, Evidence] = field(default_factory=dict)
     plan: list[PlanStep] = field(default_factory=list)
     decisions: list[str] = field(default_factory=list)
+    open_questions: list[str] = field(default_factory=list)
     deliveries: dict[str, DeliveryItem] = field(default_factory=dict)
     archive: list[dict[str, Any]] = field(default_factory=list)
     final_summary: str = ""
@@ -653,6 +666,7 @@ class TaskState:
     def apply_update(self, update: dict[str, Any]) -> dict[str, Any]:
         """Normalize, apply, and report structured model updates."""
         update, normalized_counts = _normalize_state_update(update)
+        goal_before = self.contract.goal
         contract_before = {
             name: list(getattr(self.contract, name))
             for name in (
@@ -674,6 +688,9 @@ class TaskState:
             "lessons": len(self.lessons),
         }
 
+        goal = update.get("goal")
+        if isinstance(goal, str) and goal.strip():
+            self.contract.goal = goal.strip()
         contract = update.get("contract")
         if isinstance(contract, dict):
             for name in (
@@ -751,12 +768,19 @@ class TaskState:
                 if decision:
                     self.decisions.append(str(decision))
 
-        deliverables = update.get("deliverables")
-        if isinstance(deliverables, list):
-            for item in deliverables:
+        deliveries = update.get("deliveries")
+        if isinstance(deliveries, list):
+            for item in deliveries:
                 if not isinstance(item, dict) or not item.get("path"):
                     continue
                 self.mark_delivery(str(item["path"]), note=str(item.get("note", "")))
+
+        open_questions = update.get("open_questions")
+        if isinstance(open_questions, list):
+            for question in open_questions:
+                text = str(question).strip()
+                if text and text not in self.open_questions:
+                    self.open_questions.append(text)
 
         for delete_key, target in (
             ("delete_requirements", self.requirements),
@@ -792,7 +816,7 @@ class TaskState:
                     revision=str(item.get("revision", "")),
                     status=str(item.get("status", "unknown")),
                     supersedes=str(item.get("supersedes", "")),
-                    hard_constraint=bool(item.get("hard_constraint", True)),
+                    hard_constraint=bool(item.get("hard_constraint", item.get("hard", True))),
                     acceptance_test=str(item.get("acceptance_test", "")),
                     confidence=str(item.get("confidence", "explicit")),
                     item_id=existing_id or requested_requirement_id,
@@ -818,8 +842,8 @@ class TaskState:
                     )
                 self.add_standard(
                     code=code,
-                    title=str(item.get("title", "")),
-                    edition=str(item.get("edition", "")),
+                    title=str(item.get("title", code)),
+                    edition=str(item.get("edition", "unknown")),
                     clause=str(item.get("clause", "")),
                     source=str(item.get("source", "model")),
                     applicability=str(item.get("applicability", "")),
@@ -907,6 +931,8 @@ class TaskState:
             for name, values in contract_before.items()
             if values != getattr(self.contract, name)
         }
+        if self.contract.goal != goal_before:
+            contract_updates["goal"] = 1
         contract_fields = dict(contract_updates)
         contract = update.get("contract")
         if isinstance(contract, dict):
@@ -919,7 +945,11 @@ class TaskState:
             )
         added = {key: max(0, after[key] - before[key]) for key in after}
         current_state = {
-            "contract": {name: list(getattr(self.contract, name)) for name in contract_before},
+            "contract": {
+                "goal": self.contract.goal,
+                **{name: list(getattr(self.contract, name)) for name in contract_before},
+            },
+            "open_questions": list(self.open_questions),
             "requirements": [
                 {
                     "id": item.id,
@@ -959,6 +989,7 @@ class TaskState:
                 or contract_fields
                 or any(added.values())
                 or update.get("decisions")
+                or update.get("open_questions")
             ),
             "current_state": current_state,
         }
@@ -978,6 +1009,7 @@ class TaskState:
                 "recent_task_notes": self._recent_task_notes(),
             },
             "contract": {
+                "goal_preserved": bool(self.contract.goal),
                 "deliverables": list(self.contract.deliverables),
                 "hard_constraints": list(self.contract.hard_constraints),
                 "soft_objectives": self.contract.soft_objectives[-50:],
@@ -1062,6 +1094,7 @@ class TaskState:
                 for item in self.plan[-24:]
             ],
             "decisions": self.decisions[-20:],
+            "open_questions": self.open_questions[-20:],
             "deliveries": [
                 {"path": item.path, "status": item.status, "size": item.size, "note": item.note}
                 for item in list(self.deliveries.values())
@@ -1146,6 +1179,7 @@ class TaskState:
                 "session": self.session,
                 "instruction": self.instruction,
                 "workdir": self.workdir,
+                "open_questions": self.open_questions[-20:],
             },
             "deliverables": [
                 {"path": item.path, "status": item.status, "size": item.size}

@@ -301,13 +301,35 @@ class ContextBuilder:
     def __init__(self, settings: Settings, profile: ModelProfile) -> None:
         self.settings = settings
         self.profile = profile
-        self.policy = f"{load_prompt('policy')}\n\n{load_prompt('tools')}"
+        self.policy = load_prompt("policy")
         self._frozen_phase: str | None = None
         self._frozen_summary: dict[str, Any] | None = None
         self._turns_since_refresh = REFRESH_EVERY
         self._usage_scale = 1.0
         self._last_built_estimate: int | None = None
         self._task_state: TaskState | None = None
+
+    def system_prompt(self, tools: list[dict[str, Any]] | None = None) -> str:
+        if not tools:
+            return (
+                f"{self.policy}\n\nNo tools are available for this request. "
+                "Return only the output requested by the phase instruction."
+            )
+        lines = [self.policy, "", "Available tools for this request:"]
+        for tool in tools:
+            function = tool.get("function") if isinstance(tool, dict) else None
+            if not isinstance(function, dict):
+                continue
+            name = str(function.get("name", "unknown"))
+            description = str(function.get("description", "")).strip()
+            lines.append(f"- {name}: {description[:500]}")
+        lines.extend(
+            [
+                "",
+                "Use only the listed tools. Their schemas and execution results are authoritative.",
+            ]
+        )
+        return "\n".join(lines)
 
     def note_usage(self, input_tokens: int) -> None:
         if input_tokens > 0 and self._last_built_estimate:
@@ -362,7 +384,7 @@ class ContextBuilder:
             ]
         )
         messages = [
-            {"role": "system", "content": self.policy},
+            {"role": "system", "content": self.system_prompt(tools)},
             *copy.deepcopy(state.archive),
             {"role": "user", "content": reminder},
         ]

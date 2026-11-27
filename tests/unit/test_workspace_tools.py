@@ -21,7 +21,13 @@ from astraea_agent.structured import (
 )
 from astraea_agent.tools import ToolBudget, ToolContext, ToolExecutor
 from astraea_agent.tools.catalog import build_registry
-from astraea_agent.tools.workspace import READ_SCHEMA, read_file, run_command, write_file
+from astraea_agent.tools.workspace import (
+    READ_SCHEMA,
+    STATE_SCHEMA,
+    read_file,
+    run_command,
+    write_file,
+)
 from tests.fakes import FakeTransport
 
 
@@ -304,6 +310,18 @@ def test_strict_and_canonical_read_schemas_share_optional_semantics() -> None:
     validate_structured(normalized, READ_SCHEMA)
 
 
+def test_state_schema_is_strict_friendly_and_minimal() -> None:
+    strict_schema = strictify_tool_schema(STATE_SCHEMA)
+    assert strict_schema is not None
+    properties = STATE_SCHEMA["properties"]["update"]["properties"]
+    assert "contract" not in properties
+    assert {"goal", "open_questions", "deliveries"} <= set(properties)
+    requirement_fields = set(properties["requirements"]["items"]["properties"])
+    assert requirement_fields == {"id", "statement", "source", "acceptance", "hard"}
+    assert properties["requirements"]["maxItems"] == 8
+    assert properties["plan"]["maxItems"] == 7
+
+
 def test_optional_null_normalization_recurses_into_nested_objects() -> None:
     schema = {
         "type": "object",
@@ -379,8 +397,6 @@ async def test_run_command_allows_workdir_paths() -> None:
 async def test_read_file_preserves_complete_medium_source_excerpt_and_invalidates_on_write() -> (
     None
 ):
-    import json
-
     ctx = _context()
     medium_json = "\n".join(f'{{"row": {idx}, "value": "site-spec"}}' for idx in range(250))
     ctx.transport.files["/app/agent_view.json"] = medium_json.encode("utf-8")
@@ -429,59 +445,81 @@ async def test_tool_schema_error_returns_structured_metadata() -> None:
 
 
 @pytest.mark.asyncio
-async def test_update_task_state_accepts_string_records_and_double_encoded_update() -> None:
+async def test_update_task_state_uses_small_canonical_patch() -> None:
     ctx = _context()
     executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
     result = await executor.execute(
         ToolCall(
-            id="string-state",
+            id="canonical-state",
             name="update_task_state",
             arguments={
                 "update": {
+                    "goal": "Produce a verified engineering report",
                     "constraints": ["Keep outside wetland buffer"],
-                    "requirements": ["Submit engineering report"],
+                    "requirements": [
+                        {
+                            "statement": "Submit engineering report",
+                            "source": "task_instruction",
+                            "acceptance": "Report exists and parses",
+                            "hard": True,
+                        }
+                    ],
                     "deliverables": ["/app/report.md"],
+                    "deliveries": [{"path": "/app/report.md"}],
+                    "open_questions": ["Confirm survey datum"],
                 }
             },
         ),
         ctx,
     )
     assert result.ok is True
+    assert ctx.state.contract.goal == "Produce a verified engineering report"
     assert any(
         item.text == "Keep outside wetland buffer"
         for item in ctx.state.constraints.values()
     )
-    assert any(
-        item.statement == "Submit engineering report"
-        for item in ctx.state.requirements.values()
-    )
+    requirement = next(iter(ctx.state.requirements.values()))
+    assert requirement.statement == "Submit engineering report"
+    assert requirement.acceptance_test == "Report exists and parses"
+    assert requirement.hard_constraint is True
+    assert "/app/report.md" in ctx.state.contract.deliverables
     assert "/app/report.md" in ctx.state.deliveries
-
-    encoded = await executor.execute(
-        ToolCall(
-            id="encoded-state",
-            name="update_task_state",
-            arguments={"update": json.dumps({"plan": [{"title": "Inspect inputs"}]})},
-        ),
-        ctx,
-    )
-    assert encoded.ok is True
-    assert any(step.title == "Inspect inputs" for step in ctx.state.plan)
+    assert ctx.state.open_questions == ["Confirm survey datum"]
+    assert result.metadata["payload_chars"] > 0
 
 
 @pytest.mark.asyncio
-async def test_update_task_state_accepts_assumptions_notes_without_schema_rejection() -> None:
+async def test_update_task_state_rejects_oversized_payload() -> None:
+    ctx = _context()
+    ctx.settings = Settings(max_state_payload_chars=20)
+    executor = ToolExecutor(build_registry(), ctx.settings, ctx.observer)
+    result = await executor.execute(
+        ToolCall(
+            id="large-state",
+            name="update_task_state",
+            arguments={"update": {"decisions": ["x" * 100]}},
+        ),
+        ctx,
+    )
+    assert result.ok is False
+    assert result.metadata["error_category"] == "PAYLOAD_TOO_LARGE"
+    assert "Split it into smaller updates" in result.content
+
+
+@pytest.mark.asyncio
+async def test_update_task_state_keeps_open_questions_separate_from_decisions() -> None:
     ctx = _context()
     executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
     result = await executor.execute(
         ToolCall(
-            id="u1",
+            id="questions",
             name="update_task_state",
             arguments={
                 "update": {
-                    "contract": {"deliverables": ["/app/out.ifc"]},
-                    "requirements": [{"text": "Keep outside wetland buffer"}],
-                    "assumptions_notes": ["Survey datum assumed NAVD88"],
+                    "deliverables": ["/app/out.ifc"],
+                    "requirements": [{"statement": "Keep outside wetland buffer"}],
+                    "assumptions": ["Survey datum assumed NAVD88"],
+                    "open_questions": ["Confirm governing edition"],
                 }
             },
         ),
@@ -489,4 +527,5 @@ async def test_update_task_state_accepts_assumptions_notes_without_schema_reject
     )
     assert result.ok is True
     assert "Survey datum assumed NAVD88" in ctx.state.contract.assumptions
-    assert "Survey datum assumed NAVD88" in ctx.state.decisions
+    assert ctx.state.open_questions == ["Confirm governing edition"]
+    assert "Confirm governing edition" not in ctx.state.decisions

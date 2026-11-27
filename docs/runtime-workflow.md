@@ -11,7 +11,9 @@
 3. 构建工具注册表和 `ToolContext`，其中包含 MCP 客户端、路径策略、执行超时、工具预算、读并发信号量、任务本地读缓存和写锁。
 4. 创建任务本地临时目录：`TaskBriefStore` 和 `TaskSkillStore`（后者位于 brief 目录下的 `skill.md`）。
 
-此时的 `TaskState.archive` 只保留不可变的任务指令；真正的大型工作区地图不会钉在每一次后续请求里，而是先提供给需求分析阶段。
+此时的 `TaskState.archive` 只保留不可变的任务指令；真正的大型工作区地图不会钉在每一次后续请求里，而是通过 `repository.workspace_summary` 提供给需求分析阶段。Bootstrap 地图只包含环境数据，不再包含工具命令。
+
+每次模型请求的 system prompt 由 `policy.md` 和本轮真实工具动态生成；不再全局注入静态 `tools.md`。Verifier 只看到只读工具，Skill Review 明确无工具。
 
 ## 2. 阶段机
 
@@ -60,7 +62,7 @@ RECEIVED → SURVEY → REQUIREMENTS → PLAN → EXECUTE → VERIFY → PACKAGE
 - 模型把工作拆成 4–7 个粗粒度里程碑，每个里程碑必须带验证条件；
 - 同样在写出一条真实计划前做门禁重试；运行时回退：至少生成一个 `s1` 步骤；过长计划截断到 24 步；第一步设为 running。
 
-两个阶段每轮最多 6 次模型往返；只要本阶段出现过一次 `update_task_state` 就提前停下，避免在建模阶段反复打转。只读不写的轮次会收到一次明确的登记提醒，避免下一阶段因状态为空而重复读取。
+两个阶段每轮最多 6 次模型往返；只要本阶段出现过一次被接受的 `update_task_state` 就提前停下。连续 2 个只读轮次仍未写状态时，下一轮强制工具调用。每个阶段有 1800 秒墙钟上限；传输超时第一次会注入立即写最小合同/计划的提示，第二次仍超时则使用运行时最小状态兜底。
 
 Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做有界恢复：保留已有消息历史，下一轮要求立即调用工具，连续达到 `max_consecutive_output_recoveries=3` 后记录 `planning.output_recovery_limit` 并结束本阶段扩张。恢复不降低 `reasoning_effort`。
 
@@ -78,6 +80,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。
 - 工具结果追加到 `state.archive`；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。
 - `length` / `max_tokens` / `reasoning_cap` 是有界恢复：注入 runtime notice，并在下一轮用 `tool_choice=required` 要求立即调用工具；连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
+- `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。
 - 第 35 个模型调用后，如果还没有任何交付物落盘，只发一次早期基线提醒。
 - 精确重复失败会触发循环检测；无进展指纹由 `TaskState.prompt_summary()`、交付物路径/状态/大小/SHA-256、证据来源/哈希/完整性标记共同计算，不再把模型调用次数或成功读取次数当作进展。默认连续 12 轮无有效状态变化会停止扩张并整理已有结果。

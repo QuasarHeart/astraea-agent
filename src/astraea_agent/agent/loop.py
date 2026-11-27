@@ -64,6 +64,11 @@ _REASONING_NOTICE = (
     "tool call from the saved task state. Do not reread unchanged files or re-derive the "
     "whole design."
 )
+_TRANSPORT_TIMEOUT_NOTICE = (
+    "[Runtime Notice] The previous model request stalled before producing a tool call. "
+    "Keep the configured reasoning intensity unchanged. Use the saved task state and emit "
+    "the next useful tool call now. Do not reread unchanged files or repeat broad analysis."
+)
 _BACKGROUND_SKILL_TASKS: set[asyncio.Task[None]] = set()
 
 
@@ -330,6 +335,7 @@ class AgentRunner:
             prompt = f"{prompt}\n\n{phase_context}"
         last_text = ""
         self._output_recoveries = 0
+        transport_timeouts = 0
         no_progress_turns = 0
         last_snapshot: str | None = None
         force_tool = False
@@ -373,6 +379,7 @@ class AgentRunner:
                 effort=None,
                 cancel_event=self.transport.cancelled,
                 tool_choice="required" if force_tool and tools else None,
+                retry_timeouts=False,
             )
             self.model_calls += 1
             self.context_builder.persist_projection(self.state, messages)
@@ -387,6 +394,21 @@ class AgentRunner:
                 append_assistant_turn(self.state.archive, turn)
             if turn.text:
                 last_text = turn.text
+
+            if turn.finish_reason == "transport_timeout":
+                transport_timeouts += 1
+                self.observer.audit_event(
+                    "execute.transport_timeout",
+                    turn=self.model_calls,
+                    timeouts=transport_timeouts,
+                )
+                if transport_timeouts >= self.settings.max_transport_timeouts:
+                    return last_text or (
+                        "Model transport timed out repeatedly; organize existing results"
+                    )
+                self.state.archive.append({"role": "user", "content": _TRANSPORT_TIMEOUT_NOTICE})
+                force_tool = True
+                continue
 
             # Hook 1a: reasoning soft-cap pause. Reasoning effort remains
             # unchanged; recovery only forces the next actionable tool call.
@@ -646,7 +668,6 @@ class AgentRunner:
                 self.settings,
                 self.observer,
                 self._report_stage_usage,
-                self.snapshot.render_workspace_map() if self.snapshot is not None else "",
                 self.budget.ensure_soft_active,
             )
             await planner.build_contract()

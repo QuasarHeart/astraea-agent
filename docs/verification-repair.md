@@ -35,14 +35,16 @@
 - `mcp_read_only_only=True`，且清空 `mcp_exposed_tools` / `mcp_pending_tools`，远端 MCP 执行由执行器拒绝；
 - `task_skills=None`，技能笔记不进审查上下文；
 - 最多 11 轮，最后一轮关掉工具，强制给出结论；
+- system prompt 根据本轮真实只读工具动态生成，最终无工具轮次明确要求只输出 verdict JSON；
 - `reasoning_cap` / `length` 会触发有界恢复，下一轮用 `tool_choice=none` 要求直接给出 verdict；连续超限标记为 verification incomplete，不误判为交付物需要 repair；
+- `transport_timeout` 第一次强制立即给出 verdict，连续达到 `max_transport_timeouts=2` 后标记 incomplete；
 - 最终 verdict 使用 `response_format=json_schema` 请求 provider 约束，并在客户端用 `VERIFIER_SCHEMA` 完整校验；缺失或格式错误时最多进行 `max_structured_repairs` 次无工具 reformat retry；仍无 verdict 才按需要 repair 处理；
 - prompt 要求只返回 verdict/summary/findings JSON object，不输出工具调用 XML 或 JSON 外说明。
 
 verdict 解析优先级：
 
 1. 按出现顺序提取完整 JSON 候选，优先验证最后一个完整 verdict object；
-2. 候选必须通过 `VERIFIER_SCHEMA`：verdict 只能是 PASS/FAIL/NEEDS_REPAIR/APPROVED/REJECTED，summary 必须是字符串，findings 必须是完整对象数组；
+2. 候选必须通过 `VERIFIER_SCHEMA`：verdict 只能是 PASS/FAIL/NEEDS_REPAIR/APPROVED/REJECTED，summary 必须是字符串，findings 必须是完整对象数组；Prompt 与 Schema 使用同一 enum。
 3. 只要存在 JSON 候选但没有任何一个通过 Schema，就返回无结论，不再用旧版正则从残缺 JSON 中猜测 verdict；
 4. 完全没有 JSON 候选时，才回退到旧版 `"verdict"` 片段和 `Verdict:` / `Conclusion:` 行；
 5. `PASS` / `APPROVED` 算通过，其他合法 token 算需要修复；

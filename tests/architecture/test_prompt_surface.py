@@ -11,16 +11,28 @@ Regenerate with: python tests/architecture/test_prompt_surface.py --render
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
-from astraea_agent.context import load_prompt
+from astraea_agent.agent.loop import (
+    _EARLY_BASELINE_NOTICE,
+    _LENGTH_NOTICE,
+    _REASONING_NOTICE,
+    _TRANSPORT_TIMEOUT_NOTICE,
+)
+from astraea_agent.agent.planning import _PLANNING_TIMEOUT_NOTICE
+from astraea_agent.config import Settings
+from astraea_agent.context import ContextBuilder, load_prompt
+from astraea_agent.models import ModelProfile
+from astraea_agent.runtime import WorkspaceSnapshot
+from astraea_agent.structured import VERIFIER_SCHEMA, strictify_tool_schema
 from astraea_agent.tools.catalog import build_registry
+from astraea_agent.tools.workspace import STATE_SCHEMA
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "prompt_surface.txt"
 PROMPT_NAMES = [
     "policy",
-    "tools",
     "contract",
     "planning",
     "execution",
@@ -30,6 +42,15 @@ PROMPT_NAMES = [
 ]
 
 
+RUNTIME_NOTICES = {
+    "length": _LENGTH_NOTICE,
+    "reasoning": _REASONING_NOTICE,
+    "transport_timeout": _TRANSPORT_TIMEOUT_NOTICE,
+    "planning_timeout": _PLANNING_TIMEOUT_NOTICE,
+    "early_baseline": _EARLY_BASELINE_NOTICE,
+}
+
+
 def render_surface() -> str:
     parts: list[str] = []
     for name in PROMPT_NAMES:
@@ -37,6 +58,10 @@ def render_surface() -> str:
     schemas = sorted(build_registry().schemas(), key=lambda s: s["function"]["name"])
     parts.append(
         "===== tools =====\n" + json.dumps(schemas, ensure_ascii=False, indent=2, sort_keys=True)
+    )
+    parts.append(
+        "===== runtime_notices =====\n"
+        + json.dumps(RUNTIME_NOTICES, ensure_ascii=False, indent=2, sort_keys=True)
     )
     return "\n\n".join(parts) + "\n"
 
@@ -48,6 +73,50 @@ def test_prompt_surface_matches_fixture() -> None:
         "Prompt surface drifted. Review the diff, then regenerate with:\n"
         "python tests/architecture/test_prompt_surface.py --render"
     )
+
+
+def test_prompt_templates_and_runtime_notices_are_english() -> None:
+    for name in PROMPT_NAMES:
+        assert not re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", load_prompt(name)), name
+    for name, notice in RUNTIME_NOTICES.items():
+        assert not re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", notice), name
+
+
+def test_dynamic_tool_guide_matches_actual_tool_set() -> None:
+    builder = ContextBuilder(Settings(), ModelProfile())
+    tools = build_registry().schemas()
+    prompt = builder.system_prompt(tools)
+    for tool in tools:
+        assert tool["function"]["name"] in prompt
+
+    read_only_names = {"read_file", "search_workspace", "view_image"}
+    read_only_tools = [tool for tool in tools if tool["function"]["name"] in read_only_names]
+    read_only_prompt = builder.system_prompt(read_only_tools)
+    assert "write_file" not in read_only_prompt
+    assert "run_command" not in read_only_prompt
+    assert "update_task_state" not in read_only_prompt
+
+    no_tools_prompt = builder.system_prompt([])
+    assert "No tools are available" in no_tools_prompt
+    assert "update_task_state" not in no_tools_prompt
+
+
+def test_workspace_map_is_data_only() -> None:
+    snapshot = WorkspaceSnapshot(workdir="/app", real_workdir="/app")
+    rendered = snapshot.render_workspace_map()
+    for tool_name in ("read_file", "edit_file", "run_command", "write_file"):
+        assert tool_name not in rendered
+
+
+def test_state_schema_is_strict_friendly() -> None:
+    assert strictify_tool_schema(STATE_SCHEMA) is not None
+
+
+def test_verifier_prompt_and_schema_share_verdict_enum() -> None:
+    prompt = load_prompt("verification")
+    verdicts = VERIFIER_SCHEMA["properties"]["verdict"]["enum"]
+    for verdict in verdicts:
+        assert verdict in prompt
 
 
 if __name__ == "__main__":

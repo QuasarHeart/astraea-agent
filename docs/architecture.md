@@ -31,7 +31,7 @@ Task Kernel（阶段机、预算、取消、收敛）
         │
         ├── Runtime Bootstrap（零模型轮次工作区勘察）
         ├── Task State / Brief Store（任务本地状态、Markdown 投影）
-        ├── Context Builder（阶段提示组装、压缩、溢出保护）
+        ├── Context Builder / Prompt Composer（阶段提示、动态工具指南、压缩、溢出保护）
         ├── Planning Agent（需求合同 + 计划）
         ├── Agent Runner（主执行循环、门禁、收敛）
         ├── Model Gateway（画像/预算、流式、结构化输出、降级、重试）
@@ -61,6 +61,7 @@ Task Kernel（阶段机、预算、取消、收敛）
 6. **失败可收敛**：验证失败只进入有界 repair；预算耗尽时保留已确认的交付物并降级收尾。
 7. **学习异步化**：技能审查不阻塞主流程；失败只影响学习效果，不影响任务完成。
 8. **结构化输出分层**：provider 原生 strict / JSON Schema 与客户端解析、Schema 校验、有界修复同时存在；Auto 不支持时降级，Strict 不降级。
+9. **Prompt 与工具权限同源**：system prompt 由基础 policy、阶段指令和本轮真实工具动态生成；无工具审查和只读验证不注入写工具指南。
 
 ## 4. 文档索引
 

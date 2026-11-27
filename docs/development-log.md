@@ -178,3 +178,58 @@ Planning 和主执行都采用相同策略：
 - 当前 `reasoning_time_cap_sec=900` 与 `model_call_timeout_sec=900` 相等，请求总 deadline 仍是最终保护边界。若强模型仍频繁触发 15 分钟上限，下一步应优先把单次调用总超时提高到 1800 秒，再评估是否需要进一步放宽 reasoning 软上限。
 - 本地 `harness-ui` 使用 kaggle conda 环境，包集合可能与官方任务镜像不同。依赖 `ifcopenshell` 等库的本地通过结果，必须在干净任务镜像中复核。
 - 缓存解决的是“相同读取重复执行”，不能替代模型对证据的主动整理；无进展指纹和门禁仍然是防止语义层空转的核心。
+
+## 5. 2026-11-27：Prompt、状态工具与超时恢复治理
+
+### 5.1 触发问题
+
+Kimi 在 Requirements 阶段连续出现：
+
+- Strict 可选字段 null 被旧 Schema 误拒，六个文件读取两次；
+- 读取完整证据后累计约 44,000 推理字符仍未调用 `update_task_state`；
+- 两次流 idle timeout，原样重试没有强制行动；
+- 模型试图一次生成巨型 requirement JSON；
+- Contract prompt 要求再次保存 immutable goal，但该字段已存在且不在工具 Schema/摘要中；
+- 全局 `tools.md` 被注入 Verifier/Skill Review，Bootstrap 地图在只读阶段要求写文件和跑命令。
+
+### 5.2 Prompt 组装改造
+
+- 删除全局静态 `tools.md`；
+- `ContextBuilder.system_prompt(tools)` 根据本轮真实工具动态生成英文工具指南；
+- Verifier 每轮按只读工具集更新 system prompt，最终无工具轮次明确只输出 JSON；
+- Skill Review 明确无工具；
+- Bootstrap workspace map 改为纯数据，不再包含工具命令；
+- Contract prompt 明确原始指令已保存在 `TaskState.instruction` / `TaskContract.goal`，禁止重复复制；
+- 只读阶段只记录公式和验证方法，执行阶段才运行脚本；
+- Verifier Prompt 与 `VERIFIER_SCHEMA` 统一为同一 verdict enum；
+- Workspace map 不再在 Planning extra 中重复注入。
+
+### 5.3 `update_task_state` 精简
+
+- 模型可见 Schema 改为扁平 canonical 结构；
+- Requirement 仅保留 `statement`、`source`、`acceptance`、`hard`、可选 `id`；
+- Plan 仅保留 `title`、`verification`、`status`、可选 `id`；
+- requirements 单次最多 8 条，plan 最多 7 条，其他列表最多 20 条；
+- JSON 默认上限 20,000 字符，超限返回 `PAYLOAD_TOO_LARGE`；
+- `open_questions` 成为独立 TaskState 字段，不再并入 decisions；
+- Schema 变为 strict-friendly，Auto 可以直接对状态工具启用 strict；
+- 内部归一化保留旧 alias 兼容，但不再暴露给模型。
+
+### 5.4 超时恢复
+
+- 新增 `retry_timeouts=false` 的阶段调用模式；
+- 第一次 `transport_timeout` 注入明确提示，下一轮强制工具调用或 verdict；
+- Planning 连续 2 个只读轮次未写状态后强制行动；
+- Planning 单阶段墙钟上限 1800 秒；
+- 连续 2 次传输超时后：Planning 使用最小状态兜底，Execute 整理已有结果，Verifier 标记 incomplete；
+- 新增 `model.transport_timeout`、`planning.*`、`execute.transport_timeout`、`verification.transport_timeout`、`task_state.updated` 审计事件。
+
+### 5.5 Prompt 治理测试
+
+- Prompt 模板与 runtime notice 英文 lint；
+- 动态工具指南与真实 registry 一致性测试；
+- 无工具/只读阶段不得出现写工具指令；
+- Bootstrap map 数据-only 测试；
+- 状态 Schema strict-friendly 与字段最小化测试；
+- Verifier Prompt/Schema enum 一致性测试；
+- Prompt surface fixture 增加 runtime notices，覆盖原来遗漏的隐藏提示。

@@ -158,7 +158,7 @@ class TaskSkillReviewer:
         sanitized_copy = _sanitize_transcript(archive_copy)
         transcript = _flatten_for_review(sanitized_copy)
         messages = [
-            {"role": "system", "content": self.context_builder.policy},
+            {"role": "system", "content": self.context_builder.system_prompt([])},
             *transcript,
             {"role": "user", "content": load_prompt("skill_review")},
         ]

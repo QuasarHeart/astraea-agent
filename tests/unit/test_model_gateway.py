@@ -13,6 +13,7 @@ from astraea_agent.contracts import ModelTurn, ToolCall
 from astraea_agent.models import IncompleteStream, ModelGateway, ModelProfile, profile_for
 from astraea_agent.observability import Observer
 from astraea_agent.runtime import Budget
+from astraea_agent.tools.catalog import build_registry
 from tests.fakes import FakeStream, ScriptedModelClient, text_chunk
 
 
@@ -67,6 +68,38 @@ async def test_bad_request_is_not_retried() -> None:
     gateway = ModelGateway(Settings(), ModelProfile(), Observer(), client)
     with pytest.raises(BadRequest):
         await gateway.call([], [], Budget(60))
+    assert client.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_strictifies_canonical_state_tool() -> None:
+    client = ScriptedModelClient([ModelTurn(text="done", finish_reason="stop")])
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), client)
+    await gateway.call([], build_registry().schemas(), Budget(60))
+    state_tool = next(
+        tool
+        for tool in client.calls[0]["tools"]
+        if tool["function"]["name"] == "update_task_state"
+    )
+    assert state_tool["function"]["strict"] is True
+
+
+@pytest.mark.asyncio
+async def test_transport_timeout_can_be_returned_to_phase_loop() -> None:
+    class TimeoutClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            self.calls += 1
+            raise TimeoutError
+
+    client = TimeoutClient()
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), client)
+    turn = await gateway.call([], [], Budget(60), retry_timeouts=False)
+
+    assert turn.finish_reason == "transport_timeout"
     assert client.calls == 1
 
 

@@ -141,7 +141,7 @@ class Verifier:
         messages = [
             {
                 "role": "system",
-                "content": ContextBuilder(self.settings, self.gateway.profile).policy,
+                "content": self.context_builder.system_prompt(self.registry.schemas()),
             },
             {
                 "role": "user",
@@ -154,9 +154,11 @@ class Verifier:
         ]
         report = ""
         output_recoveries = 0
+        transport_timeouts = 0
         force_verdict = False
         for round_index in range(11):
             tools = self.registry.schemas() if round_index < 10 else []
+            messages[0]["content"] = self.context_builder.system_prompt(tools)
             try:
                 messages = self.context_builder.compact(self.state, messages, tools=tools)
                 turn = await self.gateway.call(
@@ -166,6 +168,7 @@ class Verifier:
                     effort=None,
                     cancel_event=self.context.transport.cancelled,
                     tool_choice="none" if force_verdict else None,
+                    retry_timeouts=False,
                     response_format=(
                         {
                             "type": "json_schema",
@@ -187,6 +190,28 @@ class Verifier:
                 self.observer.emit("verification.failed", error=type(exc).__name__)
                 return f"Verification incomplete: {type(exc).__name__}"
             self.context_builder.note_usage(turn.usage.input_tokens)
+            if turn.finish_reason == "transport_timeout":
+                transport_timeouts += 1
+                self.observer.audit_event(
+                    "verification.transport_timeout",
+                    timeouts=transport_timeouts,
+                )
+                if transport_timeouts >= self.settings.max_transport_timeouts:
+                    report = "Verification incomplete: repeated model transport timeouts"
+                    break
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[Verification timeout] The previous request stalled. Keep the "
+                            "configured reasoning intensity unchanged. Return the concise "
+                            "verdict JSON now from the evidence already available. Do not start "
+                            "another broad investigation."
+                        ),
+                    }
+                )
+                force_verdict = True
+                continue
             if self.usage_callback is not None:
                 await self.usage_callback(turn)
             if turn.finish_reason in {"reasoning_cap", "length", "max_tokens"}:

@@ -912,7 +912,23 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
             ) from exc
     if not isinstance(update, dict):
         raise ValueError("update must be an object")
+    payload_chars = len(json.dumps(update, ensure_ascii=False, separators=(",", ":")))
+    if payload_chars > ctx.settings.max_state_payload_chars:
+        raise StructuredOutputError(
+            "PAYLOAD_TOO_LARGE",
+            (
+                f"State update is {payload_chars} chars; limit is "
+                f"{ctx.settings.max_state_payload_chars}. Split it into smaller updates."
+            ),
+            "update",
+        )
     report = ctx.state.apply_update(update)
+    ctx.observer.audit_event(
+        "task_state.updated",
+        payload_chars=payload_chars,
+        accepted_records=report.get("accepted_records", 0),
+        applied_anything=bool(report.get("applied_anything")),
+    )
     normalized = report.get("normalized", {})
     accepted = {
         key: counts.get("accepted", 0)
@@ -945,6 +961,7 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
     return content, {
         **report,
         "current_state": report.get("current_state", {}),
+        "payload_chars": payload_chars,
     }
 
 
@@ -1009,135 +1026,161 @@ COMMAND_SCHEMA = _object_schema(
 STATE_SCHEMA = _object_schema(
     {
         "update": {
-            "type": ["object", "string"],
+            "type": "object",
             "description": (
-                "Persist task state. Requirements accept statement, description, or text; "
-                "plans accept title/name/milestone and verification/evidence/exit_condition. "
-                "Tool result reports accepted/ignored counts; correct ignored records."
+                "Persist a small task-state patch. Write the minimum useful contract first, "
+                "then add records in small batches. Do not include file contents or secrets."
             ),
             "properties": {
-                "contract": {
-                    "type": "object",
-                    "description": (
-                        "Task contract: deliverables, hard_constraints, soft_objectives, "
-                        "assumptions, acceptance_criteria"
-                    ),
-                    "properties": {
-                        "deliverables": {"type": "array", "items": {"type": "string"}},
-                        "hard_constraints": {"type": "array", "items": {"type": "string"}},
-                        "soft_objectives": {"type": "array", "items": {"type": "string"}},
-                        "assumptions": {"type": "array", "items": {"type": "string"}},
-                        "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
-                        "requirements": {"type": "array", "items": {"type": "object"}},
+                "goal": {"type": "string", "minLength": 1},
+                "deliverables": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
+                },
+                "hard_constraints": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
+                },
+                "soft_objectives": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
+                },
+                "assumptions": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
+                },
+                "acceptance_criteria": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
+                },
+                "requirements": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "statement": {"type": "string", "minLength": 1},
+                            "source": {"type": "string"},
+                            "acceptance": {"type": "string"},
+                            "hard": {"type": "boolean"},
+                        },
+                        "required": ["statement"],
+                        "additionalProperties": False,
                     },
-                    "additionalProperties": True,
-                },
-                "constraints": {
-                    "type": "array",
-                    "items": {"type": ["object", "string"]},
-                },
-                "evidence": {
-                    "type": "array",
-                    "items": {"type": ["object", "string"]},
                 },
                 "plan": {
                     "type": "array",
+                    "maxItems": 7,
                     "items": {
-                        "type": ["object", "string"],
+                        "type": "object",
                         "properties": {
                             "id": {"type": "string"},
-                            "title": {"type": "string"},
-                            "name": {"type": "string"},
-                            "milestone": {"type": "string"},
-                            "status": {"type": "string"},
+                            "title": {"type": "string", "minLength": 1},
                             "verification": {"type": "string"},
-                            "evidence": {"type": "string"},
-                            "exit_condition": {"type": "string"},
-                            "note": {"type": "string"},
+                            "status": {
+                                "type": "string",
+                                "enum": ["pending", "running", "done", "failed", "skipped"],
+                            },
                         },
-                        "additionalProperties": True,
+                        "required": ["title"],
+                        "additionalProperties": False,
                     },
                 },
-                "milestones": {"type": "array", "items": {"type": "object"}},
-                "steps": {"type": "array", "items": {"type": "object"}},
-                "decisions": {"type": "array", "items": {"type": "string"}},
-                "assumptions_notes": {
-                    "oneOf": [
-                        {"type": "string"},
-                        {"type": "array", "items": {"type": "string"}},
-                    ]
-                },
-                "notes": {
-                    "oneOf": [
-                        {"type": "string"},
-                        {"type": "array", "items": {"type": "string"}},
-                    ]
-                },
-                "open_questions": {
-                    "oneOf": [
-                        {"type": "string"},
-                        {"type": "array", "items": {"type": "string"}},
-                    ]
-                },
-                "calculations": {"type": "array", "items": {"type": "object"}},
-                "requirements": {
+                "constraints": {
                     "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
+                },
+                "evidence": {
+                    "type": "array",
+                    "maxItems": 8,
                     "items": {
-                        "type": ["object", "string"],
-                        "description": (
-                            "Requirement content: statement/description/text; include source, "
-                            "revision, status, confidence, and an acceptance field when available"
-                        ),
+                        "type": "object",
                         "properties": {
-                            "id": {"type": "string"},
-                            "title": {"type": "string"},
-                            "statement": {"type": "string"},
-                            "description": {"type": "string"},
-                            "text": {"type": "string"},
-                            "requirement": {"type": "string"},
                             "source": {"type": "string"},
-                            "revision": {"type": "string"},
-                            "status": {"type": "string"},
-                            "supersedes": {"type": "string"},
-                            "hard_constraint": {"type": "boolean"},
-                            "acceptance_test": {"type": "string"},
-                            "acceptance_condition": {"type": "string"},
-                            "acceptance": {"type": "string"},
-                            "confidence": {"type": "string"},
+                            "summary": {"type": "string"},
                         },
-                        "additionalProperties": True,
+                        "required": ["source", "summary"],
+                        "additionalProperties": False,
                     },
                 },
                 "standards": {
                     "type": "array",
-                    "items": {"type": ["object", "string"]},
+                    "maxItems": 8,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "code": {"type": "string"},
+                            "source": {"type": "string"},
+                            "clause": {"type": "string"},
+                        },
+                        "required": ["code"],
+                        "additionalProperties": False,
+                    },
+                },
+                "calculations": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "formula": {"type": "string"},
+                            "value": {"type": "number"},
+                            "unit": {"type": "string"},
+                            "dimension": {
+                                "type": "array",
+                                "items": {"type": "integer"},
+                                "minItems": 7,
+                                "maxItems": 7,
+                            },
+                        },
+                        "required": ["formula", "value", "unit", "dimension"],
+                        "additionalProperties": False,
+                    },
+                },
+                "decisions": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
+                },
+                "open_questions": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
                 },
                 "lessons": {
                     "type": "array",
+                    "maxItems": 8,
                     "items": {
                         "type": "object",
                         "properties": {
                             "trigger": {"type": "string"},
-                            "failure": {"type": "string"},
-                            "root_cause": {"type": "string"},
                             "fix": {"type": "string", "minLength": 1},
                             "validation": {"type": "string"},
-                            "scope": {"type": "string", "default": "current_task"},
-                            "confidence": {
-                                "type": "string",
-                                "enum": ["explicit", "inferred", "unknown"],
-                            },
                         },
                         "required": ["fix"],
                         "additionalProperties": False,
                     },
                 },
-                "delete_requirements": {"type": "array", "items": {"type": "string"}},
-                "delete_standards": {"type": "array", "items": {"type": "string"}},
-                "delete_calculations": {"type": "array", "items": {"type": "string"}},
-                "deliverables": {
+                "deliveries": {
                     "type": "array",
-                    "items": {"type": ["object", "string"]},
+                    "maxItems": 20,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "note": {"type": "string"},
+                        },
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
                 },
             },
             "additionalProperties": False,

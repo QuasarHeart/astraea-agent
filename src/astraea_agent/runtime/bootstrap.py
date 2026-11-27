@@ -93,7 +93,7 @@ class WorkspaceSnapshot:
         )
         tree_text = "\n".join(self.tree_lines[:300])
         if len(self.tree_lines) > 300:
-            tree_text += f"\n... and {len(self.tree_lines) - 300} more files (page via tools)"
+            tree_text += f"\n... and {len(self.tree_lines) - 300} more files omitted"
         hash_text = (
             "\n".join(
                 f"{path} size={size} sha256={digest}"
@@ -111,8 +111,6 @@ class WorkspaceSnapshot:
             f"{self.mcp_catalog_summary}\n"
             f"File tree (first 300):\n{tree_text}\n"
             f"Baseline artifact hashes:\n{hash_text}\n"
-            "Use read_file (offset/max_lines/pages), view_image (crop/grid), "
-            "search_workspace, edit_file and run_command for lossless access."
         )
 
     def render_turn0(self, instruction: str) -> str:

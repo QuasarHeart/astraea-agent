@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,7 +18,7 @@ from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
 from astraea_agent.tools import ToolContext
 from astraea_agent.tools.catalog import build_registry
-from tests.fakes import FakeTransport, ScriptedModelClient
+from tests.fakes import FakeStream, FakeTransport, ScriptedModelClient, tool_chunk
 
 
 @pytest.mark.asyncio
@@ -42,12 +43,12 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
                             "update": {
                                 "requirements": [
                                     {
-                                        "title": "提交报告",
                                         "statement": "提交工程报告",
                                         "source": "task_instruction",
+                                        "acceptance": "报告存在且可解析",
                                     }
                                 ],
-                                "contract": {"deliverables": ["report.md"]},
+                                "deliverables": ["report.md"],
                             }
                         },
                     )
@@ -153,6 +154,127 @@ async def test_planning_gate_retries_then_falls_back_when_state_never_written() 
 
 
 @pytest.mark.asyncio
+async def test_planning_timeout_forces_immediate_state_update() -> None:
+    transport = FakeTransport()
+    observer = Observer()
+    settings = Settings(max_transport_timeouts=2)
+    state = TaskState(
+        session="s-timeout",
+        workdir="/app",
+        instruction="完成工程报告",
+        contract=TaskContract(goal="完成工程报告"),
+    )
+
+    class TimeoutThenStateClient:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs):
+            self.calls.append(kwargs)
+            if len(self.calls) == 1:
+                raise TimeoutError
+            if len(self.calls) == 2:
+                return FakeStream(
+                    [
+                        tool_chunk(
+                            "req-state",
+                            "update_task_state",
+                            {
+                                "update": {
+                                    "requirements": [
+                                        {"statement": "提交工程报告", "source": "task"}
+                                    ]
+                                }
+                            },
+                        )
+                    ]
+                )
+            return FakeStream(
+                [
+                    tool_chunk(
+                        "plan-state",
+                        "update_task_state",
+                        {"update": {"plan": [{"title": "整理报告"}]}},
+                    )
+                ]
+            )
+
+    client = TimeoutThenStateClient()
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=settings,
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+    )
+
+    async def usage(_: ModelTurn) -> None:
+        return None
+
+    planner = PlanningAgent(state, gateway, build_registry(), context, settings, observer, usage)
+    await planner.build_contract()
+    await planner.build_plan()
+
+    assert state.requirements
+    assert state.plan
+    assert client.calls[1]["tool_choice"] == "required"
+    assert "Planning timeout" in client.calls[1]["messages"][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_planning_repeated_timeouts_fall_back_to_minimum_state() -> None:
+    transport = FakeTransport()
+    observer = Observer()
+    settings = Settings(max_transport_timeouts=2)
+    state = TaskState(
+        session="s-timeout-fallback",
+        workdir="/app",
+        instruction="完成工程报告",
+        contract=TaskContract(goal="完成工程报告"),
+    )
+
+    class TimeoutClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs):
+            self.calls += 1
+            raise TimeoutError
+
+    client = TimeoutClient()
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=settings,
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+    )
+
+    async def usage(_: ModelTurn) -> None:
+        return None
+
+    planner = PlanningAgent(state, gateway, build_registry(), context, settings, observer, usage)
+    await planner.build_contract()
+    await planner.build_plan()
+
+    assert client.calls == 4
+    assert next(iter(state.requirements.values())).title == "Original task objective"
+    assert state.plan[0].title == "Analyze inputs and produce deliverables"
+
+
+@pytest.mark.asyncio
 async def test_contract_gate_retry_reuses_previous_tool_history() -> None:
     transport = FakeTransport()
     observer = Observer()
@@ -181,7 +303,6 @@ async def test_contract_gate_retry_reuses_previous_tool_history() -> None:
                             "update": {
                                 "requirements": [
                                     {
-                                        "title": "报告要求",
                                         "statement": "提交工程报告",
                                         "source": "/app/input.txt",
                                     }

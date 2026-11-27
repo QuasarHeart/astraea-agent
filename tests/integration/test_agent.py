@@ -27,28 +27,22 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
                     name="update_task_state",
                     arguments={
                         "update": {
-                            "contract": {
-                                "deliverables": ["/app/report.md"],
-                                "hard_constraints": ["报告必须包含计算结果"],
-                                "assumptions": ["输入数据有效"],
-                            },
+                            "deliverables": ["/app/report.md"],
+                            "hard_constraints": ["报告必须包含计算结果"],
+                            "assumptions": ["输入数据有效"],
                             "requirements": [
                                 {
-                                    "title": "报告内容",
                                     "statement": "报告必须包含计算结果",
                                     "source": "/app/task.txt",
-                                    "revision": "R1",
-                                    "status": "active",
-                                    "acceptance_test": "文件包含计算结果",
+                                    "acceptance": "文件包含计算结果",
+                                    "hard": True,
                                 }
                             ],
                             "standards": [
                                 {
                                     "code": "ENG-STD",
-                                    "title": "工程报告标准",
-                                    "edition": "2024",
-                                    "clause": "1.0",
                                     "source": "/app/spec.md",
+                                    "clause": "1.0",
                                 }
                             ],
                         }
@@ -160,8 +154,8 @@ async def test_agent_runner_honors_gateway_effort_across_all_phases(monkeypatch)
                     name="update_task_state",
                     arguments={
                         "update": {
-                            "contract": {"deliverables": ["/app/report.md"]},
-                            "requirements": [{"text": "生成工程报告"}],
+                            "deliverables": ["/app/report.md"],
+                            "requirements": [{"statement": "生成工程报告"}],
                         }
                     },
                 )

@@ -16,6 +16,10 @@ class Settings:
     max_repair_rounds: int = 2
     max_no_progress_turns: int = 12
     max_consecutive_output_recoveries: int = 3
+    max_transport_timeouts: int = 2
+    planning_phase_timeout_sec: int = 1800
+    planning_read_rounds_before_force: int = 2
+    max_state_payload_chars: int = 20_000
     model_call_timeout_sec: int = 900
     stream_idle_timeout_sec: int = 300
     reasoning_time_cap_sec: int = 900
@@ -81,6 +85,14 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("reasoning_time_cap_sec must be non-negative; use 0 to disable the cap")
     if merged["max_consecutive_output_recoveries"] < 1:
         raise ValueError("max_consecutive_output_recoveries must be at least 1")
+    if merged["max_transport_timeouts"] < 1:
+        raise ValueError("max_transport_timeouts must be at least 1")
+    if merged["planning_phase_timeout_sec"] < 1:
+        raise ValueError("planning_phase_timeout_sec must be positive")
+    if merged["planning_read_rounds_before_force"] < 1:
+        raise ValueError("planning_read_rounds_before_force must be positive")
+    if merged["max_state_payload_chars"] < 1:
+        raise ValueError("max_state_payload_chars must be positive")
     if merged["read_cache_max_entries"] < 1 or merged["read_cache_max_chars"] < 1:
         raise ValueError("read cache limits must be positive")
     if merged["structured_output_mode"] not in {"auto", "strict", "off"}:

@@ -54,7 +54,7 @@
 `Observer` 是 metadata-first 的事件总线：
 
 - 运行时事件（phase 变化、tool 开始/完成、verification、package、task lifecycle）经 `emit()` 记录；
-- 可靠性事件包括 `tool.read_cache_hit`、`model.reasoning_cap`、`execute.reasoning_cap_recovery`、`planning.output_recovery_limit`、`model.strict_fallback`、`model.response_format_fallback`、`verification.verdict_repaired` 和 `skill_review.*`；
+- 可靠性事件包括 `tool.read_cache_hit`、`model.reasoning_cap`、`model.transport_timeout`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repaired` 和 `skill_review.*`；
 - `Observer` 容量上限 50,000 事件；
 - sink 抛错会被吞掉，绝不影响 Agent 主循环。
 
@@ -75,7 +75,11 @@
 - `scripts/diagnose_run.py runs/<run_dir>`：输出轮次、工具分布、缓存命中、截断次数、交付漂移归因；
 - `scripts/audit_view.py`：浏览审计日志。
 
-### 5.4 本地 harness-ui 边界
+### 5.4 Prompt 治理
+
+项目自有 Prompt 模板、动态工具指南和 runtime notices 统一使用英文。架构测试会检查：模板语言、动态工具集、只读/无工具阶段权限、Bootstrap 数据-only、状态 Schema strict-friendly、Verifier enum 一致性，并把 runtime notices 纳入 prompt surface fixture。任务数据和工具返回不受该语言模板约束。
+
+### 5.5 本地 harness-ui 边界
 
 `harness-ui` 使用复制后的任务世界和宿主 conda 环境，不用硬链接，并过滤沙箱子进程中的凭据类环境变量。它仍运行在宿主用户权限下，不是安全隔离边界。
 

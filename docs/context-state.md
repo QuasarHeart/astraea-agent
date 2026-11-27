@@ -6,11 +6,12 @@
 
 `TaskState` 是整个任务的唯一事实来源，包含：
 
-- `contract`：目标、deliverables、hard/soft constraints、assumptions、acceptance criteria；
+- `contract`：目标、deliverables、hard/soft constraints、assumptions、acceptance criteria；模型摘要只暴露 `goal_preserved`，完整原始指令仍只在 instruction/archive 中，避免重复注入；
 - `requirements` / `standards` / `constraints`：需求、标准、约束及其版本/状态；
 - `repository`：语义化仓库索引（`survey_repository` 写入）；
 - `evidence` / `calculations`：证据台账、计算台账；
 - `plan` / `decisions`：里程碑和工程决策；
+- `open_questions`：尚未解决的问题，与 decisions 分开保存；
 - `lessons`：任务内踩坑清单（通过 `update_task_state` 维护）；
 - `deliveries`：交付清单及其状态/大小/SHA-256；
 - `archive`：当前对话归档（当前任务的 user 指令 + assistant/tool 历史）；
@@ -36,6 +37,7 @@
 
 - Markdown 文件是**投影**，供审计和人类查看；真正权威的还是 `TaskState`；
 - `skill.md` 由 `TaskSkillStore` 维护，是技能审查的存储位置（见第 5 节）；
+- Markdown 投影只覆盖 task brief、requirements、standards、evidence、calculations；`goal`、plan、decisions、open questions、deliveries 等权威数据仍在内存 TaskState 中；
 - 任务结束后删除整个目录；若后台技能审查还没跑完，cleanup 会先等审查结束再删。
 
 同步点：bootstrap 后、需求阶段后、计划阶段后、打包后都会调用 `sync()`。
@@ -47,10 +49,12 @@
 每次模型请求都由 `ContextBuilder.build()` 组装：
 
 ```text
-system（policy.md + tools.md）
+system（policy.md + 本轮真实工具动态指南）
   + archive（原始指令 + 历史）
   + reminder（阶段指令 + 任务状态 + 剩余时间）
 ```
+
+工具指南由 `ContextBuilder.system_prompt(tools)` 根据本轮 registry 动态生成。Verifier 只看到只读工具，Skill Review 明确看到“无工具”，不再全局注入静态 `tools.md`。
 
 状态不会在每个轮次都整篇重发：
 
@@ -108,7 +112,7 @@ system（policy.md + tools.md）
 
 `TaskSkillReviewer` 的输入是**脱敏后的对话副本**，并具备以下硬约束：
 
-- 没有任何工具 schema（`tools=[]`），只能输出 JSON；
+- 没有任何工具 schema（`tools=[]`），system prompt 明确说明无工具，只能输出 JSON；
 - `write_file` / `edit_file` 的参数在副本里被替换为占位符；
 - 密钥、Bearer token、邮箱、私钥等模式被额外正则脱敏；
 - 请求使用 `response_format=json_schema`，输出还必须通过 `SKILL_REVIEW_SCHEMA` 完整校验；

@@ -272,6 +272,7 @@ class ModelGateway:
         cancel_event: asyncio.Event | None = None,
         tool_choice: str | None = None,
         response_format: dict[str, Any] | None = None,
+        retry_timeouts: bool = True,
     ) -> ModelTurn:
         budget.ensure_active()
         self._model_calls += 1
@@ -319,6 +320,14 @@ class ModelGateway:
                 raise
             except Exception as exc:
                 remaining = deadline - loop.time()
+                if isinstance(exc, TimeoutError) and not retry_timeouts:
+                    self.observer.audit_event(
+                        "model.transport_timeout",
+                        model=self.model,
+                        attempt=attempt + 1,
+                        error=str(exc),
+                    )
+                    return ModelTurn(finish_reason="transport_timeout")
                 if (
                     self._is_context_overflow(exc)
                     and context_recovery_attempts < 2

@@ -1,14 +1,14 @@
-Analyze task requirements and establish the task contract. This phase is read-only except for task-state updates.
+Analyze task requirements and establish a minimum viable task contract. This phase is read-only except for task-state updates.
 
-Inputs:
-- Preserve the original instruction verbatim as the immutable goal.
-- Inspect the bootstrap workspace map, likely source files, their revision/version clues, and available tools/MCP capabilities. Read source evidence needed to disambiguate requirements; do not rely on filenames or modification times alone.
+The original instruction is already preserved verbatim in `TaskState.instruction` and `TaskContract.goal`. Do not copy it into the state update or invent a second immutable-goal field.
 
-Record in task state:
-- Deliverables and acceptance criteria, with explicit paths/formats where determinable.
-- Requirements with source, revision/version, status, supersession relation, confidence, and testable acceptance condition.
-- Hard constraints separately from soft objectives, assumptions, and unknowns.
-- Applicable standards only when supported by task evidence; leave unknown clauses/editions unspecified rather than guessing.
-- Evidence references and unresolved questions that planning/execution must address.
+Inspect the workspace map and source evidence needed to disambiguate requirements. Use existing `source_notes` before rereading a file. Do not rely on filenames or modification times alone.
 
-Persist requirements, standards, assumptions, deliverables, and acceptance criteria with update_task_state. The tool accepts requirement text under statement/description/text and reports accepted/ignored counts. Confirm actual requirements were accepted before ending this phase; a successful tool call alone is not evidence of persistence. Use the source_notes and existing evidence in the current task state instead of rereading a source already inspected, unless its excerpt is absent/truncated or a specific claim needs verification. Do not create/edit deliverables or run commands in this phase. Recording a requirement does not verify it.
+Write a small first update with `update_task_state` containing only:
+- `deliverables` and `acceptance_criteria` when known;
+- up to 8 `requirements`, each with `statement`, `source`, optional `acceptance`, and optional `hard`;
+- `open_questions` for facts that cannot be resolved from current evidence.
+
+After the first update is accepted, add remaining requirements in small batches. Do not generate the entire requirement catalog in one JSON payload. Unknown clauses, editions, or mappings must remain unknown rather than guessed.
+
+Use scripts for substantial arithmetic only in execution phases; in this read-only phase record the formula and intended verification method. Do not create or edit deliverables and do not run commands. Recording a requirement does not verify it.
