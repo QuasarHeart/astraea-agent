@@ -24,6 +24,7 @@ from ..structured import (
     validate_structured,
 )
 from ..tools import ToolContext, ToolDefinition, ToolExecutor, ToolRegistry
+from ..tools.verification import VERIFIER_COMMAND_SCHEMA, run_verifier_command
 from ..verification import ValidationIssue, format_issues
 from .loop_helpers import (
     MAX_TOOL_CALLS_PER_TURN,
@@ -127,6 +128,16 @@ class Verifier:
             self.registry.register(
                 ToolDefinition(tool.name, tool.description, tool.schema, tool.handler, tool.mode)
             )
+        self.registry.register(
+            ToolDefinition(
+                "run_verifier_command",
+                "Run a bounded read-only verification command for parsers, schema checks, "
+                "and independent recomputation. Do not modify files.",
+                VERIFIER_COMMAND_SCHEMA,
+                run_verifier_command,
+                "read",
+            )
+        )
         self.executor = ToolExecutor(self.registry, settings, observer)
         self.prompt = load_prompt("verification")
         self.context_builder = ContextBuilder(settings, gateway.profile)

@@ -18,7 +18,7 @@
 两层确定性检查在模型审查之前运行：
 
 1. `DeterministicVerifier`：在进程内检查 graded artifacts 是否存在、是不是空壳、交付状态是否合法等；supporting files 不产生硬错误；
-2. `ContainerDeterministicGate`：在任务容器内跑物理检查脚本，覆盖存在性、非空、zip 结构、Excel 公式错误、IFC/DXF 头实体、schema 对齐、逐字 guard 等；所有相对路径先按 `state.workdir` 归一化为绝对路径。
+2. `ContainerDeterministicGate`：在任务容器内跑物理检查脚本，覆盖存在性、非空、zip 结构、Excel 公式错误、IFC/DXF 头实体、IFC schema validation、schema 对齐、逐字 guard 等；所有相对路径先按 `state.workdir` 归一化为绝对路径。
 
 检查结果统一成 `ValidationIssue(severity, ...)`。判定规则：
 
@@ -31,7 +31,8 @@
 `Verifier` 的隔离保证：
 
 - 使用 `copy.deepcopy(state)` 深拷贝后的独立状态，不共享主执行状态对象；
-- 工具注册表只有 5 个：`read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe`，没有 `write_file` / `edit_file` / `run_command` / 状态写工具；
+- 工具注册表只有 6 个：`read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe`、`run_verifier_command`，没有 `write_file` / `edit_file` / `run_command` / 状态写工具；
+- `run_verifier_command` 是有界只读检查入口，拒绝 shell 重定向、命令替换和常见文件变更命令，用于 parser/schema/format 与独立复算；
 - `mcp_read_only_only=True`，且清空 `mcp_exposed_tools` / `mcp_pending_tools`，远端 MCP 执行由执行器拒绝；
 - `task_skills=None`，技能笔记不进审查上下文；
 - 最多 11 轮，最后一轮关掉工具，强制给出结论；
@@ -39,7 +40,7 @@
 - `reasoning_cap` / `length` 会触发有界恢复，下一轮用 `tool_choice=none` 要求直接给出 verdict；连续超限标记为 verification incomplete，不误判为交付物需要 repair；
 - `transport_timeout` 第一次强制立即给出 verdict，连续达到 `max_transport_timeouts=2` 后标记 incomplete；
 - 最终 verdict 使用 `response_format=json_schema` 请求 provider 约束，并在客户端用 `VERIFIER_SCHEMA` 完整校验；缺失或格式错误时最多进行 `max_structured_repairs` 次无工具 reformat retry；仍无 verdict 才按需要 repair 处理；
-- prompt 要求只返回 verdict/summary/findings JSON object，不输出工具调用 XML 或 JSON 外说明。
+- prompt 要求只返回 verdict/summary/findings JSON object，不输出工具调用 XML 或 JSON 外说明；finding 可带可选 `requirement_id`，用于回写约束台账。
 
 verdict 解析优先级：
 
@@ -77,4 +78,4 @@ repair 不是重跑一遍任务，而是**针对验证指出的具体阻塞问�
 
 ## 6. 升级边界
 
-`Verifier` 是“具身的独立评论家”：它可以打开文件核对、搜索证据，但不能写文件、不能跑 shell、不能改执行状态、不能用技能笔记代替证据。真正的兜底仍然是运行时代码：verdict 解析、确定性 error 门禁、repair 轮次上限、快照恢复。
+`Verifier` 是“具身的独立评论家”：它可以打开文件核对、搜索证据、运行只读验证命令，但不能写文件、不能改执行状态、不能用技能笔记代替证据。真正的兜底仍然是运行时代码：verdict 解析、确定性 error 门禁、repair 轮次上限、快照恢复。

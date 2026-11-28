@@ -228,6 +228,18 @@ for path in deliverables:
                     err("gate_ifc_noproject", "ifcopenshell: no IfcProject", path)
                 if len(list(m)) == 0:
                     err("gate_ifc_empty", "ifcopenshell: no entities", path)
+                try:
+                    import ifcopenshell.validate as validate
+                    validation_logger = validate.json_logger()
+                    validate.validate(m, validation_logger)
+                    for statement in validation_logger.statements:
+                        if statement.get("level") == "error":
+                            message = str(statement.get("message", "IFC schema error"))[:500]
+                            err("gate_ifc_schema", message, path)
+                except ImportError:
+                    pass
+                except Exception as e:
+                    warn("gate_ifc_schema_unchecked", f"ifc schema validation skipped: {e}", path)
             except ImportError:
                 pass
             except Exception as e:

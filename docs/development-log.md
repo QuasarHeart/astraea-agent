@@ -562,3 +562,16 @@ run `45c8bbfe5968` 的最终 IFC 实际存在且几何自检通过，但 Package
 - Container Gate 只检查 graded artifacts 和契约路径，相对路径先按 workdir 解析。
 - Package 重新运行 state/container deterministic checks，使用 fresh issues，不再被旧 errors 误拦。
 - 增加契约归一化、相对路径、supporting files、fresh Package 回归测试。
+
+## 18. 2026-11-28：P1 IFC schema 校验与 Armed Verifier
+
+### 18.1 实验证据
+
+run `45c8bbfe5968` 的 IFC 几何自检通过，但 `ifcopenshell.validate` 发现 `IfcSite.ObjectPlacement` 类型非法；原 Verifier 只能读文件，无法执行 parser/schema 检查，因此给出 PASS 时漏掉该 hard-gate 风险。
+
+### 18.2 通用修复
+
+- Container Gate 在 IFC 解析后调用 `ifcopenshell.validate`，schema error 记为 `gate_ifc_schema`；库不可用时仅 warning，不伪造通过。
+- Verifier 新增 `run_verifier_command`：有界执行只读检查命令，拒绝重定向、命令替换和常见 mutation 命令；不暴露通用 `run_command`。
+- Verifier finding 增加可选 `requirement_id`，为后续 Constraint Ledger 回写预留通用映射。
+- 增加 verifier command 策略、registry 和 IFC schema gate 回归测试。

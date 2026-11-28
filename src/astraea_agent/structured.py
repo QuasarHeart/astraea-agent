@@ -71,6 +71,7 @@ VERIFIER_SCHEMA: dict[str, Any] = {
                         "enum": ["verified", "inferred", "unresolved", "violated"],
                     },
                     "path": {"type": "string"},
+                    "requirement_id": {"type": "string"},
                     "detail": {"type": "string"},
                 },
                 "required": ["severity", "path", "detail"],

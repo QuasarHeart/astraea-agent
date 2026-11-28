@@ -111,3 +111,5 @@ async def test_container_gate_normalizes_relative_deliverables() -> None:
     command = transport.requests[-1]["command"]
     assert "/app/submission/model.ifc" in command
     assert "deliverables = ['/app/submission/model.ifc']" in command
+    assert "ifcopenshell.validate" in command
+    assert "gate_ifc_schema" in command

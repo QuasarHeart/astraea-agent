@@ -939,3 +939,11 @@ async def test_package_uses_fresh_checks_instead_of_stale_errors() -> None:
 
     assert blockers == []
     assert all(issue.code != "stale_error" for issue in runner.last_issues)
+
+
+@pytest.mark.asyncio
+async def test_verifier_registers_read_only_command_tool() -> None:
+    verifier, _ = _make_verifier(Settings(), [])
+    assert "run_verifier_command" in verifier.registry.names()
+    assert "write_file" not in verifier.registry.names()
+    assert "run_command" not in verifier.registry.names()

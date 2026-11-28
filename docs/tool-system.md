@@ -57,10 +57,10 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 |---|---|---|
 | Requirements / Plan | `survey_repository`、`read_file`、`search_workspace`、`view_image`、`update_task_state`、`mcp_search`、`mcp_describe` | 只读 + 状态更新；不能写文件、不能跑命令 |
 | Execute / Repair | 全部 12 个内置工具 + 本轮动态暴露的 MCP 工具 | 完整执行面 |
-| Verify | `read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe` | 无 `write_file` / `edit_file` / `run_command` / 状态写工具；运行在独立状态副本上 |
+| Verify | `read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe`、`run_verifier_command` | 无 `write_file` / `edit_file` / `run_command` / 状态写工具；运行在独立状态副本上 |
 | 技能审查 | 无工具 | 结构化 JSON 输出，拒绝任何 tool call |
 
-Verify 不暴露 `run_command` 这类可变执行入口；它的“只读性”靠 registry 排除写入类工具 + 远端 MCP 执行禁用共同保证。
+Verify 不暴露通用 `run_command`；只读性由 registry、`run_verifier_command` 的Mutation/redirection denylist、远端 MCP 执行禁用共同保证。
 
 ## 4. 执行管线
 

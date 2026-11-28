@@ -22,6 +22,7 @@ from astraea_agent.structured import (
 )
 from astraea_agent.tools import ToolBudget, ToolContext, ToolExecutor
 from astraea_agent.tools.catalog import build_registry
+from astraea_agent.tools.verification import run_verifier_command
 from astraea_agent.tools.workspace import (
     READ_SCHEMA,
     STATE_SCHEMA,
@@ -598,3 +599,19 @@ async def test_append_and_intervening_mutation_invalidate_idempotency() -> None:
     )
     replayed = await executor.execute(overwrite.model_copy(update={"id": "w3"}), ctx)
     assert not replayed.metadata.get("idempotent_replay")
+
+
+@pytest.mark.asyncio
+async def test_verifier_command_allows_checks_but_rejects_mutation() -> None:
+    ctx = _context()
+    allowed, metadata = await run_verifier_command(
+        {"command": "python3 -c 'print(1)'"}, ctx
+    )
+    assert "exit_code=0" not in allowed
+    assert metadata["verification_command"] is True
+    assert metadata["exit_code"] == 0
+
+    with pytest.raises(ValueError, match="redirection"):
+        await run_verifier_command({"command": "echo value > /app/report.txt"}, ctx)
+    with pytest.raises(ValueError, match="Mutating command"):
+        await run_verifier_command({"command": "rm /app/report.txt"}, ctx)
