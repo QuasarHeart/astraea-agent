@@ -355,3 +355,30 @@ Run `6544cd5ec497` 的 Execute 从第 904.9 秒持续到第 12,569.2 秒，共 1
 - 将 Baseline 的剩余时间传入 Gateway，实现在途请求取消，而不是仅在循环顶部检查 deadline。
 - 对“首次具体动作”使用独立短 deadline 和强制行动策略，避免一次请求耗尽整个 Baseline 预算。
 - Skill Review 默认 180 秒后继续观察完成率；若仍超时，再评估独立 reviewer 模型或更激进的 transcript 压缩。
+
+## 9. 2026-11-28：行动优先 Prompt 与动态推理强度核查
+
+### 9.1 Prompt 审查结论
+
+模型可见 Prompt 中没有“必须找到最优解”或“必须比较多种方案”的直接指令，但以下表述会间接诱发首次工具调用前的完整求解：
+
+- `Create a complete, schema-valid baseline early`：模型可能把 complete 理解为所有约束都已想完；
+- `review every acceptance criterion`：可能被提前理解成每轮都重新推导全部要求；
+- 原始任务的 `minimize` 目标会通过 `TaskState.instruction`、contract goal 和 soft objectives 重复出现。
+
+### 9.2 Prompt 改动
+
+- Execute 改为“最小可运行 artifact 或 generator skeleton 优先”，允许首个产物不完整，但必须可解析或可执行；
+- Baseline notice 明确禁止在首次工具调用前求解或优化整个任务，并声明粗糙可运行 baseline 优于延迟的完美设计；
+- 验收检查改为按 milestone 增量进行，不重复推导已有证据支持的 criteria；
+- 软目标只在可行 baseline 存在后优化；除非硬约束失败，否则不枚举替代方案；
+- Early baseline notice 从 `COMPLETE/compliant` 改为 `minimal runnable`；
+- Prompt surface fixture 与架构测试同步更新。
+
+### 9.3 PLE `models.md` 与动态推理强度
+
+`ple/docs/models.md` 明确说明：Google-sponsored 模型请求可以不指定 reasoning level，此时 gateway 默认使用最高档；也可以在请求中显式传入 `reasoning_effort` 或 `thinking` 使用较低档。因此从 API 能力看，推理强度可以按请求动态调整。
+
+当前 `ModelGateway.call()` 已提供单次 `effort` 参数，但 Requirements/Plan/Execute/Verify 等阶段统一传 `None`，最终使用 `profile.default_effort`，而该值来自固定 `settings.reasoning_effort`。所以当前 harness 实际是一次 run 固定强度。
+
+本次只核查能力，没有实行动态降档：项目既有约束仍是本地强模型测试固定 `max`，不得通过降低推理强度规避空转。若未来要启用阶段化强度，需要用户明确修改该约束，并为每个阶段定义可审计的策略。

@@ -86,6 +86,15 @@ def test_prompt_templates_and_runtime_notices_are_english() -> None:
         assert not re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", notice), name
 
 
+def test_execution_prompt_defers_optimization_until_runnable_baseline() -> None:
+    prompt = load_prompt("execution")
+    assert "smallest runnable artifact or generator skeleton" in prompt
+    assert "Do not enumerate alternatives unless a hard constraint fails" in prompt
+    assert "Do not try to solve or optimize the whole task before the first tool call" in (
+        _BASELINE_ACTION_NOTICE
+    )
+
+
 def test_dynamic_tool_guide_matches_actual_tool_set() -> None:
     builder = ContextBuilder(Settings(), ModelProfile())
     tools = build_registry().schemas()

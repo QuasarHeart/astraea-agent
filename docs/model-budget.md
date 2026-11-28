@@ -30,7 +30,7 @@
 | openai-compatible | 131,072（可由 env 覆盖） | 同左 | UI/配置 | 通用 endpoint 画像 |
 | 未知模型 | 1,048,576（可由 env 覆盖） | 同左 | UI/配置 | 不回退到小上下文窗口 |
 
-推理强度不再由模型画像提供独立默认值。`settings.reasoning_effort` 是唯一来源；本地测试时由 `harness-ui` 写入。空值表示不发送 `reasoning_effort`，使用 provider 自己的默认行为。
+推理强度不再由模型画像提供独立默认值。`settings.reasoning_effort` 是唯一来源；本地测试时由 `harness-ui` 写入。空值表示不发送 `reasoning_effort`，使用 provider 自己的默认行为。`ModelGateway.call()` 支持单次请求传入 `effort`，但当前阶段循环统一传 `None`，因此一次 run 内仍使用固定强度；本地强模型测试保持 `max`，不启用动态降档。
 
 所有模型画像统一遵守 `max_output_tokens` / `ASTRAEA_MAX_OUTPUT_TOKENS`，再与模型家族 ceiling 取最小值；默认输出预算保持 65,536，不因已知模型匹配而被绕过。`effective_max_output_tokens` 还会取 `min(max_output_tokens, max_context_tokens // 4)`，保证小/自定义画像也不会把输出预留撑爆。
 
@@ -40,7 +40,7 @@
 
 - 可重试：`APIConnectionError`、`APITimeoutError`、`RateLimitError`、`InternalServerError`、状态码 429/5xx、超时/连接错误、`IncompleteStream`；
 - 400 且文案含 `reasoning_effort`、`vision`、`tool_choice`、`temperature`、`cache_control` 等：逐项关掉对应参数后重试；`tool_choice` 按具体取值记录，拒绝 `required` 不会误禁用 `none`；
-- 隐藏推理同时受字符和耗时上限约束。默认 `reasoning_time_cap_sec=900`、`reasoning_char_cap=120000`；计时从首次 reasoning chunk 开始，可见 content 会结束当前 episode，出现 tool call 后不再应用推理时间上限；触发上限时保留已生成的可见文本；
+- 隐藏推理同时受字符和耗时上限约束。默认 `reasoning_time_cap_sec=1800`、`reasoning_char_cap=120000`；计时从首次 reasoning chunk 开始，可见 content 会结束当前 episode，出现 tool call 后不再应用推理时间上限；触发上限时保留已生成的可见文本；
 - `structured_output_mode=auto` 时对可安全规范化的 tool Schema 发送 `strict: true`。可选字段变为 required + nullable；本地执行器在原始 Schema 校验前递归省略这些可选 `null`，避免 provider 合法参数被本地拒绝，必填 `null` 仍会被拒绝；含 `$ref`、`oneOf`、`allOf`、类型数组或开放式对象的 Schema 跳过 strict 并继续本地校验；provider 明确拒绝后记录审计事件并自动移除对应参数；`strict` 模式遇到不安全 Schema 会在调用前报错且不降级；`off` 模式只使用本地校验与修复；
 - 400 且文案含 context length / too long / overflow 等：收缩历史（保留前缀和完整交互组）后重试；
 - 视觉输入被 provider 拒绝时，把图片块替换为文本占位符后重试。

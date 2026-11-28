@@ -70,10 +70,12 @@ _TRANSPORT_TIMEOUT_NOTICE = (
     "the next useful tool call now. Do not reread unchanged files or repeat broad analysis."
 )
 _BASELINE_ACTION_NOTICE = (
-    "[Baseline mode] Produce a concrete executable artifact before optimizing. "
-    "Use write_file to create a generator/check script or a baseline deliverable, or use "
-    "run_command to create and verify it. Do not survey the repository, reread unchanged "
-    "sources, update task state, or perform broad layout optimization in this mode."
+    "[Baseline mode] Produce the smallest runnable artifact before optimizing. "
+    "Do not try to solve or optimize the whole task before the first tool call; a rough "
+    "runnable baseline is preferred over a delayed perfect design. Use write_file to create "
+    "a generator/check script or a baseline deliverable, or use run_command to create and "
+    "verify it. Do not survey the repository, reread unchanged sources, update task state, "
+    "or perform broad layout optimization in this mode."
 )
 _BASELINE_CREATED_NOTICE = (
     "[Baseline accepted] A concrete write or command action succeeded. Continue from that "
@@ -86,8 +88,8 @@ _BACKGROUND_SKILL_TASKS: set[asyncio.Task[None]] = set()
 _EARLY_BASELINE_NOTICE = (
     "[Milestone Alert] Significant budget elapsed and no deliverable file has been "
     "created or updated on disk yet under the tracked deliverables. Write an initial "
-    "COMPLETE, schema-valid baseline deliverable first (even with conservative, compliant "
-    "baseline choices), verify it parses cleanly, and then iterate in place."
+    "minimal runnable baseline deliverable or generator skeleton first (even with "
+    "conservative assumptions), verify it parses or executes, and then iterate in place."
 )
 
 
