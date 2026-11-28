@@ -4,6 +4,7 @@ from __future__ import annotations
 import shlex
 from typing import Any
 
+from ..runtime import WorkspaceEffectProbe, changed_nonempty_paths
 from ..security import CommandPolicy
 from .registry import ToolContext
 
@@ -77,11 +78,15 @@ async def run_verifier_command(
     )
     exec_command = f"cd -- {shlex.quote(ctx.state.workdir)} && ({command})"
     ctx.read_cache.invalidate()
+    probe = WorkspaceEffectProbe()
+    before = await probe.fingerprint(ctx, ctx.state.workdir)
     result = await ctx.transport.request(
         {"type": "exec", "command": exec_command, "timeout_sec": timeout},
         timeout_sec=ctx.budget.clipped_timeout(timeout + 5),
     )
     output = str(result.get("output", ""))
+    after = await probe.fingerprint(ctx, ctx.state.workdir)
+    changed_paths = changed_nonempty_paths(before, after)
     if result.get("truncated"):
         output += "\n...[verification command output truncated]"
     exit_code = result.get("exit_code")
@@ -100,4 +105,7 @@ async def run_verifier_command(
         "timed_out": bool(result.get("timed_out")),
         "truncated": bool(result.get("truncated")) or len(output) > limit,
         "verification_command": True,
+        "workspace_changed": bool(changed_paths),
+        "changed_paths": changed_paths[:20],
+        "verification_integrity": "failed" if changed_paths else "ok",
     }

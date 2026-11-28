@@ -54,7 +54,7 @@
 `Observer` 是 metadata-first 的事件总线：
 
 - 运行时事件（phase 变化、tool 开始/完成、verification、package、task lifecycle）经 `emit()` 记录；
-- 可靠性事件包括 `tool.read_cache_hit`、`tool.idempotent_replay`、`model.reasoning_cap`、`model.transport_timeout`、`model.stream_idle_timeout`、`model.call_timeout`、`execute.mode_changed`、`execute.baseline_action_required`、`execute.baseline_action_rejected`、`execute.baseline_created`、`execute.baseline_timeout`、`execute.first_artifact_timeout`、`workspace_effect.probe_failed`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`task.checkpoint_saved`、`task.checkpoint_failed`、`task.checkpoint_close_failed`、`package.preflight_failed`、`task.package_blocked`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repair_failed` 和 `skill_review.*`；
+- 可靠性事件包括 `tool.read_cache_hit`、`tool.idempotent_replay`、`model.reasoning_cap`、`model.transport_timeout`、`model.stream_idle_timeout`、`model.call_timeout`、`execute.mode_changed`、`execute.baseline_action_required`、`execute.baseline_action_rejected`、`execute.baseline_created`、`execute.baseline_timeout`、`execute.first_artifact_timeout`、`workspace_effect.probe_failed`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`task.checkpoint_saved`、`task.checkpoint_failed`、`task.checkpoint_close_failed`、`package.preflight_failed`、`task.package_blocked`、`execute.feasibility_completed`、`execute.solver_stop_blocked`、`constraint.verifier_updated`、`constraint.ledger_updated`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repair_failed` 和 `skill_review.*`；
 - `Observer` 容量上限 50,000 事件；
 - sink 抛错会被吞掉，绝不影响 Agent 主循环。
 
@@ -63,7 +63,7 @@
 `ASTRAEA_AUDIT=true` 时开启完整审计（默认关闭；本地测试常开）：
 
 - 写入 `/tmp/astraea-audit/<run-id>.jsonl`（可用 `ASTRAEA_AUDIT_DIR` 改目录），并镜像到 stdout，最终由 Harbor 落到 `agent/serve.log`；
-- 记录任务信封、模型请求/响应、工具调用参数与未截断原始返回、MCP 请求/响应、阶段迁移、验证报告、交付清单；
+- 记录任务信封、模型请求/响应、工具调用参数与原始返回（大内容保存摘要）、MCP 请求/响应、阶段迁移、验证报告、交付清单；
 - 审计写入改为有界后台队列，事件循环只做序列化/脱敏和入队，磁盘 I/O 不阻塞 Agent；队列满时丢弃低价值审计事件，`flush()` / `close()` 用于收尾；
 - `model.request` 只保存最近 8 条消息、完整消息数、省略数和全历史 SHA-256，不再每轮重复 dump 全部前缀；
 - 大段 `content` / `raw_content` / `output` / tool arguments 只保存长度、SHA-256 和 800 字符预览；

@@ -33,7 +33,7 @@
 
 - 使用 `copy.deepcopy(state)` 深拷贝后的独立状态，不共享主执行状态对象；
 - 工具注册表只有 6 个：`read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe`、`run_verifier_command`，没有 `write_file` / `edit_file` / `run_command` / 状态写工具；
-- `run_verifier_command` 是有界只读检查入口，拒绝 shell 重定向、命令替换和常见文件变更命令，用于 parser/schema/format 与独立复算；
+- `run_verifier_command` 是有界只读检查入口，拒绝 shell 重定向、命令替换和常见文件变更命令，用于 parser/schema/format 与独立复算；执行前后比对工作区指纹，意外文件变化会标记 `verification_integrity=failed`；
 - `mcp_read_only_only=True`，且清空 `mcp_exposed_tools` / `mcp_pending_tools`，远端 MCP 执行由执行器拒绝；
 - `task_skills=None`，技能笔记不进审查上下文；
 - 最多 11 轮，最后一轮关掉工具，强制给出结论；

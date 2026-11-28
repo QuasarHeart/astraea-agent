@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from typing import Any
 
 import pytest
 
@@ -12,7 +13,7 @@ from astraea_agent.config import Settings
 from astraea_agent.contracts import ToolCall
 from astraea_agent.mcp import MCPClient
 from astraea_agent.observability import Observer
-from astraea_agent.runtime import Budget, BudgetExceeded
+from astraea_agent.runtime import Budget, BudgetExceeded, WorkspaceEffectProbe
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
 from astraea_agent.structured import (
@@ -610,11 +611,34 @@ async def test_verifier_command_allows_checks_but_rejects_mutation() -> None:
     assert "exit_code=0" not in allowed
     assert metadata["verification_command"] is True
     assert metadata["exit_code"] == 0
+    assert metadata["verification_integrity"] == "ok"
 
     with pytest.raises(ValueError, match="redirection"):
         await run_verifier_command({"command": "echo value > /app/report.txt"}, ctx)
     with pytest.raises(ValueError, match="Mutating command"):
         await run_verifier_command({"command": "rm /app/report.txt"}, ctx)
+
+
+@pytest.mark.asyncio
+async def test_verifier_command_detects_workspace_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = _context()
+    snapshots = iter(
+        [{"/app/report.txt": "1:1:old"}, {"/app/report.txt": "2:1:new"}]
+    )
+
+    async def fake_fingerprint(
+        _ctx: Any, _workdir: str, _extra_roots: list[str]
+    ) -> dict[str, str]:
+        return next(snapshots)
+
+    monkeypatch.setattr(WorkspaceEffectProbe, "fingerprint", fake_fingerprint)
+    _, metadata = await run_verifier_command(
+        {"command": "python3 -c 'print(1)'"}, ctx
+    )
+    assert metadata["verification_integrity"] == "failed"
+    assert metadata["changed_paths"] == ["/app/report.txt"]
 
 
 @pytest.mark.asyncio

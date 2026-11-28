@@ -616,3 +616,9 @@ run `45c8bbfe5968` 产生 81MB audit、84,032 条 stream chunk、203 次 model r
 - `model.request` 只记录最近 8 条消息、messages_total、messages_omitted 和全历史 SHA-256；大段工具 content/raw_content/output/arguments 保存长度、SHA-256 与预览。
 - TaskState archive 的单条工具结果限制为约 12,000 字符 head/tail，完整原文仍由审计保存。
 - 增加异步 flush、增量 request、大内容摘要和 archive 有界性测试。
+
+### 21.3 真实产物回归
+
+- 用 run `45c8bbfe5968` 的最终 checkpoint 和真实沙箱复跑新 Container Gate：契约规范化为 `submission/model.ifc`，graded artifacts 只剩 `/app/submission/model.ifc`，不再出现相对路径 `gate_missing`；
+- 新 IFC schema validation 准确捕获 `IfcSite.ObjectPlacement` 类型错误，说明 P0 误拦已修复且 P1 没有漏掉真实 hard-gate 风险；
+- 全量 226 项 pytest、Ruff、Mypy、compileall 与 diff 检查通过；源码/ Prompt 中未发现任务 ID 或任务名硬编码。
