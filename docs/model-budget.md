@@ -40,7 +40,7 @@
 
 - 可重试：`APIConnectionError`、`APITimeoutError`、`RateLimitError`、`InternalServerError`、状态码 429/5xx、超时/连接错误、`IncompleteStream`；
 - 400 且文案含 `reasoning_effort`、`vision`、`tool_choice`、`temperature`、`cache_control` 等：逐项关掉对应参数后重试；`tool_choice` 按具体取值记录，拒绝 `required` 不会误禁用 `none`；
-- 隐藏推理同时受字符和耗时上限约束。默认 `reasoning_time_cap_sec=1800`、`reasoning_char_cap=120000`；计时从首次 reasoning chunk 开始，可见 content 会结束当前 episode，出现 tool call 后不再应用推理时间上限；触发上限时保留已生成的可见文本；
+- 隐藏推理同时受字符和耗时上限约束。默认 `reasoning_time_cap_sec=1800`、`reasoning_char_cap=240000`；计时从首次 reasoning chunk 开始，可见 content 会结束当前 episode，出现 tool call 后不再应用推理时间上限；触发上限时保留已生成的可见文本；
 - `structured_output_mode=auto` 时对可安全规范化的 tool Schema 发送 `strict: true`。可选字段变为 required + nullable；本地执行器在原始 Schema 校验前递归省略这些可选 `null`，避免 provider 合法参数被本地拒绝，必填 `null` 仍会被拒绝；含 `$ref`、`oneOf`、`allOf`、类型数组或开放式对象的 Schema 跳过 strict 并继续本地校验；provider 明确拒绝后记录审计事件并自动移除对应参数；`strict` 模式遇到不安全 Schema 会在调用前报错且不降级；`off` 模式只使用本地校验与修复；
 - 400 且文案含 context length / too long / overflow 等：收缩历史（保留前缀和完整交互组）后重试；
 - 视觉输入被 provider 拒绝时，把图片块替换为文本占位符后重试。
@@ -79,7 +79,7 @@ soft deadline  = hard deadline - reserve
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
 | `reasoning_time_cap_sec` | 1800 | 首个可见输出/当前隐藏推理 episode 的耗时上限 |
 | `max_output_tokens` | 65,536 | 单轮输出预算，受模型 ceiling 限制 |
-| `reasoning_char_cap` | 120,000 | 隐藏推理字符上限 |
+| `reasoning_char_cap` | 240,000 | 隐藏推理字符上限 |
 | `structured_output_mode` | auto | auto / strict / off |
 | `max_structured_repairs` | 2 | 结构化输出解析或校验失败后的最大修复次数 |
 | `read_cache_max_entries` / `read_cache_max_chars` | 64 / 32,000,000 | 任务本地读取缓存上限 |

@@ -418,3 +418,30 @@ Run `6544cd5ec497` 的 Execute 从第 904.9 秒持续到第 12,569.2 秒，共 1
 - 配置解析、非法值、Planning、Execute、Repair、Verify 均有回归测试；
 - 全量 pytest、Ruff、Mypy 与 harness-ui Python 语法检查通过；
 - 本次提交只调整推理强度来源，不改变 reasoning/timeout 控制流。
+
+## 11. 2026-11-28：24 万推理字符上限实验
+
+### 11.1 实验证据
+
+Run `6921932a02cc` 使用 `deepseek-flash`。Execute 的一次请求在约 213.6 秒内累计 120,001 reasoning chars，触发 `reasoning_chars` cap；该轮 `text=""`、`tool_calls=[]`，随后进入 reasoning-cap recovery。
+
+这说明 120,000 字符确实会在模型形成首个工具调用前截断当前请求，但仅凭该事件不能证明 cap 是空转根因：提高上限也可能只是延长无动作推理。
+
+### 11.2 调整
+
+- `reasoning_char_cap`: 120,000 → 240,000；
+- `reasoning_time_cap_sec=1800`、`model_call_timeout_sec=2700`、`execute_baseline_timeout_sec=1800` 保持不变；
+- `max_output_tokens=65536` 与分阶段 `reasoning_effort` 配置保持不变。
+
+### 11.3 观察指标
+
+下一轮重点比较：
+
+- 首次 `write_file` / `run_command` 的延迟；
+- 是否仍在 240,000 字符前没有任何工具调用；
+- reasoning cap 触发次数；
+- 任务完成率与 0 分原因；
+- token、时间和 API 成本；
+- 是否增加 `RemoteProtocolError` 或流中断。
+
+当前正在运行的 run 不会加载新值；下一次启动 run 时才生效。
