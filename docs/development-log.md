@@ -575,3 +575,17 @@ run `45c8bbfe5968` 的 IFC 几何自检通过，但 `ifcopenshell.validate` 发�
 - Verifier 新增 `run_verifier_command`：有界执行只读检查命令，拒绝重定向、命令替换和常见 mutation 命令；不暴露通用 `run_command`。
 - Verifier finding 增加可选 `requirement_id`，为后续 Constraint Ledger 回写预留通用映射。
 - 增加 verifier command 策略、registry 和 IFC schema gate 回归测试。
+
+## 19. 2026-11-28：P1 通用 Constraint Ledger
+
+### 19.1 实验证据
+
+run `45c8bbfe5968` 的 7 条 hard requirements 最终仍为 unknown，constraints 为空；模型只通过脚本和 verifier 自检，没有把满足状态写回权威 TaskState，导致无法形成可审计约束闭环。
+
+### 19.2 通用实现
+
+- Requirement 新增独立 `verification_status`、`evidence_ids`、`verification_note`、`verified_at`，不复用生命周期 status。
+- 新增 typed `set_requirement_status` operation；satisfied/inferred 必须引用真实 evidence， violated/unknown/无证据在最终 Package 阻断。
+- `ConstraintLedger` 提供 pending/violated/resolved/blockers 通用视图；Verifier finding 带 `requirement_id` 时自动生成证据并回写。
+- Prompt、TaskState 投影、brief、确定性验证和 Package 同步接入；不含任务名、工程类型或固定条款。
+- 增加 ledger、typed operation、verifier finding 回写与最终门禁测试。

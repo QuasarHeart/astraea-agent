@@ -8,6 +8,7 @@ from .registries import (
     Requirement,
     RequirementStatus,
     StandardReference,
+    VerificationStatus,
 )
 from .task import Constraint, Evidence, PlanStep, TaskContract, TaskState
 
@@ -24,4 +25,5 @@ __all__ = [
     "StandardReference",
     "TaskContract",
     "TaskState",
+    "VerificationStatus",
 ]

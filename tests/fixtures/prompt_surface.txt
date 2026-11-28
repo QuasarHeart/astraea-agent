@@ -19,12 +19,12 @@ Inspect the workspace map and source evidence needed to disambiguate requirement
 
 Write a small first `update_task_state` call using typed `update.operations`:
 - `set_contract` for known `deliverables` and `acceptance_criteria`; deliverable entries must be paths only, or objects with separate `path` and optional `description` fields; never append prose to a path;
-- `upsert_requirement` with `statement`, `source`, optional `acceptance`, and optional `hard`;
+- `upsert_requirement` with `statement`, `source`, optional `id`, optional `acceptance`, and optional `hard`; use stable IDs so later verification can update the constraint ledger;
 - `add_open_question` for facts that cannot be resolved from current evidence.
 
 Submit at most 8 operations per call. After the first update is accepted, add remaining requirements in small batches. Each operation contains only its own fields; do not emit a wide object with unrelated null fields. Unknown clauses, editions, or mappings must remain unknown rather than guessed.
 
-Use scripts for substantial arithmetic only in execution phases; in this read-only phase record the formula and intended verification method. Do not create or edit deliverables and do not run commands. Recording a requirement does not verify it.
+Use scripts for substantial arithmetic only in execution phases; in this read-only phase record the formula and intended verification method. Do not create or edit deliverables and do not run commands. Recording a requirement does not verify it; leave its verification status unknown until execution evidence exists.
 
 ===== prompt:planning =====
 Create a bounded, evidence-led plan for the contracted task. This phase may inspect sources but must not write deliverables or run side-effecting commands.
@@ -46,6 +46,7 @@ Execution method:
 7. Use exposed MCP tools only when the task requires them; verify and cite receipts for requested online actions.
 8. Check acceptance criteria incrementally at the milestone that produces them. Do not re-derive criteria already backed by current evidence. Before declaring completion, validate the final deliverables and leave a concise evidence-backed result. If time is insufficient, report the best verified partial outcome and unresolved items.
 9. Optimize soft objectives only after a feasible baseline exists. Stop at the first feasible solution unless budget remains and a concrete improvement is needed. Do not enumerate alternatives unless a hard constraint fails.
+10. Maintain the constraint ledger as evidence arrives. Use `add_evidence` for concrete receipts, then `set_requirement_status` with the requirement `id`, `status`, and `evidence_ids`. Never mark a hard requirement satisfied without evidence; mark it violated when a check fails and unknown when evidence is insufficient.
 
 ===== prompt:verification =====
 You are an independent execution-armed reviewer. Verify the task outputs against the original instruction, recorded requirements, hard constraints, acceptance criteria, and available first-hand evidence. Do not treat the executor's self-assessment as proof.
@@ -471,6 +472,43 @@ Rules:
                       "required": [
                         "op",
                         "statement"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "evidence_ids": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "maxItems": 20,
+                          "type": "array"
+                        },
+                        "id": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "note": {
+                          "type": "string"
+                        },
+                        "op": {
+                          "const": "set_requirement_status"
+                        },
+                        "status": {
+                          "enum": [
+                            "unknown",
+                            "satisfied",
+                            "violated",
+                            "inferred"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "op",
+                        "id",
+                        "status"
                       ],
                       "type": "object"
                     },

@@ -56,8 +56,9 @@ class TaskBriefStore:
         self._write("task_brief.md", self._task_brief())
         requirements = [
             "# Requirements\n\n",
-            "| ID | Title | Statement | Source | Revision | Status | Hard | Acceptance |\n",
-            "|---|---|---|---|---|---|---|---|\n",
+            "| ID | Title | Statement | Source | Revision | Status | Hard | Acceptance "
+            "| Verification | Evidence |\n",
+            "|---|---|---|---|---|---|---|---|---|---|\n",
         ]
         for requirement in self.state.requirements.values():
             requirements.append(
@@ -73,6 +74,8 @@ class TaskBriefStore:
                         requirement.status,
                         requirement.hard_constraint,
                         requirement.acceptance_test,
+                        requirement.verification_status,
+                        ", ".join(requirement.evidence_ids),
                     )
                 )
                 + " |\n"

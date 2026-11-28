@@ -23,6 +23,7 @@ from ..runtime import (
     BootstrapProbe,
     Budget,
     BudgetExceeded,
+    ConstraintLedger,
     DeliverableSnapshotManager,
     DeliverableTracker,
     Phase,
@@ -831,6 +832,11 @@ class AgentRunner:
             needs_repair=self._needs_repair(),
             report=model_report,
         )
+        updated = ConstraintLedger(self.state).apply_verifier_report(
+            model_report, self.observer
+        )
+        if updated:
+            self.observer.audit_event("constraint.ledger_updated", count=updated)
 
     def _needs_repair(self) -> bool:
         if any(issue.severity == "error" for issue in self.last_issues):
@@ -911,15 +917,14 @@ class AgentRunner:
             self.state.deliveries[resolved_path].graded = True
             validate_resolved(resolved_path, metadata)
 
-        state_issues = DeterministicVerifier().run(self.state)
+        state_issues = DeterministicVerifier().run(self.state, final=True)
         container_issues = await self._gate.check(self.state, self.tool_context)
         self.last_issues = [*state_issues, *container_issues]
         for issue in self.last_issues:
-            if issue.severity == "error":
+            if issue.severity == "error" and not issue.code.startswith("constraint_"):
                 block(f"{issue.code}: {issue.message}")
-        for constraint in self.state.constraints.values():
-            if constraint.status == "violated":
-                block(f"Violated constraint: {constraint.text}")
+        for reason in ConstraintLedger(self.state).blockers():
+            block(reason)
         if self.verification_incomplete:
             block("Independent verification incomplete")
         if self.model_needs_repair:
@@ -963,8 +968,17 @@ class AgentRunner:
         else:
             lines.append("- No graded deliveries registered")
         unresolved = [
-            item.text for item in self.state.constraints.values() if item.status != "satisfied"
+            f"{item.id}: {item.statement} ({item.verification_status})"
+            for item in ConstraintLedger(self.state).pending()
         ]
+        unresolved.extend(
+            f"{item.id}: {item.statement} (violated)"
+            for item in ConstraintLedger(self.state).violated()
+        )
+        if not unresolved:
+            unresolved = [
+                item.text for item in self.state.constraints.values() if item.status != "satisfied"
+            ]
         if unresolved:
             lines.extend(["", "## Not fully verified constraints"])
             lines.extend(f"- {text}" for text in unresolved[:20])

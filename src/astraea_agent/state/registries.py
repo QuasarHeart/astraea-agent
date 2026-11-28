@@ -9,6 +9,7 @@ from typing import Any, Literal
 from ..contracts import Quantity
 
 RequirementStatus = Literal["active", "draft", "superseded", "rejected", "unknown"]
+VerificationStatus = Literal["unknown", "satisfied", "violated", "inferred"]
 Confidence = Literal["explicit", "inferred", "unknown"]
 
 
@@ -24,6 +25,10 @@ class Requirement:
     hard_constraint: bool = True
     acceptance_test: str = ""
     confidence: Confidence = "explicit"
+    verification_status: VerificationStatus = "unknown"
+    evidence_ids: list[str] = field(default_factory=list)
+    verification_note: str = ""
+    verified_at: float | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
 

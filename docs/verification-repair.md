@@ -24,6 +24,7 @@
 
 - 任一 `severity == "error"` → 必须 repair；
 - 模型 verdict 不是 PASS（包括缺失 verdict）→ 必须 repair；
+- Package 最终阶段要求 hard requirement 有 satisfied/inferred 状态和有效 evidence；unknown、violated、无证据都会阻断；
 - 否则通过。
 
 ## 3. 独立模型审查（Verifier）
@@ -52,7 +53,7 @@ verdict 解析优先级：
 6. 验证正常结束但完全没有 verdict，先进行有界 reformat retry；仍失败才按需要修复处理；
 7. 验证因连续 reasoning/output limit 未能完成时记为 incomplete，不进入产品 repair，但运行中的计划步骤也不会被标记为验证通过。
 
-审查结果与确定性结果一起写进 `state.verifier_summary`，并记审计事件 `verification.model_report`。
+审查结果与确定性结果一起写进 `state.verifier_summary`，并记审计事件 `verification.model_report`。带 `requirement_id` 的 finding 会由 `ConstraintLedger` 生成证据并回写 requirement 的验证状态；没有 ID 的 finding 不会猜测映射。
 
 ## 4. 有界 repair
 

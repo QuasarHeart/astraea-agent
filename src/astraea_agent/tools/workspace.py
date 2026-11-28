@@ -923,6 +923,8 @@ def _state_update_from_operations(update: dict[str, Any]) -> dict[str, Any]:
             contract.update(data)
         elif kind == "upsert_requirement":
             flat.setdefault("requirements", []).append(data)
+        elif kind == "set_requirement_status":
+            flat.setdefault("requirement_statuses", []).append(data)
         elif kind == "upsert_plan":
             flat.setdefault("plan", []).append(data)
         elif kind == "add_constraint":
@@ -1165,6 +1167,23 @@ STATE_SCHEMA = _object_schema(
                                     "hard": {"type": "boolean"},
                                 },
                                 ("statement",),
+                            ),
+                            _state_operation(
+                                "set_requirement_status",
+                                {
+                                    "id": {"type": "string", "minLength": 1},
+                                    "status": {
+                                        "type": "string",
+                                        "enum": ["unknown", "satisfied", "violated", "inferred"],
+                                    },
+                                    "evidence_ids": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "maxItems": 20,
+                                    },
+                                    "note": {"type": "string"},
+                                },
+                                ("id", "status"),
                             ),
                             _state_operation(
                                 "upsert_plan",

@@ -615,3 +615,36 @@ async def test_verifier_command_allows_checks_but_rejects_mutation() -> None:
         await run_verifier_command({"command": "echo value > /app/report.txt"}, ctx)
     with pytest.raises(ValueError, match="Mutating command"):
         await run_verifier_command({"command": "rm /app/report.txt"}, ctx)
+
+
+@pytest.mark.asyncio
+async def test_set_requirement_status_updates_constraint_ledger() -> None:
+    ctx = _context()
+    requirement = ctx.state.add_requirement(
+        "Output", "Output must exist", "/app/task.md", item_id="R1"
+    )
+    evidence = ctx.state.add_evidence("file", "/app/output.txt", "Output exists")
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    result = await executor.execute(
+        ToolCall(
+            id="status",
+            name="update_task_state",
+            arguments={
+                "update": {
+                    "operations": [
+                        {
+                            "op": "set_requirement_status",
+                            "id": requirement.id,
+                            "status": "satisfied",
+                            "evidence_ids": [evidence.id],
+                            "note": "checked",
+                        }
+                    ]
+                }
+            },
+        ),
+        ctx,
+    )
+    assert result.ok is True
+    assert requirement.verification_status == "satisfied"
+    assert ctx.state.constraints["c1"].requirement_id == "R1"

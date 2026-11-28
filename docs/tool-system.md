@@ -43,9 +43,11 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 - `read_file` 使用任务本地、有界 LRU 缓存；键包含规范化路径和完整分页/提取参数，相同读取直接返回缓存并标记 `cache_hit`。相同 key 的并发读取通过 `lock_for()` 合并，避免同时重复解析。写入、编辑、原子替换和任意 `run_command` 都会使相关缓存失效；写请求在可能修改文件之前失效，避免远端已写入但客户端超时时读到旧内容。
 - 幂等重放只覆盖非 append 的 `write_file` 覆盖写。相同 tool name + canonical arguments 的连续重复调用返回 `idempotent_replay=true`，不再次产生远端写副作用；按 key 加锁避免并发重复。append、`run_command`、状态更新、MCP 写操作和任何穿插的 mutation 都会清掉旧回执，不能把通用命令误当作幂等操作。
 - 工具参数先做 JSON 解析，再做 JSON Schema 和业务语义校验。Strict 工具调用会把可选字段变成 required + nullable；本地校验前会递归把这些可选 `null` 归一化为省略，必填 `null` 仍保留并拒绝。Schema 失败返回 `INVALID_TOOL_ARGUMENTS`，metadata 包含 `error_category`、`schema_path`、`expected`、`received` 和 `retryable`，模型可据此精确修正。
-- `update_task_state` 使用 typed `update.operations` 数组，每个操作只包含该动作需要的字段：`set_goal`、`set_contract`、`upsert_requirement`、`upsert_plan`、`add_constraint`、`add_evidence`、`add_standard`、`add_calculation`、`add_decision`、`add_open_question`、`add_lesson`、`register_delivery`。模型不再看到 16 个可选顶层字段，也不会被迫生成无关 null。
+- `update_task_state` 使用 typed `update.operations` 数组，每个操作只包含该动作需要的字段：`set_goal`、`set_contract`、`upsert_requirement`、`set_requirement_status`、`upsert_plan`、`add_constraint`、`add_evidence`、`add_standard`、`add_calculation`、`add_decision`、`add_open_question`、`add_lesson`、`register_delivery`。模型不再看到 16 个可选顶层字段，也不会被迫生成无关 null。
 - `set_contract.deliverables` 接受路径字符串或 `{path, description}`；运行时把描述与路径分离，契约只保存路径。`DeliveryItem.graded` 区分正式交付物与辅助脚本，确定性门禁只检查 graded artifacts 和契约路径。
+- `set_requirement_status` 只更新验证状态和证据，不改变 requirement 的 active/superseded 生命周期；satisfied/inferred 必须关联真实存在的 evidence ID。
 - 单次最多 8 个 operations；JSON 超过 `max_state_payload_chars=20000` 返回 `PAYLOAD_TOO_LARGE` 并要求拆分。工具 metadata 记录 `payload_chars`，审计记录 `task_state.updated`。
+- Constraint Ledger 在 Package 阶段要求 hard requirements 有 satisfied/inferred 状态和有效 evidence；violated/unknown/无证据都会阻断。
 - operations Schema 使用 `oneOf` 区分操作类型，Auto 会跳过该工具的 strict，保留本地 JSON Schema 校验；这比生成宽 null JSON 更可靠。内部归一化仍兼容直接调用方的旧 flat shape。
 - `view_image` 返回的 base64 不进入普通文本日志，归档里只放投影和 `tool_metadata` 摘要。
 

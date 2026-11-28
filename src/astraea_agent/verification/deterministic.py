@@ -24,7 +24,7 @@ class ValidationIssue:
 
 
 class DeterministicVerifier:
-    def run(self, state: TaskState) -> list[ValidationIssue]:
+    def run(self, state: TaskState, *, final: bool = False) -> list[ValidationIssue]:
         issues: list[ValidationIssue] = []
         if not state.graded_deliveries():
             requires_files = any(
@@ -124,6 +124,50 @@ class DeterministicVerifier:
                         requirement.source,
                     )
                 )
+            if not requirement.hard_constraint:
+                continue
+            has_evidence = any(
+                evidence_id in state.evidence for evidence_id in requirement.evidence_ids
+            )
+            if requirement.verification_status == "violated":
+                issues.append(
+                    ValidationIssue(
+                        "error",
+                        "constraint_violated",
+                        f"Hard requirement {requirement.id} is violated",
+                        requirement.id,
+                    )
+                )
+            elif not has_evidence:
+                issues.append(
+                    ValidationIssue(
+                        "error" if final else "warning",
+                        "constraint_evidence_missing",
+                        f"Hard requirement {requirement.id} lacks evidence",
+                        requirement.id,
+                    )
+                )
+            elif requirement.verification_status not in {"satisfied", "inferred"}:
+                issues.append(
+                    ValidationIssue(
+                        "error" if final else "warning",
+                        "constraint_unverified",
+                        f"Hard requirement {requirement.id} is not verified",
+                        requirement.id,
+                    )
+                )
+
+        for constraint in state.constraints.values():
+            if constraint.requirement_id or constraint.status != "violated":
+                continue
+            issues.append(
+                ValidationIssue(
+                    "error",
+                    "constraint_violated",
+                    f"Constraint is violated: {constraint.text}",
+                    constraint.id,
+                )
+            )
 
         for standard in state.standards.values():
             if standard.status == "superseded":

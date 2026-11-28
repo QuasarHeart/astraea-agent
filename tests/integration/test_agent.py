@@ -87,6 +87,33 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
             ],
             finish_reason="tool_calls",
         ),
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="ledger",
+                    name="update_task_state",
+                    arguments={
+                        "update": {
+                            "operations": [
+                                {
+                                    "op": "add_evidence",
+                                    "source": "/app/report.md",
+                                    "summary": "Report exists and contains the calculation result.",
+                                },
+                                {
+                                    "op": "set_requirement_status",
+                                    "id": "r1",
+                                    "status": "satisfied",
+                                    "evidence_ids": ["e2"],
+                                    "note": "Report content checked.",
+                                },
+                            ]
+                        }
+                    },
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
         ModelTurn(text="已生成工程报告并完成文件检查。", finish_reason="stop"),
         ModelTurn(
             text=json.dumps(
@@ -127,7 +154,7 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert transport.files["/app/report.md"].decode().startswith("# 工程报告")
     assert runner.state.deliveries["/app/report.md"].status == "packaged"
     assert "报告存在且包含计算结果" in summary
-    assert len(client.calls) == 5
+    assert len(client.calls) == 6
     assert "task contract" in client.calls[0]["messages"][1]["content"]
     assert "bounded, evidence-led plan" in client.calls[1]["messages"][1]["content"]
     execution_messages = json.dumps(client.calls[2]["messages"], ensure_ascii=False)
@@ -138,7 +165,7 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert "tool_choice" not in client.calls[2]
     assert client.calls[0]["reasoning_effort"] == "max"
     assert client.calls[1]["reasoning_effort"] == "max"
-    assert [call["reasoning_effort"] for call in client.calls[2:4]] == ["high", "high"]
+    assert [call["reasoning_effort"] for call in client.calls[2:5]] == ["high", "high", "high"]
     assert client.calls[-1]["reasoning_effort"] == "medium"
     assert "independent execution-armed reviewer" in json.dumps(
         client.calls[-1]["messages"], ensure_ascii=False

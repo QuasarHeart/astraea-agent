@@ -89,6 +89,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 - 第 35 个模型调用后，如果还没有任何交付物落盘，只发一次早期基线提醒。
 - 精确重复失败会触发循环检测；无进展指纹由 `TaskState.prompt_summary()`、交付物路径/状态/大小/SHA-256、证据来源/哈希/完整性标记共同计算，不再把模型调用次数或成功读取次数当作进展。默认连续 12 轮无有效状态变化会停止扩张并整理已有结果。
 - 每 10 个主执行工具轮次，调度一次异步技能审查；审查只读深拷贝，失败不影响主循环。
+- Constraint Ledger 使用独立 `verification_status`（unknown/satisfied/violated/inferred）和 `evidence_ids`；模型通过 `set_requirement_status` 回写，Verifier finding 带 `requirement_id` 时也会自动生成证据并更新。
 
 预算边界：`max_model_calls=400`、`max_tool_calls=1200`。感觉排不完时，循环返回现有结果并收尾，而不是无限追加。
 
@@ -117,7 +118,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 - 契约 `deliverables` 只保存规范化路径，描述单独存放；模型可提交路径字符串或 `{path, description}`；
 - 交付物分为 graded artifacts 与 supporting files；只有 graded artifacts 和契约路径参与硬门禁；
 - Package 重新运行 `DeterministicVerifier` 与 `ContainerDeterministicGate`，使用 fresh normalized issues，不使用上一轮 stale errors；
-- deterministic error、显式 `violated` 约束、验证 incomplete 或模型仍需 repair 都会形成 Package blocker；
+- deterministic error、Constraint Ledger blocker、显式 `violated` 约束、验证 incomplete 或模型仍需 repair 都会形成 Package blocker；
 - 任一 blocker 存在时记录 `package.preflight_failed` / `task.package_blocked`，阶段进入 `ABORTED`，不再进入 `FINALIZE` / `DONE`；无 blocker 才标记 packaged 并继续。
 
 最终摘要由 `_final_summary()` **程序化组装**（不是一次额外模型调用），内容包括：

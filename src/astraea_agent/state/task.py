@@ -18,6 +18,7 @@ from .registries import (
     Requirement,
     RequirementStatus,
     StandardReference,
+    VerificationStatus,
 )
 
 ConstraintStatus = Literal["unknown", "satisfied", "violated", "inferred"]
@@ -317,6 +318,17 @@ def _normalize_state_update(
             item["status"] = "active"
             item["hard_constraint"] = False
 
+    normalize_records(
+        "requirement_statuses",
+        {
+            "id": ("id", "requirement_id"),
+            "status": ("status", "verification_status"),
+            "evidence_ids": ("evidence_ids",),
+            "note": ("note", "verification_note"),
+        },
+        ("id", "status"),
+    )
+
     return normalized, stats
 
 
@@ -339,6 +351,7 @@ class Constraint:
     status: ConstraintStatus = "unknown"
     evidence_ids: list[str] = field(default_factory=list)
     note: str = ""
+    requirement_id: str = ""
 
 
 @dataclass(slots=True)
@@ -415,13 +428,17 @@ class TaskState:
         source: str = "instruction",
         status: ConstraintStatus = "unknown",
         note: str = "",
+        requirement_id: str = "",
+        evidence_ids: list[str] | None = None,
     ) -> Constraint:
         constraint = Constraint(
             id=f"c{len(self.constraints) + 1}",
             text=text,
             source=source,
             status=status,
+            evidence_ids=list(evidence_ids or []),
             note=note,
+            requirement_id=requirement_id,
         )
         self.constraints[constraint.id] = constraint
         return constraint
@@ -567,6 +584,45 @@ class TaskState:
         )
         self.requirements[item.id] = item
         return item
+
+    def set_requirement_verification(
+        self,
+        requirement_id: str,
+        status: VerificationStatus,
+        evidence_ids: list[str] | None = None,
+        note: str = "",
+    ) -> bool:
+        requirement = self.requirements.get(requirement_id)
+        if requirement is None:
+            return False
+        if status not in {"unknown", "satisfied", "violated", "inferred"}:
+            status = "unknown"
+        requirement.verification_status = status
+        requirement.evidence_ids = list(evidence_ids or [])
+        requirement.verification_note = note
+        requirement.verified_at = time.time()
+        constraint = next(
+            (
+                item
+                for item in self.constraints.values()
+                if item.requirement_id == requirement_id
+            ),
+            None,
+        )
+        if constraint is None:
+            self.add_constraint(
+                requirement.statement,
+                requirement.source,
+                status,
+                note,
+                requirement_id=requirement_id,
+                evidence_ids=requirement.evidence_ids,
+            )
+        else:
+            constraint.status = status
+            constraint.evidence_ids = list(requirement.evidence_ids)
+            constraint.note = note
+        return True
 
     def add_standard(
         self,
@@ -848,6 +904,33 @@ class TaskState:
                     replace=existing_id is not None,
                 )
 
+        requirement_statuses = update.get("requirement_statuses")
+        valid_status_updates = 0
+        if isinstance(requirement_statuses, list):
+            for item in requirement_statuses:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                evidence_raw = item.get("evidence_ids", [])
+                evidence_ids = (
+                    [str(value) for value in evidence_raw]
+                    if isinstance(evidence_raw, list)
+                    else []
+                )
+                if self.set_requirement_verification(
+                    str(item["id"]),
+                    cast(VerificationStatus, str(item.get("status", "unknown"))),
+                    evidence_ids,
+                    str(item.get("note", "")),
+                ):
+                    valid_status_updates += 1
+        if "requirement_statuses" in normalized_counts:
+            normalized_counts["requirement_statuses"]["accepted"] = valid_status_updates
+            normalized_counts["requirement_statuses"]["ignored"] = max(
+                0,
+                normalized_counts["requirement_statuses"].get("received", 0)
+                - valid_status_updates,
+            )
+
         standards = update.get("standards")
         if isinstance(standards, list):
             for item in standards:
@@ -984,6 +1067,9 @@ class TaskState:
                     "revision": item.revision,
                     "status": item.status,
                     "acceptance_test": item.acceptance_test,
+                    "verification_status": item.verification_status,
+                    "evidence_ids": list(item.evidence_ids),
+                    "verification_note": item.verification_note,
                 }
                 for item in list(self.requirements.values())[-30:]
             ],
@@ -1015,6 +1101,7 @@ class TaskState:
                 or any(added.values())
                 or update.get("decisions")
                 or update.get("open_questions")
+                or valid_status_updates
             ),
             "current_state": current_state,
         }
@@ -1052,6 +1139,9 @@ class TaskState:
                     "status": item.status,
                     "hard_constraint": item.hard_constraint,
                     "acceptance_test": item.acceptance_test,
+                    "verification_status": item.verification_status,
+                    "evidence_ids": list(item.evidence_ids),
+                    "verification_note": item.verification_note,
                 }
                 for item in _selected_reqs
             ],
@@ -1106,7 +1196,14 @@ class TaskState:
                 for item in self.lessons[-8:]
             ],
             "constraints": [
-                {"id": item.id, "text": item.text, "status": item.status, "note": item.note}
+                {
+                    "id": item.id,
+                    "requirement_id": item.requirement_id,
+                    "text": item.text,
+                    "status": item.status,
+                    "evidence_ids": list(item.evidence_ids),
+                    "note": item.note,
+                }
                 for item in list(self.constraints.values())
             ],
             "plan": [
@@ -1225,6 +1322,9 @@ class TaskState:
                     "revision": item.revision,
                     "hard_constraint": item.hard_constraint,
                     "acceptance_test": item.acceptance_test,
+                    "verification_status": item.verification_status,
+                    "evidence_ids": list(item.evidence_ids),
+                    "verification_note": item.verification_note,
                 }
                 for item in list(self.requirements.values())[-50:]
                 if item.status != "superseded"
