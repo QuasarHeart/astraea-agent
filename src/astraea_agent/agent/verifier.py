@@ -114,13 +114,10 @@ class Verifier:
         self.observer = observer
         self.usage_callback = usage_callback
         self.registry = ToolRegistry()
-        for name in (
-            "read_file",
-            "search_workspace",
-            "view_image",
-            "mcp_search",
-            "mcp_describe",
-        ):
+        names = ["read_file", "search_workspace", "view_image"]
+        if context.mcp.has_tools:
+            names.extend(["mcp_search", "mcp_describe"])
+        for name in names:
             try:
                 tool = full_registry.get(name)
             except ValueError:
@@ -225,7 +222,7 @@ class Verifier:
                 continue
             if self.usage_callback is not None:
                 await self.usage_callback(turn)
-            if turn.finish_reason in {"reasoning_cap", "length", "max_tokens"}:
+            if turn.finish_reason in {"reasoning_cap", "length", "max_tokens", "tool_call_limit"}:
                 output_recoveries += 1
                 if turn.text:
                     messages.append({"role": "assistant", "content": turn.text})

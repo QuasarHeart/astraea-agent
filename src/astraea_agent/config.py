@@ -22,6 +22,8 @@ PHASE_REASONING_EFFORT_FIELDS = {
 class Settings:
     max_model_calls: int = 400
     max_tool_calls: int = 1200
+    max_stream_tool_calls: int = 20
+    parallel_tool_calls: bool = False
     max_repair_rounds: int = 2
     max_no_progress_turns: int = 12
     max_consecutive_output_recoveries: int = 3
@@ -112,6 +114,8 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("max_consecutive_output_recoveries must be at least 1")
     if merged["max_transport_timeouts"] < 1:
         raise ValueError("max_transport_timeouts must be at least 1")
+    if merged["max_stream_tool_calls"] < 1:
+        raise ValueError("max_stream_tool_calls must be positive")
     if merged["planning_phase_timeout_sec"] < 1:
         raise ValueError("planning_phase_timeout_sec must be positive")
     if merged["planning_read_rounds_before_force"] < 1:

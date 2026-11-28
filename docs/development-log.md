@@ -638,3 +638,18 @@ P2 曾为降低磁盘压力截断 request 前缀和大工具内容，但用户�
 - 增加完整 request、大工具内容、reasoning 全文和轮转不丢记录测试。
 
 验证：全量 228 项 pytest、Ruff、Mypy、compileall 与 diff 检查通过。
+
+## 23. 2026-11-28：并行工具调用与流式批量调用治理
+
+### 23.1 实验证据
+
+run `ff740563dc9d` 在 Requirements 首轮生成 42 个不同 index 的工具调用，其中包含重复读取、搜索以及在无 MCP 服务时的 `mcp_search` / `mcp_describe`；UI 将流式生成事件显示为 `calling ...`，但实际 `tool.call` 执行数为 0。原始 chunk 核对排除了重复计数和拼接错误，问题来自请求未关闭并行工具调用、无 MCP 时仍暴露元工具、流式阶段缺少提前熔断。
+
+### 23.2 通用实现
+
+- 请求默认发送 `parallel_tool_calls=false`；provider 返回 400 且明确指向该参数时，仅省略此参数并保留 reasoning effort。
+- 新增 `max_stream_tool_calls=20`；流式生成超过上限立即关闭流并返回 `finish_reason=tool_call_limit`，不执行该轮任何工具调用。Planning / Execute / Verify 接入有界恢复。
+- MCP 元工具只在初始化成功且目录中确有工具时暴露；无 MCP 的本地模式不再广告 `mcp_search` / `mcp_describe`。
+- Requirements / Plan 增加“先读结果、下一轮再写状态”的运行时 barrier；每轮最多执行一个 `update_task_state`，防止模型在尚未看到文件内容时预先写入结论。
+- harness-ui 将流式状态改为 `generating N tool calls`，与真正的 `tool.call` 执行计数区分。
+- 增加并行参数默认值/降级、流式调用上限、MCP 工具裁剪和 Planning 状态写入 barrier 回归测试。

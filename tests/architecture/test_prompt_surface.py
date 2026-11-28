@@ -21,9 +21,13 @@ from astraea_agent.agent.loop import (
     _EARLY_BASELINE_NOTICE,
     _LENGTH_NOTICE,
     _REASONING_NOTICE,
+    _TOOL_CALL_LIMIT_NOTICE,
     _TRANSPORT_TIMEOUT_NOTICE,
 )
 from astraea_agent.agent.planning import _PLANNING_TIMEOUT_NOTICE
+from astraea_agent.agent.planning import (
+    _TOOL_CALL_LIMIT_NOTICE as _PLANNING_TOOL_CALL_LIMIT_NOTICE,
+)
 from astraea_agent.config import Settings
 from astraea_agent.context import ContextBuilder, load_prompt
 from astraea_agent.models import ModelProfile
@@ -48,6 +52,8 @@ RUNTIME_NOTICES = {
     "length": _LENGTH_NOTICE,
     "reasoning": _REASONING_NOTICE,
     "transport_timeout": _TRANSPORT_TIMEOUT_NOTICE,
+    "tool_call_limit": _TOOL_CALL_LIMIT_NOTICE,
+    "planning_tool_call_limit": _PLANNING_TOOL_CALL_LIMIT_NOTICE,
     "planning_timeout": _PLANNING_TIMEOUT_NOTICE,
     "early_baseline": _EARLY_BASELINE_NOTICE,
     "baseline_action": _BASELINE_ACTION_NOTICE,

@@ -16,7 +16,7 @@ from astraea_agent.models import IncompleteStream, ModelGateway, ModelProfile, p
 from astraea_agent.observability import Observer
 from astraea_agent.runtime import Budget
 from astraea_agent.tools.catalog import build_registry
-from tests.fakes import FakeStream, ScriptedModelClient, text_chunk
+from tests.fakes import FakeStream, ScriptedModelClient, text_chunk, tool_chunk
 
 
 def test_local_model_name_override(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -36,6 +36,84 @@ async def test_streamed_tool_call_is_assembled() -> None:
     result = await gateway.call([], [], Budget(60))
     assert result.tool_calls[0].name == "read_file"
     assert result.tool_calls[0].arguments == {"path": "/app/a"}
+
+
+@pytest.mark.asyncio
+async def test_parallel_tool_calls_are_disabled_by_default() -> None:
+    client = ScriptedModelClient([ModelTurn(text="done", finish_reason="stop")])
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), client)
+    await gateway.call([], build_registry().schemas(), Budget(60))
+    assert client.calls[0]["parallel_tool_calls"] is False
+
+
+@pytest.mark.asyncio
+async def test_parallel_tool_calls_parameter_falls_back_without_dropping_effort() -> None:
+    class UnsupportedParallelToolCalls(Exception):
+        status_code = 400
+
+    captured: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            captured.append(kwargs)
+            if kwargs.get("parallel_tool_calls") is False:
+                raise UnsupportedParallelToolCalls(
+                    "Unsupported parameter: parallel_tool_calls"
+                )
+            return FakeStream([text_chunk("done", "stop")])
+
+    profile = ModelProfile(default_effort="high", supports_reasoning_effort=True)
+    gateway = ModelGateway(Settings(), profile, Observer(), Client())
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "read_file", "parameters": {"type": "object"}},
+        }
+    ]
+    await gateway.call([], tools, Budget(60), effort="high")
+    assert captured[0]["parallel_tool_calls"] is False
+    assert "parallel_tool_calls" not in captured[1]
+    assert all(call["reasoning_effort"] == "high" for call in captured)
+
+
+@pytest.mark.asyncio
+async def test_stream_tool_call_limit_aborts_before_execution() -> None:
+    chunks = []
+    for index in range(3):
+        chunk = tool_chunk(
+            f"call-{index}",
+            "read_file",
+            {"path": f"/app/{index}.txt"},
+            finish_reason=None,
+        )
+        chunk.choices[0].delta.tool_calls[0].index = index
+        chunks.append(chunk)
+
+    class Client:
+        def __init__(self) -> None:
+            self.stream = FakeStream(chunks)
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            return self.stream
+
+    client = Client()
+    gateway = ModelGateway(
+        Settings(max_stream_tool_calls=2), ModelProfile(), Observer(), client
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "read_file", "parameters": {"type": "object"}},
+        }
+    ]
+    turn = await gateway.call([], tools, Budget(60))
+    assert turn.finish_reason == "tool_call_limit"
+    assert turn.tool_calls == []
+    assert client.stream.closed is True
 
 
 @pytest.mark.asyncio

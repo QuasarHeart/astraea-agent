@@ -120,6 +120,80 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
         assert "read_file" in tool_names
         assert "write_file" not in tool_names
         assert "run_command" not in tool_names
+        assert "mcp_search" not in tool_names
+        assert "mcp_describe" not in tool_names
+
+
+@pytest.mark.asyncio
+async def test_planning_defers_state_update_until_after_inspection_results() -> None:
+    transport = FakeTransport()
+    observer = Observer()
+    settings = Settings()
+    state = TaskState(
+        session="s-barrier",
+        workdir="/app",
+        instruction="完成工程报告",
+        contract=TaskContract(goal="完成工程报告"),
+    )
+    state_call = ToolCall(
+        id="state-1",
+        name="update_task_state",
+        arguments={
+            "update": {
+                "operations": [
+                    {"op": "set_contract", "deliverables": ["report.md"]},
+                    {
+                        "op": "upsert_requirement",
+                        "statement": "提交工程报告",
+                        "source": "task_instruction",
+                    },
+                ]
+            }
+        },
+    )
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(id="read-1", name="read_file", arguments={"path": "/app/input.txt"}),
+                    state_call,
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="state-2",
+                        name="update_task_state",
+                        arguments=state_call.arguments,
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=settings,
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+    )
+
+    async def usage(_: ModelTurn) -> None:
+        return None
+
+    planner = PlanningAgent(state, gateway, build_registry(), context, settings, observer, usage)
+    await planner.build_contract()
+    assert len(client.calls) == 2
+    assert len(transport.requests) == 1
+    assert state.contract.deliverables == ["report.md"]
+    assert any(item.title == "提交工程报告" for item in state.requirements.values())
 
 
 @pytest.mark.asyncio

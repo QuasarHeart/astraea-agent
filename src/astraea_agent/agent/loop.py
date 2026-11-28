@@ -77,6 +77,11 @@ _TRANSPORT_TIMEOUT_NOTICE = (
     "Keep the configured reasoning intensity unchanged. Use the saved task state and emit "
     "the next useful tool call now. Do not reread unchanged files or repeat broad analysis."
 )
+_TOOL_CALL_LIMIT_NOTICE = (
+    "[Runtime Notice] The previous turn emitted too many tool calls before execution. "
+    "Keep the configured reasoning intensity unchanged and emit one useful tool call now. "
+    "Do not batch repeated reads, searches, or state updates."
+)
 _BASELINE_ACTION_NOTICE = (
     "[Baseline mode] Produce the smallest runnable artifact before optimizing. "
     "Do not try to solve or optimize the whole task before the first tool call; a rough "
@@ -523,7 +528,12 @@ class AgentRunner:
             last_snapshot = snapshot
             self.registry.unregister_prefix("mcp__")
             register_exposed_mcp_tools(self.registry, self.tool_context)
-            tools = self.registry.schemas()
+            tools = [
+                tool
+                for tool in self.registry.schemas()
+                if self.mcp.has_tools
+                or not tool.get("function", {}).get("name", "").startswith("mcp_")
+            ]
             request_prompt = prompt
             if execute_mode == "feasibility":
                 ledger = ConstraintLedger(self.state)
@@ -631,8 +641,8 @@ class AgentRunner:
                 self.state.archive.append({"role": "user", "content": _REASONING_NOTICE})
                 self.observer.audit_event("execute.reasoning_cap_recovery", turn=self.model_calls)
                 continue
-            # Hook 1: length-truncation recovery with a hard consecutive bound.
-            if turn.finish_reason in {"length", "max_tokens"}:
+            # Hook 1: bounded recovery for truncated or over-batched output.
+            if turn.finish_reason in {"length", "max_tokens", "tool_call_limit"}:
                 self._output_recoveries += 1
                 if self._output_recoveries >= self.settings.max_consecutive_output_recoveries:
                     self.observer.audit_event(
@@ -643,8 +653,14 @@ class AgentRunner:
                     return last_text or (
                         "Consecutive output limits reached; stop and organize existing results"
                     )
-                self.state.archive.append({"role": "user", "content": _LENGTH_NOTICE})
-                self.observer.audit_event("execute.length_recovery", turn=self.model_calls)
+                if turn.finish_reason == "tool_call_limit":
+                    self.state.archive.append({"role": "user", "content": _TOOL_CALL_LIMIT_NOTICE})
+                    self.observer.audit_event(
+                        "execute.tool_call_limit_recovery", turn=self.model_calls
+                    )
+                else:
+                    self.state.archive.append({"role": "user", "content": _LENGTH_NOTICE})
+                    self.observer.audit_event("execute.length_recovery", turn=self.model_calls)
                 continue
 
             if not turn.tool_calls:

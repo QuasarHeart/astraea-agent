@@ -9,6 +9,6 @@ Write a small first `update_task_state` call using typed `update.operations`:
 - `upsert_requirement` with `statement`, `source`, optional `id`, optional `acceptance`, and optional `hard`; use stable IDs so later verification can update the constraint ledger;
 - `add_open_question` for facts that cannot be resolved from current evidence.
 
-Submit at most 8 operations per call. After the first update is accepted, add remaining requirements in small batches. Each operation contains only its own fields; do not emit a wide object with unrelated null fields. Unknown clauses, editions, or mappings must remain unknown rather than guessed.
+Submit at most 8 operations per call and at most one `update_task_state` call per model turn. If you also read or search files in a turn, do not update state in that same turn: inspect the tool results first, then write state in the next turn. Each operation contains only its own fields; do not emit a wide object with unrelated null fields. Unknown clauses, editions, or mappings must remain unknown rather than guessed.
 
 Use scripts for substantial arithmetic only in execution phases; in this read-only phase record the formula and intended verification method. Do not create or edit deliverables and do not run commands. Recording a requirement does not verify it; leave its verification status unknown until execution evidence exists.

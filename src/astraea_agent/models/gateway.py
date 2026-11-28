@@ -130,6 +130,7 @@ class ModelGateway:
         self._unsupported_tool_choices: set[str] = set()
         self._strict_tools_unsupported = False
         self._response_format_unsupported = False
+        self._parallel_tool_calls_unsupported = False
         self._no_vision = False
 
     def _marked_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -220,6 +221,7 @@ class ModelGateway:
             "image_url",
             "vision",
             "tool_choice",
+            "parallel_tool_calls",
             "temperature",
             "top_p",
             "thinking",
@@ -478,6 +480,14 @@ class ModelGateway:
                     if "tool_choice" in text and tool_choice:
                         self._unsupported_tool_choices.add(tool_choice)
                         handled = True
+                    if "parallel_tool_calls" in text and not self._parallel_tool_calls_unsupported:
+                        self._parallel_tool_calls_unsupported = True
+                        handled = True
+                        self.observer.audit_event(
+                            "model.parallel_tool_calls_fallback",
+                            model=self.model,
+                            error=str(exc)[:800],
+                        )
                     if any(marker in text for marker in ("image", "vision")):
                         self._no_vision = True
                         if request_messages is messages:
@@ -607,6 +617,35 @@ class ModelGateway:
         self._audit_response(turn, reasoning_content)
         return turn
 
+    def _tool_call_limit_turn(
+        self,
+        usage: ModelUsage,
+        emitted: int,
+        text: str = "",
+        reasoning_content: str = "",
+    ) -> ModelTurn:
+        self.observer.audit_event(
+            "model.tool_call_limit",
+            model=self.model,
+            emitted_tool_calls=emitted,
+            max_stream_tool_calls=self.settings.max_stream_tool_calls,
+        )
+        turn = ModelTurn(
+            text=text,
+            tool_calls=[],
+            finish_reason="tool_call_limit",
+            usage=usage,
+        )
+        self.observer.emit(
+            "model.completed",
+            finish_reason=turn.finish_reason,
+            tool_calls=0,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+        )
+        self._audit_response(turn, reasoning_content)
+        return turn
+
     async def _call_once(
         self,
         messages: list[dict[str, Any]],
@@ -653,6 +692,8 @@ class ModelGateway:
                     function["parameters"] = strict_schema
                     function["strict"] = True
             kwargs["tools"] = request_tools
+            if not self._parallel_tool_calls_unsupported:
+                kwargs["parallel_tool_calls"] = self.settings.parallel_tool_calls
             if tool_choice and tool_choice not in self._unsupported_tool_choices:
                 kwargs["tool_choice"] = tool_choice
         if (
@@ -835,6 +876,13 @@ class ModelGateway:
                                     part["name"] = _field(function, "name")
                                 if _field(function, "arguments"):
                                     part["arguments"] += _field(function, "arguments")
+                            if len(tool_parts) > self.settings.max_stream_tool_calls:
+                                return self._tool_call_limit_turn(
+                                    usage,
+                                    len(tool_parts),
+                                    "".join(text_parts),
+                                    "".join(reasoning_parts),
+                                )
                         if _field(choice, "finish_reason"):
                             finish_reason = _field(choice, "finish_reason")
                         reasoning_cap = self.settings.reasoning_char_cap

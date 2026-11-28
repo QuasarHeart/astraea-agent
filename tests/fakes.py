@@ -115,8 +115,10 @@ class ScriptedModelClient:
         chunks: list[Any] = []
         if turn.text:
             chunks.append(text_chunk(turn.text))
-        for call in turn.tool_calls:
-            chunks.append(tool_chunk(call.id, call.name, call.arguments))
+        for call_index, call in enumerate(turn.tool_calls):
+            chunk = tool_chunk(call.id, call.name, call.arguments)
+            chunk.choices[0].delta.tool_calls[0].index = call_index
+            chunks.append(chunk)
         if not chunks:
             chunks.append(text_chunk(""))
         chunks[-1].choices[0].finish_reason = turn.finish_reason or (

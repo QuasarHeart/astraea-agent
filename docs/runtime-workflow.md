@@ -55,7 +55,7 @@ RECEIVED → SURVEY → REQUIREMENTS → PLAN → EXECUTE → VERIFY → PACKAGE
 需求阶段：
 
 - 输入是原始指令、Bootstrap 工作区地图、仓库线索和当前状态摘要；
-- 模型用 `update_task_state` 记录 deliverables、requirements、standards、constraints、evidence；
+- 模型用 `update_task_state` 记录 deliverables、requirements、standards、constraints、evidence；同一轮同时读取/搜索时，状态更新会延后到下一轮，避免模型尚未看到工具结果就写入结论；每轮最多执行一个 `update_task_state`；
 - 门禁重试：写完至少一条真实需求后才算满足条件；如果模型只读了证据却没调用 `update_task_state`，运行时会继续提示登记，并最多重试两次；重试复用同一份消息历史，上一轮 tool call/result 不会丢失；仍没写上的才落入运行时回退（至少加入任务目标本身和泛化交付项）。
 
 计划阶段：
@@ -65,7 +65,7 @@ RECEIVED → SURVEY → REQUIREMENTS → PLAN → EXECUTE → VERIFY → PACKAGE
 
 两个阶段每轮最多 6 次模型往返；只要本阶段出现过一次被接受的 `update_task_state` 就提前停下。连续 2 个只读轮次仍未写状态时，下一轮强制工具调用。每个阶段有 1800 秒墙钟上限；传输超时第一次会注入立即写最小合同/计划的提示，第二次仍超时则使用运行时最小状态兜底。
 
-Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做有界恢复：保留已有消息历史，下一轮要求立即调用工具，连续达到 `max_consecutive_output_recoveries=3` 后记录 `planning.output_recovery_limit` 并结束本阶段扩张。恢复不改变当前阶段已解析的 `reasoning_effort`。Requirements 与 Plan 分别使用 `requirements_reasoning_effort` / `planning_reasoning_effort`，空值继承全局。
+Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 做有界恢复：保留已有消息历史，下一轮要求立即调用一个有用工具，连续达到 `max_consecutive_output_recoveries=3` 后记录 `planning.output_recovery_limit` 并结束本阶段扩张。恢复不改变当前阶段已解析的 `reasoning_effort`。Requirements 与 Plan 分别使用 `requirements_reasoning_effort` / `planning_reasoning_effort`，空值继承全局。
 
 ### 4.1 轮次定义
 
@@ -82,9 +82,9 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 - Baseline 成功后，若存在未解决的 hard requirements，进入 **Feasibility mode**：运行时注入 pending/violated 约束提示，要求构建/复用 checker、运行、记录证据并更新 ledger；此时模型尝试无工具停止会被拦截。所有 hard requirements 变为 satisfied/inferred 且有有效 evidence 后才切 Optimize；`solver_loop_enabled=false` 可关闭该中间阶段。
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - 首次真实工件硬截止为 `first_artifact_timeout_sec=1800`（30 分钟）。截止前仍未通过 Baseline 差分门禁时，记录 `execute.first_artifact_timeout` 并结束 Execute；当前模型请求的 timeout 会被压缩到剩余截止时间，从而取消在途请求。旧 `execute_baseline_timeout_sec=1800` 保留为兼容外层边界，两者同值，运行时先检查首次工件截止。
-- 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。
+- 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。模型请求默认发送 `parallel_tool_calls=false`；流式生成超过 `max_stream_tool_calls=20` 时提前取消，不等待 provider 继续生成。
 - 工具结果追加到 `state.archive`；单条结果超过约 12,000 字符时保存 head/tail 摘要，完整原文仍进入审计。视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。每个主执行工具轮次完成后保存 durable checkpoint。
-- `length` / `max_tokens` / `reasoning_cap` 是有界恢复：注入 runtime notice，要求下一轮立即调用有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
+- `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 是有界恢复：注入 runtime notice，要求下一轮立即调用一个有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。
 - 第 35 个模型调用后，如果还没有任何交付物落盘，只发一次早期基线提醒。

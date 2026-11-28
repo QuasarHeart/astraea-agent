@@ -57,9 +57,9 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 
 | 阶段 | 工具集 | 说明 |
 |---|---|---|
-| Requirements / Plan | `survey_repository`、`read_file`、`search_workspace`、`view_image`、`update_task_state`、`mcp_search`、`mcp_describe` | 只读 + 状态更新；不能写文件、不能跑命令 |
-| Execute / Repair | 全部 12 个内置工具 + 本轮动态暴露的 MCP 工具 | 完整执行面 |
-| Verify | `read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe`、`run_verifier_command` | 无 `write_file` / `edit_file` / `run_command` / 状态写工具；运行在独立状态副本上 |
+| Requirements / Plan | `survey_repository`、`read_file`、`search_workspace`、`view_image`、`update_task_state`；仅在 MCP 初始化成功且有工具时额外暴露 `mcp_search`、`mcp_describe` | 只读 + 状态更新；不能写文件、不能跑命令 |
+| Execute / Repair | 非 MCP 内置工具 + 本轮动态暴露的 MCP 工具；无 MCP 时不暴露 `mcp_*` | 完整执行面 |
+| Verify | `read_file`、`search_workspace`、`view_image`、`run_verifier_command`；仅在 MCP 初始化成功且有工具时额外暴露 `mcp_search`、`mcp_describe` | 无 `write_file` / `edit_file` / `run_command` / 状态写工具；运行在独立状态副本上 |
 | 技能审查 | 无工具 | 结构化 JSON 输出，拒绝任何 tool call |
 
 Verify 不暴露通用 `run_command`；只读性由 registry、`run_verifier_command` 的Mutation/redirection denylist、远端 MCP 执行禁用共同保证。
@@ -109,4 +109,4 @@ mcp_search → mcp_describe → 暂存 pending → 下一轮注册为 mcp__...
 
 - 工具结果统一带 `[tool failed]` 前缀（失败时）和 `[tool_metadata]` 段（成功时）。
 - 视觉块（`view_image`）先从 tool 消息里抽出来，等整批工具消息写完再以独立 user 消息追加。这样 `assistant(tool_calls) -> tool*` 的配对保持连续，严格 provider 不会抱怨。
-- 每个 assistant 轮次最多执行 20 个工具调用；被跳过的用失败回执补齐，保证不会出现“有 call 没 result”的断裂历史。
+- 每个 assistant 轮次最多执行 20 个工具调用；被跳过的用失败回执补齐，保证不会出现“有 call 没 result”的断裂历史。请求默认关闭并行工具调用，流式生成超过 20 个不同 tool-call index 时提前返回 `tool_call_limit`，避免 provider 继续生成无法执行的大批次。

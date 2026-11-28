@@ -32,6 +32,19 @@ _PLANNING_TIMEOUT_NOTICE = (
     "state and call update_task_state now with the minimum useful contract or plan. "
     "Do not reread files or start another broad analysis."
 )
+_PLANNING_INSPECTION_TOOLS = {
+    "survey_repository",
+    "read_file",
+    "search_workspace",
+    "view_image",
+    "mcp_search",
+    "mcp_describe",
+}
+_TOOL_CALL_LIMIT_NOTICE = (
+    "[Planning pause] The previous turn emitted too many tool calls. Keep the configured "
+    "reasoning intensity unchanged and emit one useful tool call now. Do not batch repeated "
+    "reads, searches, or state updates."
+)
 
 
 class PlanningAgent:
@@ -58,15 +71,16 @@ class PlanningAgent:
         self._phase_transport_timeouts = 0
         self._phase_started_at = 0.0
         self.registry = ToolRegistry()
-        for name in (
+        names = [
             "survey_repository",
             "read_file",
             "search_workspace",
             "view_image",
             "update_task_state",
-            "mcp_search",
-            "mcp_describe",
-        ):
+        ]
+        if context.mcp.has_tools:
+            names.extend(["mcp_search", "mcp_describe"])
+        for name in names:
             tool = full_registry.get(name)
             self.registry.register(
                 ToolDefinition(tool.name, tool.description, tool.schema, tool.handler, tool.mode)
@@ -145,6 +159,22 @@ class PlanningAgent:
                     break
                 messages.append({"role": "user", "content": _PLANNING_TIMEOUT_NOTICE})
                 continue
+            if turn.finish_reason == "tool_call_limit":
+                output_recoveries += 1
+                if output_recoveries >= self.settings.max_consecutive_output_recoveries:
+                    self.observer.audit_event(
+                        "planning.output_recovery_limit",
+                        reason=turn.finish_reason,
+                        recoveries=output_recoveries,
+                    )
+                    break
+                messages.append({"role": "user", "content": _TOOL_CALL_LIMIT_NOTICE})
+                self.observer.audit_event(
+                    "planning.tool_call_limit_recovery",
+                    prompt=prompt_name,
+                    recoveries=output_recoveries,
+                )
+                continue
             if turn.finish_reason in {"length", "max_tokens"}:
                 if turn.text:
                     messages.append({"role": "assistant", "content": turn.text})
@@ -196,7 +226,23 @@ class PlanningAgent:
             if not turn.tool_calls:
                 break
             output_recoveries = 0
-            executable = turn.tool_calls[:MAX_TOOL_CALLS_PER_TURN]
+            has_inspection = any(
+                call.name in _PLANNING_INSPECTION_TOOLS for call in turn.tool_calls
+            )
+            executable: list = []
+            deferred_state: list = []
+            overflow: list = []
+            state_seen = False
+            for call in turn.tool_calls:
+                if call.name == "update_task_state" and (has_inspection or state_seen):
+                    deferred_state.append(call)
+                    continue
+                if call.name == "update_task_state":
+                    state_seen = True
+                if len(executable) < MAX_TOOL_CALLS_PER_TURN:
+                    executable.append(call)
+                else:
+                    overflow.append(call)
             results = await execute_tool_calls(
                 executable, self.executor, self.context, self.registry
             )
@@ -239,10 +285,18 @@ class PlanningAgent:
                     read_rounds=read_rounds,
                     transport_timeouts=self._phase_transport_timeouts,
                 )
-            if len(turn.tool_calls) > len(executable):
+            if deferred_state:
+                reason = (
+                    "Inspection results must be reviewed before update_task_state; "
+                    "write state in the next model turn"
+                    if has_inspection
+                    else "At most one update_task_state call per turn"
+                )
+                append_skipped_tool_results(messages, deferred_state, reason)
+            if len(turn.tool_calls) > len(executable) + len(deferred_state):
                 append_skipped_tool_results(
                     messages,
-                    turn.tool_calls[len(executable) :],
+                    overflow,
                     f"At most {MAX_TOOL_CALLS_PER_TURN} tool calls/turn; batch your calls",
                 )
             if wrote_state:

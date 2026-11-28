@@ -65,6 +65,10 @@ class MCPClient:
     def set_schema_token_limit(self, token_limit: int) -> None:
         self.max_tool_schema_tokens = max(0, token_limit)
 
+    @property
+    def has_tools(self) -> bool:
+        return any(self._tools.values())
+
     async def initialize(self, servers: list[MCPServer]) -> None:
         self._servers = {server.name: server for server in servers}
         self._session_ids.clear()
