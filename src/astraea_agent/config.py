@@ -29,7 +29,7 @@ class Settings:
     planning_phase_timeout_sec: int = 1800
     planning_read_rounds_before_force: int = 2
     execute_baseline_timeout_sec: int = 1800
-    first_artifact_timeout_sec: int = 900
+    first_artifact_timeout_sec: int = 1800
     checkpoint_enabled: bool = True
     idempotency_enabled: bool = True
     max_state_payload_chars: int = 20_000

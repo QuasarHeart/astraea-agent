@@ -46,7 +46,7 @@
 | `planning_phase_timeout_sec` | 1800 | Requirements/Plan 单阶段墙钟上限 |
 | `planning_read_rounds_before_force` | 2 | 只读未写状态的轮次阈值，之后强制下一次工具调用 |
 | `execute_baseline_timeout_sec` | 1800 | 旧 Baseline 动作外层 wall-clock 上限 |
-| `first_artifact_timeout_sec` | 900 | 首次非空且真实变化工件的硬截止；会压缩当前模型请求 timeout |
+| `first_artifact_timeout_sec` | 1800 | 首次非空且真实变化工件的 30 分钟硬截止；会压缩当前模型请求 timeout |
 | `checkpoint_enabled` | true | 保存 SQLite TaskState checkpoint |
 | `idempotency_enabled` | true | 非 append `write_file` 的连续重复回执重放 |
 | `max_state_payload_chars` | 20000 | 单次 `update_task_state` JSON 字符上限 |

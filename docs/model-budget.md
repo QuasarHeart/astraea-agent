@@ -75,8 +75,8 @@ soft deadline  = hard deadline - reserve
 | `max_transport_timeouts` | 2 | 传输超时恢复上限；Planning/Execute/Verify 使用 |
 | `planning_phase_timeout_sec` | 1800 | Requirements/Plan 阶段墙钟上限 |
 | `planning_read_rounds_before_force` | 2 | Planning 只读未写状态的强制行动阈值 |
-| `execute_baseline_timeout_sec` | 1800 | 旧 Baseline 动作外层 deadline；默认配置下首次工件截止先触发 |
-| `first_artifact_timeout_sec` | 900 | 首次非空、真实变化工件硬截止；同时压缩当前模型请求 timeout |
+| `execute_baseline_timeout_sec` | 1800 | 旧 Baseline 动作外层 deadline；与首次工件截止同值，运行时先检查后者 |
+| `first_artifact_timeout_sec` | 1800 | 首次非空、真实变化工件的 30 分钟硬截止；同时压缩当前模型请求 timeout |
 | `checkpoint_enabled` | true | SQLite TaskState checkpoint 持久化 |
 | `idempotency_enabled` | true | 非 append `write_file` 的连续重复回执重放 |
 | `max_state_payload_chars` | 20000 | 单次状态更新 JSON 上限 |
@@ -97,7 +97,7 @@ soft deadline  = hard deadline - reserve
 | `max_inflight_requests` | 6（上限 8） | PLE 并发请求上限 |
 | `audit_raw_stream_interval_sec` | 0.5 | raw stream reasoning/content 合并审计间隔 |
 
-当前嵌套时间边界（A 方案）：任务总超时由 UI/任务信封决定；单次模型调用总超时 2700 秒；流 idle 超时 300 秒；首个可见输出/隐藏推理 episode 软上限 1800 秒；Planning 单阶段墙钟上限 1800 秒；Execute 首次真实工件硬截止 900 秒，旧 baseline 外层 deadline 1800 秒。持续 reasoning 会先触发 `reasoning_cap`，不会被误分类为 transport timeout；首次工件截止到达时，当前模型请求按剩余时间硬取消。
+当前嵌套时间边界（A 方案）：任务总超时由 UI/任务信封决定；单次模型调用总超时 2700 秒；流 idle 超时 300 秒；首个可见输出/隐藏推理 episode 软上限 1800 秒；Planning 单阶段墙钟上限 1800 秒；Execute 首次真实工件硬截止 1800 秒，旧 baseline 外层 deadline 1800 秒。持续 reasoning 会先触发 `reasoning_cap`，不会被误分类为 transport timeout；首次工件截止到达时，当前模型请求按剩余时间硬取消。
 
 Planning、Execute 和 Verify 调用网关时设置 `retry_timeouts=false`：第一次传输超时返回 `finish_reason=transport_timeout`，由阶段循环注入明确的立即行动提示；阶段请求不再发送 `tool_choice=required`，Baseline 仍通过工具集和 Prompt 约束行动，Verifier 最终 verdict 轮次使用 `tool_choice=none`。连续达到 `max_transport_timeouts=2` 后，Planning 使用最小状态兜底，Execute 整理已有结果，Verifier 标记 incomplete。
 

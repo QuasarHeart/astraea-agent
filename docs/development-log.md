@@ -533,3 +533,18 @@ Run `059483d35736` 的最后一次请求在开始后 529 秒仍输出正常 reas
 - checkpoint 当前用于持久化诊断和后续恢复，不自动 resume；
 - 幂等回执仅在任务内存中，不随 checkpoint 持久化；
 - 尚未实现完整 Constraint Ledger 和 Feasibility-first Solver Loop；未知约束仍作为摘要提示，不一律视为 hard failure。
+
+## 16. 2026-11-28：首次工件硬截止调整为 30 分钟
+
+### 16.1 调整
+
+- `first_artifact_timeout_sec`: 900 → 1800（15 → 30 分钟）；
+- `Settings` 默认值、`config/default.toml`、配置契约测试和运维/预算/流程文档同步更新；
+- 判定逻辑不变：仍要求首个非空、真实变化的工件，超时仍会压缩并取消当前模型请求；
+- 与 `execute_baseline_timeout_sec=1800` 同值，运行时先检查首次工件截止。
+
+### 16.2 生效边界
+
+配置在 run 启动时加载，只影响新启动的 run；已在运行的任务不会动态变更。下一轮重点观察首次动作延迟、30 分钟内有效交付率、reasoning cap 次数和 API 成本。
+
+验证：全量 206 项 pytest 通过，Ruff 与 `git diff --check` 通过，`load_settings()` 实测返回 `first_artifact_timeout_sec=1800`。
