@@ -80,7 +80,7 @@ async def test_parallel_tool_calls_parameter_falls_back_without_dropping_effort(
 
 
 @pytest.mark.asyncio
-async def test_stream_tool_call_limit_aborts_before_execution() -> None:
+async def test_stream_tool_call_limit_retains_executable_prefix() -> None:
     chunks = []
     for index in range(3):
         chunk = tool_chunk(
@@ -111,8 +111,11 @@ async def test_stream_tool_call_limit_aborts_before_execution() -> None:
         }
     ]
     turn = await gateway.call([], tools, Budget(60))
-    assert turn.finish_reason == "tool_call_limit"
-    assert turn.tool_calls == []
+    assert turn.finish_reason == "tool_calls"
+    assert [call.arguments["path"] for call in turn.tool_calls] == [
+        "/app/0.txt",
+        "/app/1.txt",
+    ]
     assert client.stream.closed is True
 
 

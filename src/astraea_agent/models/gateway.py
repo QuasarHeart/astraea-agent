@@ -617,29 +617,47 @@ class ModelGateway:
         self._audit_response(turn, reasoning_content)
         return turn
 
+    def _salvage_tool_calls(
+        self, tool_parts: dict[int, dict[str, str]]
+    ) -> list[ToolCall]:
+        calls: list[ToolCall] = []
+        for index in sorted(tool_parts)[: self.settings.max_stream_tool_calls]:
+            part = tool_parts[index]
+            if not part["id"] or not part["name"]:
+                continue
+            try:
+                arguments = json.loads(part["arguments"] or "{}")
+            except json.JSONDecodeError:
+                continue
+            if isinstance(arguments, dict):
+                calls.append(ToolCall(id=part["id"], name=part["name"], arguments=arguments))
+        return calls
+
     def _tool_call_limit_turn(
         self,
         usage: ModelUsage,
-        emitted: int,
+        tool_parts: dict[int, dict[str, str]],
         text: str = "",
         reasoning_content: str = "",
     ) -> ModelTurn:
+        retained = self._salvage_tool_calls(tool_parts)
         self.observer.audit_event(
             "model.tool_call_limit",
             model=self.model,
-            emitted_tool_calls=emitted,
+            emitted_tool_calls=len(tool_parts),
+            retained_tool_calls=len(retained),
             max_stream_tool_calls=self.settings.max_stream_tool_calls,
         )
         turn = ModelTurn(
             text=text,
-            tool_calls=[],
-            finish_reason="tool_call_limit",
+            tool_calls=retained,
+            finish_reason="tool_calls" if retained else "tool_call_limit",
             usage=usage,
         )
         self.observer.emit(
             "model.completed",
             finish_reason=turn.finish_reason,
-            tool_calls=0,
+            tool_calls=len(retained),
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
         )
@@ -879,7 +897,7 @@ class ModelGateway:
                             if len(tool_parts) > self.settings.max_stream_tool_calls:
                                 return self._tool_call_limit_turn(
                                     usage,
-                                    len(tool_parts),
+                                    tool_parts,
                                     "".join(text_parts),
                                     "".join(reasoning_parts),
                                 )
