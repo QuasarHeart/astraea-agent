@@ -15,6 +15,19 @@ if TYPE_CHECKING:
     from ..tools.registry import ToolContext, ToolRegistry
 
 MAX_TOOL_CALLS_PER_TURN = 20
+_ARCHIVE_TOOL_RESULT_CHARS = 12000
+
+
+def _archive_tool_content(content: str) -> str:
+    if len(content) <= _ARCHIVE_TOOL_RESULT_CHARS:
+        return content
+    head = int(_ARCHIVE_TOOL_RESULT_CHARS * 0.35)
+    tail = _ARCHIVE_TOOL_RESULT_CHARS - head - 96
+    return (
+        content[:head]
+        + f"\n...[archive compacted {len(content)} chars; head {head} + tail {tail}]...\n"
+        + content[-tail:]
+    )
 
 
 def append_assistant_turn(archive: list[dict], turn: ModelTurn) -> None:
@@ -141,7 +154,7 @@ def append_tool_results_batch(messages: list[dict], results: Sequence[ToolResult
     visions: list[dict] = []
     for result in results:
         prefix = "" if result.ok else "[tool failed] "
-        content = prefix + result.content
+        content = prefix + _archive_tool_content(result.content)
         if result.metadata:
             content += f"\n\n[tool_metadata]\n{_metadata_preview(result.metadata)}"
         messages.append(
@@ -160,7 +173,7 @@ def append_tool_results_batch(messages: list[dict], results: Sequence[ToolResult
 
 def append_tool_result(messages: list[dict], result: ToolResult) -> None:
     prefix = "" if result.ok else "[tool failed] "
-    content = prefix + result.content
+    content = prefix + _archive_tool_content(result.content)
     if result.metadata:
         content += f"\n\n[tool_metadata]\n{_metadata_preview(result.metadata)}"
     messages.append(

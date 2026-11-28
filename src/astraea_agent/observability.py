@@ -62,6 +62,9 @@ class Observer:
     def audit_event(self, name: str, **data: Any) -> None:
         self.audit.event(name, **data)
 
+    def close(self) -> None:
+        self.audit.close()
+
 
 class SecretRedactor:
     """Conservatively redact diagnostic metadata."""

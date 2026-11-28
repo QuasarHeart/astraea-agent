@@ -603,3 +603,16 @@ run `45c8bbfe5968` 在 Baseline 后直接进入 Optimize，模型长时间反复
 - 所有 hard requirements 满足/inferred 且有证据后记录 `execute.feasibility_completed` 并切 Optimize；Repair 同样从 Feasibility 开始。
 - Prompt 与 harness-ui 模式标签同步；不包含任务名、领域公式或固定输出路径。
 - 增加 Feasibility 阻止早停、证据后切 Optimize、关闭开关后保持 Baseline 行为的回归测试。
+
+## 21. 2026-11-28：P2 异步审计与上下文减负
+
+### 21.1 实验证据
+
+run `45c8bbfe5968` 产生 81MB audit、84,032 条 stream chunk、203 次 model request；每次 request 重复携带历史消息，工具原始内容也反复进入 archive/checkpoint，造成明显 I/O 和上下文膨胀。
+
+### 21.2 通用实现
+
+- AuditLogger 改为有界后台队列，磁盘写入不再阻塞事件循环；提供 flush/close，服务退出和 harness-ui run 结束时收尾。
+- `model.request` 只记录最近 8 条消息、messages_total、messages_omitted 和全历史 SHA-256；大段工具 content/raw_content/output/arguments 保存长度、SHA-256 与预览。
+- TaskState archive 的单条工具结果限制为约 12,000 字符 head/tail，完整原文仍由审计保存。
+- 增加异步 flush、增量 request、大内容摘要和 archive 有界性测试。

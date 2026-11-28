@@ -83,7 +83,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - 首次真实工件硬截止为 `first_artifact_timeout_sec=1800`（30 分钟）。截止前仍未通过 Baseline 差分门禁时，记录 `execute.first_artifact_timeout` 并结束 Execute；当前模型请求的 timeout 会被压缩到剩余截止时间，从而取消在途请求。旧 `execute_baseline_timeout_sec=1800` 保留为兼容外层边界，两者同值，运行时先检查首次工件截止。
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。
-- 工具结果追加到 `state.archive`；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。每个主执行工具轮次完成后保存 durable checkpoint。
+- 工具结果追加到 `state.archive`；单条结果超过约 12,000 字符时保存 head/tail 摘要，完整原文仍进入审计。视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。每个主执行工具轮次完成后保存 durable checkpoint。
 - `length` / `max_tokens` / `reasoning_cap` 是有界恢复：注入 runtime notice，要求下一轮立即调用有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。

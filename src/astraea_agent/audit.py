@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import queue
 import re
 import tempfile
 import threading
@@ -35,6 +36,9 @@ _SECRET_PATTERNS = (
 
 _MAX_AUDIT_BYTES = 200 * 1024 * 1024
 _IMAGE_RE = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
+_AUDIT_TAIL_MESSAGES = 8
+_AUDIT_TEXT_PREVIEW = 800
+_AUDIT_LARGE_TEXT = 4000
 
 
 def _redact_text(value: str) -> str:
@@ -84,8 +88,30 @@ def jsonable(value: Any) -> Any:
     return str(value)
 
 
+def _archived_text(value: str) -> str:
+    digest = hashlib.sha256(value.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return (
+        f"<archived {len(value)} chars sha256={digest} "
+        f"preview={value[:_AUDIT_TEXT_PREVIEW]}>"
+    )
+
+
+def _compact_audit_payload(value: Any, key: str = "") -> Any:
+    if isinstance(value, dict):
+        return {str(name): _compact_audit_payload(item, str(name)) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_compact_audit_payload(item, key) for item in value]
+    if (
+        isinstance(value, str)
+        and key in {"content", "raw_content", "output", "arguments"}
+        and len(value) > _AUDIT_LARGE_TEXT
+    ):
+        return _archived_text(value)
+    return value
+
+
 class AuditLogger:
-    """Write temp JSONL and mirror to stdout for serve.log capture."""
+    """Bounded async JSONL writer with incremental request summaries."""
 
     def __init__(
         self,
@@ -103,42 +129,69 @@ class AuditLogger:
         )
         self._sequence = 0
         self._lock = threading.Lock()
+        self._closed = False
+        self._dropped = 0
+        self._queue: queue.Queue[Any] | None = None
+        self._writer: threading.Thread | None = None
         if self.enabled:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.touch(exist_ok=True)
+            self._queue = queue.Queue(maxsize=4096)
+            self._writer = threading.Thread(
+                target=self._writer_loop,
+                name=f"audit-{run_id}",
+                daemon=True,
+            )
+            self._writer.start()
+
+    def _prepare_payload(self, name: str, data: dict[str, Any]) -> dict[str, Any]:
+        payload = redact(jsonable(data))
+        if name == "model.request" and isinstance(payload.get("request"), dict):
+            request = payload["request"]
+            messages = request.get("messages")
+            if isinstance(messages, list):
+                serialized = json.dumps(messages, ensure_ascii=False, sort_keys=True)
+                request["messages_sha256"] = hashlib.sha256(
+                    serialized.encode("utf-8")
+                ).hexdigest()[:16]
+                request["messages_total"] = len(messages)
+                request["messages_omitted"] = max(0, len(messages) - _AUDIT_TAIL_MESSAGES)
+                request["messages"] = messages[-_AUDIT_TAIL_MESSAGES:]
+        return _compact_audit_payload(payload)
+
+    def _writer_loop(self) -> None:
+        assert self._queue is not None
+        while True:
+            item = self._queue.get()
+            try:
+                if item is None:
+                    return
+                if isinstance(item, tuple) and item[0] == "barrier":
+                    item[1].set()
+                    continue
+                self._write_record(item)
+            except Exception:
+                logger.exception("Full audit write failed")
+            finally:
+                self._queue.task_done()
+
+    def _write_record(self, record: dict[str, Any]) -> None:
+        if self.path.exists() and self.path.stat().st_size > _MAX_AUDIT_BYTES:
+            return
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        if len(line.encode("utf-8")) > 2 * 1024 * 1024:
+            line = line[: 2 * 1024 * 1024] + " ...[audit line truncated]"
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+        logger.info("ASTRAEA_AUDIT=%s", line)
 
     def event(self, name: str, **data: Any) -> None:
-        if not self.enabled:
+        if not self.enabled or self._closed or self._queue is None:
             return
         try:
+            payload = self._prepare_payload(name, data)
             with self._lock:
-                if self.path.exists() and self.path.stat().st_size > _MAX_AUDIT_BYTES:
-                    return
                 self._sequence += 1
-                payload = redact(jsonable(data))
-                # Keep per-event lines bounded; large histories are already
-                # visible incrementally across turns.
-                if name == "model.request" and "request" in payload:
-                    request: Any = payload["request"]
-                    if isinstance(request, dict) and isinstance(request.get("messages"), list):
-                        # Summarize incremental growth instead of re-dumping prefix.
-                        messages = request["messages"]
-                        request["messages"] = [
-                            {
-                                **m,
-                                "content": (
-                                    str(m.get("content"))[:800]
-                                    if isinstance(m.get("content"), str)
-                                    and len(str(m.get("content", ""))) > 800
-                                    else m.get("content")
-                                ),
-                            }
-                            if isinstance(m, dict)
-                            else m
-                            for m in messages
-                        ]
-                        request["messages_total"] = len(messages)
-                        payload["request"] = request
                 record = {
                     "seq": self._sequence,
                     "ts": time.time(),
@@ -146,11 +199,31 @@ class AuditLogger:
                     "event": name,
                     "data": payload,
                 }
-                line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-                if len(line.encode("utf-8")) > 2 * 1024 * 1024:
-                    line = line[: 2 * 1024 * 1024] + " ...[audit line truncated]"
-                with self.path.open("a", encoding="utf-8") as handle:
-                    handle.write(line + "\n")
-                logger.info("ASTRAEA_AUDIT=%s", line)
+            self._queue.put_nowait(record)
+        except queue.Full:
+            self._dropped += 1
+            logger.warning("Audit queue full; dropped event %s", name)
         except Exception:
-            logger.exception("Full audit write failed: %s", name)
+            logger.exception("Full audit event preparation failed: %s", name)
+
+    def flush(self, timeout: float = 5.0) -> None:
+        if self._queue is None or self._closed:
+            return
+        barrier = threading.Event()
+        try:
+            self._queue.put(("barrier", barrier), timeout=timeout)
+            barrier.wait(timeout)
+        except queue.Full:
+            logger.warning("Audit flush timed out because the queue is full")
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._queue is not None:
+            try:
+                self._queue.put(None, timeout=1.0)
+            except queue.Full:
+                logger.warning("Audit close timed out because the queue is full")
+        if self._writer is not None:
+            self._writer.join(timeout=5.0)

@@ -235,6 +235,7 @@ async def test_raw_stream_audit_batches_reasoning_chunks(tmp_path: Path) -> None
     )
 
     await gateway._call_once([], [], 1, "max")
+    observer.audit.flush()
 
     records = [json.loads(line) for line in audit_path.read_text().splitlines()]
     stream_events = [item for item in records if item["event"] == "model.stream_chunk"]

@@ -64,10 +64,14 @@
 
 - 写入 `/tmp/astraea-audit/<run-id>.jsonl`（可用 `ASTRAEA_AUDIT_DIR` 改目录），并镜像到 stdout，最终由 Harbor 落到 `agent/serve.log`；
 - 记录任务信封、模型请求/响应、工具调用参数与未截断原始返回、MCP 请求/响应、阶段迁移、验证报告、交付清单；
+- 审计写入改为有界后台队列，事件循环只做序列化/脱敏和入队，磁盘 I/O 不阻塞 Agent；队列满时丢弃低价值审计事件，`flush()` / `close()` 用于收尾；
+- `model.request` 只保存最近 8 条消息、完整消息数、省略数和全历史 SHA-256，不再每轮重复 dump 全部前缀；
+- 大段 `content` / `raw_content` / `output` / tool arguments 只保存长度、SHA-256 和 800 字符预览；
 - 图片 base64 只存 SHA-256 摘要（>200 字符截断）；
 - 单行 ≤2MB、总文件 ≤200MB 封顶；
 - `model.request` 里的消息内容截断到 800 字符/条；
 - raw reasoning/content chunk 按 `audit_raw_stream_interval_sec=0.5` 合并写入，工具调用、finish_reason 和 usage chunk 仍立即记录，避免长推理产生数十万条同步审计事件。
+- TaskState archive 中的单条工具结果限制为约 12,000 字符 head/tail 摘要；完整原始输出仍由工具审计保留，后续需要时用分页/重新读取获取。
 
 脱敏：`audit.redact()` 会把 `Authorization` / `api_key` / `password` / `token` 等敏感键以及 Bearer/sk- / AIza / GitHub token 模式替换为 `[REDACTED]`。
 

@@ -53,6 +53,7 @@ async def handle_connection(websocket: Any, settings: Settings) -> None:
             await transport.close()
         else:
             await websocket.close()
+        observer.close()
 
 
 async def serve(settings: Settings | None = None) -> None:

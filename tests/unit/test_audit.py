@@ -40,6 +40,7 @@ def test_audit_redacts_secrets_but_preserves_token_counts(tmp_path: Path) -> Non
         input_tokens=123,
         message="调用 sk-anothersecret456 完成",
     )
+    logger.flush()
 
     text = path.read_text(encoding="utf-8")
     record = json.loads(text)
@@ -73,6 +74,7 @@ async def test_model_request_and_response_are_audited(tmp_path: Path) -> None:
     gateway = ModelGateway(Settings(), ModelProfile(), observer, ScriptedModelClient([turn]))
 
     await gateway.call([{"role": "user", "content": "完整 prompt"}], [], Budget(60))
+    observer.audit.flush()
 
     events = [record["event"] for record in _records(path)]
     assert "model.request" in events
@@ -124,9 +126,35 @@ async def test_tool_call_and_untruncated_result_are_audited(tmp_path: Path) -> N
     )
 
     assert result.content.startswith("abcde")
+    observer.audit.flush()
     records = _records(path)
     call = next(record["data"]["call"] for record in records if record["event"] == "tool.call")
     output = next(record["data"] for record in records if record["event"] == "tool.result")
     assert call["arguments"] == {"text": "abcdefghij"}
     assert output["raw_content"] == "abcdefghij"
     assert output["result"]["metadata"]["truncated"] is True
+
+
+def test_model_request_audit_keeps_tail_and_history_hash(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    logger = AuditLogger("run", enabled=True, path=path)
+    messages = [{"role": "user", "content": f"message-{index}"} for index in range(20)]
+    logger.event("model.request", request={"messages": messages})
+    logger.flush()
+    request = _records(path)[0]["data"]["request"]
+    assert request["messages_total"] == 20
+    assert request["messages_omitted"] == 12
+    assert len(request["messages"]) == 8
+    assert request["messages"][0]["content"] == "message-12"
+    assert len(request["messages_sha256"]) == 16
+
+
+def test_large_tool_payload_is_archived_with_digest(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    logger = AuditLogger("run", enabled=True, path=path)
+    content = "x" * 10000
+    logger.event("tool.call", call={"arguments": {"content": content}})
+    logger.flush()
+    archived = _records(path)[0]["data"]["call"]["arguments"]["content"]
+    assert archived.startswith("<archived 10000 chars sha256=")
+    assert content not in archived

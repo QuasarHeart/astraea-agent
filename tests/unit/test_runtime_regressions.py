@@ -1075,3 +1075,17 @@ async def test_solver_can_be_disabled_without_changing_baseline_gate() -> None:
 
     assert summary == "done"
     assert "[Feasibility solver]" not in json.dumps(runner.state.archive, ensure_ascii=False)
+
+
+def test_archive_tool_result_is_bounded() -> None:
+    messages: list[dict[str, Any]] = []
+    content = "head" + "x" * 50000 + "tail"
+    append_tool_result(
+        messages,
+        ToolResult(tool_call_id="1", name="read_file", ok=True, content=content),
+    )
+    archived = messages[0]["content"]
+    assert len(archived) <= 12100
+    assert "archive compacted" in archived
+    assert archived.startswith("head")
+    assert archived.endswith("tail")
