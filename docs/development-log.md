@@ -445,3 +445,17 @@ Run `6921932a02cc` 使用 `deepseek-flash`。Execute 的一次请求在约 213.6
 - 是否增加 `RemoteProtocolError` 或流中断。
 
 当前正在运行的 run 不会加载新值；下一次启动 run 时才生效。
+
+## 12. 2026-11-28：36 万推理字符上限实验
+
+### 12.1 调整
+
+- `reasoning_char_cap`: 240,000 → 360,000；
+- 30 分钟 reasoning 时间上限、30 分钟 baseline deadline、45 分钟模型调用总超时和 65,536 输出预算均保持不变；
+- 分阶段 `reasoning_effort` 配置保持不变。
+
+### 12.2 实验边界
+
+36 万字符不是默认认知中的“安全最优值”，而是用于判断模型是否在 24 万字符附近仍能形成首个工具调用。继续提高上限可能同时增加无动作推理时间、token 成本和 provider 断流概率。
+
+下一轮继续观察首次动作延迟、reasoning cap 次数、有效交付率、成本与 `RemoteProtocolError`。当前 run 已按用户要求停止，新值从下一轮开始加载。

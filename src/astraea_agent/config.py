@@ -36,7 +36,7 @@ class Settings:
     summary_timeout_sec: int = 120
     skill_review_timeout_sec: int = 180
     max_output_tokens: int = 65_536
-    reasoning_char_cap: int = 240_000
+    reasoning_char_cap: int = 360_000
     context_soft_ratio: float = 0.78
     context_emergency_ratio: float = 0.85
     context_target_ratio: float = 0.45
