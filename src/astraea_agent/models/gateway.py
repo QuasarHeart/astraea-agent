@@ -335,13 +335,17 @@ class ModelGateway:
         tool_choice: str | None = None,
         response_format: dict[str, Any] | None = None,
         retry_timeouts: bool = True,
+        timeout_override: float | None = None,
     ) -> ModelTurn:
         budget.ensure_active()
         self._model_calls += 1
         if self._model_calls > self.settings.max_model_calls:
             raise BudgetExceeded("Model-call budget exhausted")
 
-        timeout = budget.clipped_timeout(self.settings.model_call_timeout_sec, reserve=5)
+        requested_timeout: float = self.settings.model_call_timeout_sec
+        if timeout_override is not None:
+            requested_timeout = min(requested_timeout, max(0.1, float(timeout_override)))
+        timeout = budget.clipped_timeout(requested_timeout, reserve=5)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         request_messages = messages

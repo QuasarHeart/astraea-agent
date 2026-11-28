@@ -29,6 +29,9 @@ class Settings:
     planning_phase_timeout_sec: int = 1800
     planning_read_rounds_before_force: int = 2
     execute_baseline_timeout_sec: int = 1800
+    first_artifact_timeout_sec: int = 900
+    checkpoint_enabled: bool = True
+    idempotency_enabled: bool = True
     max_state_payload_chars: int = 20_000
     model_call_timeout_sec: int = 2700
     stream_idle_timeout_sec: int = 300
@@ -114,6 +117,8 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("planning_read_rounds_before_force must be positive")
     if merged["execute_baseline_timeout_sec"] < 1:
         raise ValueError("execute_baseline_timeout_sec must be positive")
+    if merged["first_artifact_timeout_sec"] < 1:
+        raise ValueError("first_artifact_timeout_sec must be positive")
     if merged["skill_review_timeout_sec"] < 1:
         raise ValueError("skill_review_timeout_sec must be positive")
     if merged["audit_raw_stream_interval_sec"] < 0.1:

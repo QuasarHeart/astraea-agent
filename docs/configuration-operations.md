@@ -24,7 +24,7 @@
 - `reasoning_time_cap_sec >= 0`，0 表示禁用推理耗时上限；
 - `max_consecutive_output_recoveries >= 1`；
 - `max_transport_timeouts >= 1`；
-- `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `execute_baseline_timeout_sec` / `skill_review_timeout_sec` / `max_state_payload_chars` 必须为正数；
+- `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `execute_baseline_timeout_sec` / `first_artifact_timeout_sec` / `skill_review_timeout_sec` / `max_state_payload_chars` 必须为正数；
 - `read_cache_max_entries` / `read_cache_max_chars` 必须为正数；
 - `reasoning_effort` 与所有 `*_reasoning_effort` 必须是空、`low`、`medium`、`high`、`xhigh` 或 `max`；
 - `audit_raw_stream_interval_sec >= 0.1`；
@@ -45,7 +45,10 @@
 | `max_transport_timeouts` | 2 | Planning/Execute/Verify 连续传输超时上限；达到后强制行动或兜底 |
 | `planning_phase_timeout_sec` | 1800 | Requirements/Plan 单阶段墙钟上限 |
 | `planning_read_rounds_before_force` | 2 | 只读未写状态的轮次阈值，之后强制下一次工具调用 |
-| `execute_baseline_timeout_sec` | 1800 | Execute 产生首个具体 write/command 动作的 wall-clock 上限 |
+| `execute_baseline_timeout_sec` | 1800 | 旧 Baseline 动作外层 wall-clock 上限 |
+| `first_artifact_timeout_sec` | 900 | 首次非空且真实变化工件的硬截止；会压缩当前模型请求 timeout |
+| `checkpoint_enabled` | true | 保存 SQLite TaskState checkpoint |
+| `idempotency_enabled` | true | 非 append `write_file` 的连续重复回执重放 |
 | `max_state_payload_chars` | 20000 | 单次 `update_task_state` JSON 字符上限 |
 | `model_call_timeout_sec` | 2700 | 模型调用总超时；为 30 分钟 reasoning 预留输出和工具调用余量 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
@@ -77,6 +80,8 @@
 本地 `harness-ui` 每次启动 run 时，从界面读取模型名、Base URL、API Key、全局回退 `reasoning_effort`、五个阶段独立强度和 `structured_output_mode`。阶段选择“继承全局”时传空值，由 `Settings.effort_for_phase()` 解析；非敏感配置可保存到浏览器 localStorage，API Key 仍只驻内存。
 
 推理时间/字符上限、模型调用超时、输出预算等仍由 `config/default.toml` 加载，UI 当前不覆盖它们。API Key 不写浏览器 localStorage，也不写入运行配置。
+
+`ASTRAEA_CHECKPOINT_DIR` 可改变 SQLite checkpoint 根目录；未设置时使用系统临时目录下的 `astraea-checkpoints/`。checkpoint 保存任务状态用于诊断和后续恢复，当前不自动 resume。幂等回执只在当前任务内存中生效，不写入 checkpoint。
 
 模型侧 env：
 

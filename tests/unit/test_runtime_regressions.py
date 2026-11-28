@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +19,13 @@ from astraea_agent.mcp import MCPClient
 from astraea_agent.models import ModelGateway, ModelProfile
 from astraea_agent.observability import Observer
 from astraea_agent.ple import TaskCancelled
-from astraea_agent.runtime import Budget, BudgetExceeded
+from astraea_agent.runtime import (
+    Budget,
+    BudgetExceeded,
+    WorkspaceSnapshot,
+    changed_nonempty_paths,
+    classify_command,
+)
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
 from astraea_agent.tools import ToolContext
@@ -338,6 +345,147 @@ async def test_execute_baseline_deadline_stops_before_optimization() -> None:
 
 
 @pytest.mark.asyncio
+async def test_first_artifact_deadline_cancels_inflight_request() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    class SlowTextClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            self.calls += 1
+            await asyncio.sleep(1.2)
+            return FakeStream([text_chunk("still planning", "stop")])
+
+    transport = FakeTransport()
+    settings = Settings(
+        first_artifact_timeout_sec=1,
+        execute_baseline_timeout_sec=5,
+        model_call_timeout_sec=5,
+        stream_idle_timeout_sec=5,
+        checkpoint_enabled=False,
+    )
+    observer = Observer()
+    client = SlowTextClient()
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-first-artifact-deadline",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+
+    summary = await runner._execute_loop()
+
+    assert "First artifact deadline reached" in summary
+    assert client.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_baseline_rejects_read_only_command_then_accepts_write() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(max_model_calls=3, checkpoint_enabled=False)
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="read-only",
+                        name="run_command",
+                        arguments={"command": "cat /app/input.txt", "workdir": "/app"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="write",
+                        name="write_file",
+                        arguments={"path": "/app/report.txt", "content": "baseline"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="done", finish_reason="stop"),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-baseline-effect",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+
+    await runner._execute_loop()
+
+    archive = json.dumps(runner.state.archive, ensure_ascii=False)
+    assert "Rejected actions" in archive
+    assert "no non-empty artifact change" in archive
+    assert "[Baseline accepted]" in archive
+    assert len(client.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_baseline_accepts_command_with_workspace_delta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(max_model_calls=2, checkpoint_enabled=False)
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="build",
+                        name="run_command",
+                        arguments={"command": "python3 build.py", "workdir": "/app"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="done", finish_reason="stop"),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-baseline-delta",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    snapshots = iter(
+        [{"/app/build.py": "8:1:before"}, {"/app/build.py": "8:2:after"}]
+    )
+
+    async def fake_fingerprint(
+        _ctx: Any, _workdir: str, _extra_roots: list[str]
+    ) -> dict[str, str]:
+        return next(snapshots)
+
+    monkeypatch.setattr(runner._effect_probe, "fingerprint", fake_fingerprint)
+
+    await runner._execute_loop()
+
+    assert "[Baseline accepted]" in json.dumps(runner.state.archive, ensure_ascii=False)
+    assert len(client.calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_repair_loop_uses_repair_reasoning_effort() -> None:
     from astraea_agent.agent.loop import AgentRunner
 
@@ -556,3 +704,174 @@ async def test_verifier_marks_repeated_reasoning_cap_incomplete() -> None:
     assert verifier.completed is False
     assert "Verification incomplete" in report
     assert len(client.calls) == 2
+
+
+def test_command_effect_classification_is_conservative() -> None:
+    assert classify_command("cat input.txt | grep value") == "read_only"
+    assert classify_command("printf value > output.txt") == "mutating"
+    assert classify_command("python3 build.py") == "mutating"
+    assert classify_command("custom-tool --flag") == "unknown"
+
+
+def test_changed_nonempty_paths_ignores_empty_and_deleted_files() -> None:
+    before = {
+        "/app/changed.txt": "4:1:old",
+        "/app/empty.txt": "0:1:empty",
+        "/app/deleted.txt": "5:1:gone",
+        "/app/touched.txt": "5:1:same",
+    }
+    after = {
+        "/app/changed.txt": "4:2:new",
+        "/app/empty.txt": "0:2:empty",
+        "/app/new.txt": "3:1:new",
+        "/app/touched.txt": "5:2:same",
+    }
+    assert changed_nonempty_paths(before, after) == [
+        "/app/changed.txt",
+        "/app/new.txt",
+    ]
+    assert changed_nonempty_paths(None, after) == []
+
+
+@pytest.mark.asyncio
+async def test_baseline_rejects_unchanged_existing_artifact() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    path = "/app/report.txt"
+    content = b"same"
+    transport.files[path] = content
+    settings = Settings(max_model_calls=1, checkpoint_enabled=False)
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="same-write",
+                        name="write_file",
+                        arguments={"path": path, "content": content.decode()},
+                    )
+                ],
+                finish_reason="tool_calls",
+            )
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-baseline-unchanged",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.snapshot = WorkspaceSnapshot(
+        workdir="/app",
+        real_workdir="/app",
+        initial_hashes={path: (len(content), hashlib.sha256(content).hexdigest())},
+    )
+
+    await runner._execute_loop()
+
+    archive = json.dumps(runner.state.archive, ensure_ascii=False)
+    assert "Rejected actions" in archive
+    assert "unchanged from the bootstrap baseline" in archive
+    assert "[Baseline accepted]" not in archive
+
+
+@pytest.mark.asyncio
+async def test_package_resolves_relative_delivery_from_workspace_tree() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    transport.files["/app/output/report.md"] = b"report"
+    settings = Settings(checkpoint_enabled=False)
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, ScriptedModelClient([]))
+    envelope = TaskEnvelope(
+        session="s-package-relative",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.snapshot = WorkspaceSnapshot(
+        workdir="/app",
+        real_workdir="/app",
+        tree_lines=["/app/output/report.md\t6"],
+    )
+    runner.state.mark_delivery("report.md", size=6, sha256="stale")
+
+    blockers = await runner._package()
+
+    assert blockers == []
+    assert "report.md" not in runner.state.deliveries
+    assert runner.state.deliveries["/app/output/report.md"].status == "packaged"
+
+
+@pytest.mark.asyncio
+async def test_package_blocks_empty_and_missing_contract_deliverables() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    transport.files["/app/empty.md"] = b""
+    settings = Settings(checkpoint_enabled=False)
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, ScriptedModelClient([]))
+    envelope = TaskEnvelope(
+        session="s-package-invalid",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.mark_delivery("/app/empty.md", size=0)
+    runner.state.contract.deliverables = ["/app/missing.md"]
+
+    blockers = await runner._package()
+
+    assert any("Empty deliverable" in item for item in blockers)
+    assert any("Missing contract deliverable" in item for item in blockers)
+    assert runner.state.deliveries["/app/empty.md"].status == "invalid"
+
+
+@pytest.mark.asyncio
+async def test_package_failure_aborts_instead_of_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astraea_agent.agent.loop import AgentRunner
+    from astraea_agent.agent.planning import PlanningAgent
+    from astraea_agent.runtime import Phase
+
+    async def build_contract(self: PlanningAgent) -> None:
+        self.state.contract.deliverables = ["/app/missing.md"]
+
+    async def build_plan(self: PlanningAgent) -> None:
+        return None
+
+    async def execute_loop() -> str:
+        return "no artifact"
+
+    monkeypatch.setattr(PlanningAgent, "build_contract", build_contract)
+    monkeypatch.setattr(PlanningAgent, "build_plan", build_plan)
+    transport = FakeTransport()
+    settings = Settings(verification_enabled=False, checkpoint_enabled=False)
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, ScriptedModelClient([]))
+    envelope = TaskEnvelope(
+        session="s-package-abort",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner._execute_loop = execute_loop  # type: ignore[method-assign]
+
+    summary = await runner.run()
+
+    assert runner.kernel.phase == Phase.ABORTED
+    assert "Package preflight failed" in summary

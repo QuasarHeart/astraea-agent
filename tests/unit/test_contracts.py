@@ -80,6 +80,11 @@ def test_settings_validate_thresholds(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="audit_raw_stream_interval_sec"):
         load_settings(invalid_audit_interval)
 
+    invalid_first_artifact = tmp_path / "invalid-first-artifact.toml"
+    invalid_first_artifact.write_text("first_artifact_timeout_sec = 0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="first_artifact_timeout_sec"):
+        load_settings(invalid_first_artifact)
+
 
 def test_default_reasoning_caps() -> None:
     settings = load_settings(Path(__file__).parents[2] / "config" / "default.toml")
@@ -90,6 +95,9 @@ def test_default_reasoning_caps() -> None:
     assert settings.planning_phase_timeout_sec == 1800
     assert settings.planning_read_rounds_before_force == 2
     assert settings.execute_baseline_timeout_sec == 1800
+    assert settings.first_artifact_timeout_sec == 900
+    assert settings.checkpoint_enabled is True
+    assert settings.idempotency_enabled is True
     assert settings.model_call_timeout_sec == 2700
     assert settings.skill_review_timeout_sec == 180
     assert settings.max_state_payload_chars == 20_000

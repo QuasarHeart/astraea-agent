@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import time
 from typing import Any
 
@@ -14,7 +17,24 @@ from ..observability import Observer
 from ..ple import TaskCancelled
 from ..runtime import BudgetExceeded
 from ..structured import StructuredOutputError, normalize_optional_nulls, schema_error_details
-from .registry import ToolContext, ToolRegistry
+from .registry import ToolContext, ToolDefinition, ToolRegistry
+
+
+def _idempotency_key(call: ToolCall) -> str:
+    payload = {"name": call.name, "arguments": call.arguments}
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _is_idempotent(
+    call: ToolCall, tool: ToolDefinition, enabled: bool
+) -> bool:
+    return (
+        enabled
+        and tool.mode == "write"
+        and call.name == "write_file"
+        and not bool(call.arguments.get("append", False))
+    )
 
 
 class ToolExecutor:
@@ -49,8 +69,37 @@ class ToolExecutor:
 
         self.observer.emit("tool.started", tool=call.name, mode=tool.mode)
         metadata: dict[str, Any] = {}
+        idempotency_lock: asyncio.Lock | None = None
         try:
+            idempotency_key = _idempotency_key(call)
+            idempotent = _is_idempotent(call, tool, self.settings.idempotency_enabled)
+            if idempotent:
+                lock = context.idempotency_locks.setdefault(idempotency_key, asyncio.Lock())
+                await lock.acquire()
+                idempotency_lock = lock
+                cached = context.idempotency_cache.get(idempotency_key)
+                if cached is not None:
+                    self.observer.audit_event(
+                        "tool.idempotent_replay",
+                        call_id=call.id,
+                        tool=call.name,
+                        key=idempotency_key[:16],
+                    )
+                    if idempotency_lock is not None:
+                        idempotency_lock.release()
+                        idempotency_lock = None
+                    return ToolResult(
+                        tool_call_id=call.id,
+                        name=cached.name,
+                        ok=cached.ok,
+                        content=cached.content,
+                        metadata={**cached.metadata, "idempotent_replay": True},
+                    )
             context.tool_budget.consume()
+            if self.settings.idempotency_enabled and tool.mode != "read":
+                # Only immediately repeated non-append overwrites are replayable.
+                # Any intervening mutation invalidates the previous receipt.
+                context.idempotency_cache.clear()
             arguments, omitted_optional_nulls = normalize_optional_nulls(
                 dict(call.arguments), tool.schema
             )
@@ -96,17 +145,26 @@ class ToolExecutor:
                 content=content,
                 metadata=metadata,
             )
+            if idempotent:
+                context.idempotency_cache[idempotency_key] = result
             self.observer.audit_event(
                 "tool.result",
                 duration_sec=time.monotonic() - started,
                 raw_content=raw_content,
                 result=result.model_dump(),
             )
+            if idempotency_lock is not None:
+                idempotency_lock.release()
+                idempotency_lock = None
             return result
         except TaskCancelled:
+            if idempotency_lock is not None:
+                idempotency_lock.release()
             self.observer.audit_event("tool.cancelled", call_id=call.id, tool=call.name)
             raise
         except BudgetExceeded as exc:
+            if idempotency_lock is not None:
+                idempotency_lock.release()
             self.observer.audit_event(
                 "tool.budget_exceeded", call_id=call.id, tool=call.name, error=str(exc)
             )
@@ -135,6 +193,8 @@ class ToolExecutor:
             content = f"Tool execution failed: {type(exc).__name__}: {exc}"
             error_name = type(exc).__name__
             metadata = getattr(exc, "tool_metadata", {})
+        if idempotency_lock is not None:
+            idempotency_lock.release()
         self.observer.emit("tool.failed", tool=call.name, error=error_name)
         result = ToolResult(
             tool_call_id=call.id,

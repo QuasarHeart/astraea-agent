@@ -32,7 +32,8 @@ def diagnose(run_dir: Path) -> str:
         lines.append(f"results.json: {json.dumps(results, ensure_ascii=False)[:1000]}")
     for result_file in _find(run_dir, "result.json")[:5]:
         payload = _read_json(result_file)
-        lines.append(f"{result_file.relative_to(run_dir)}: {json.dumps(payload, ensure_ascii=False)[:1200]}")
+        preview = json.dumps(payload, ensure_ascii=False)[:1200]
+        lines.append(f"{result_file.relative_to(run_dir)}: {preview}")
     tool_counts: Counter[str] = Counter()
     length_hits = 0
     cache_read = 0
@@ -60,7 +61,8 @@ def diagnose(run_dir: Path) -> str:
     lines.append(f"tool_calls: {dict(tool_counts.most_common(20)) or '{}'}")
     lines.append(f"length_truncations: {length_hits}")
     if cache_total:
-        lines.append(f"cache_hit_ratio: {cache_read / max(1, cache_total):.2%} ({cache_read}/{cache_total})")
+        ratio = cache_read / max(1, cache_total)
+        lines.append(f"cache_hit_ratio: {ratio:.2%} ({cache_read}/{cache_total})")
     for log_file in _find(run_dir, "*.log")[:5]:
         size = log_file.stat().st_size
         lines.append(f"log: {log_file.relative_to(run_dir)} ({size} bytes)")

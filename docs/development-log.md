@@ -500,3 +500,36 @@ Run `059483d35736` 的最后一次请求在开始后 529 秒仍输出正常 reas
 ### 14.4 回归测试
 
 新增读取忽略取消、关闭忽略取消、外层调用挂死三类硬超时测试，以及 raw stream 审计合并测试。全量测试、Ruff、Mypy 通过后提交。
+
+## 15. 2026-11-28：真实工件门禁、首次工件截止、checkpoint 与 Package preflight
+
+### 15.1 问题与目标
+
+此前 Baseline 只看工具名和 `result.ok`：`cat` / `ls` / 包探测也能打开 Optimize，`run_command` 的非零退出码或空写入可能被误认为已有可行产物。长 run 中还可能在首次真实工件出现前持续思考，Package 阶段则只记录 invalid，仍允许进入 DONE。
+
+本轮参照 LangGraph 的 durable state / side-effect 思路、Temporal 的 activity deadline、OpenAI Agents SDK 的 tool guardrail 和 metadata-first tracing，把“模型说做了”升级为“运行时观察到真实副作用”。
+
+### 15.2 改动
+
+- 新增 `runtime/effects.py`：保守 shell 命令分类 + 工作区非空文件差分；扫描 workdir、`/tmp/astraea_work` 和已知输出根，跳过缓存/依赖目录，最多 2000 个文件，≤20MB 文件计算 SHA-256；mtime 单独变化不算工件变化。
+- Baseline `write_file` 重新读取真实文件，要求非空、可解析且相对 Bootstrap SHA 发生变化；`run_command` 要求 exit 0 且前后至少一个非空文件新建或修改。拒绝原因和 `changed_paths` 进入审计。
+- 新增 `first_artifact_timeout_sec=900`；模型请求通过 `timeout_override` 压缩到剩余截止时间，截止时记录 `execute.first_artifact_timeout` 并结束 Execute。
+- 新增 SQLite `TaskCheckpointStore`，阶段切换和每个主执行工具轮次后保存 typed `TaskState`，最多保留最近 8 条；保存失败不阻塞主流程，run 结束关闭连接。
+- 工具幂等只覆盖非 append 的 `write_file` 覆盖写；按 canonical arguments 加锁重放，穿插 mutation 清空回执。`run_command`、append、状态和 MCP 写不缓存。
+- Package preflight 刷新真实大小/SHA/parse metadata，解析相对交付路径，检查空文件、缺失契约交付物、deterministic error、显式 violated 约束和验证 incomplete/repair；任一 blocker 进入 `ABORTED`，不再进入 DONE。
+
+### 15.3 回归覆盖
+
+- 只读 Baseline 命令拒绝、非空工作区差分接受、未变化空壳拒绝；
+- 首次工件 deadline 取消在途模型请求；
+- checkpoint JSON/SQLite round-trip 与关闭后重新打开；
+- 并发相同覆盖写只产生一次远端写、append 和穿插 mutation 不重放；
+- Package 相对路径解析、空文件/缺失契约交付物 blocker、失败后阶段为 ABORTED。
+
+全量验证：206 项 pytest 通过，Ruff 全仓通过，Mypy 59 个源文件通过，compileall 与 `git diff --check` 通过。
+
+### 15.4 已知边界
+
+- checkpoint 当前用于持久化诊断和后续恢复，不自动 resume；
+- 幂等回执仅在任务内存中，不随 checkpoint 持久化；
+- 尚未实现完整 Constraint Ledger 和 Feasibility-first Solver Loop；未知约束仍作为摘要提示，不一律视为 hard failure。

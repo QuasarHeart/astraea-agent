@@ -40,7 +40,7 @@
 
 - 可重试：`APIConnectionError`、`APITimeoutError`、`RateLimitError`、`InternalServerError`、状态码 429/5xx、超时/连接错误、`IncompleteStream`；
 - 流读取使用独立 task + `asyncio.wait(timeout=...)`，不依赖 `asyncio.wait_for(stream.__anext__())` 的取消语义；流关闭和调用清理分别限制在 1 秒/0.5 秒内，避免 `response.aclose()` 悬挂导致 300 秒 idle 和 2700 秒总超时同时失效；
-- `call()` 外层使用剩余 deadline 作为硬兜底；HTTPX 连接超时显式设为 30 秒，读超时为 `stream_idle_timeout_sec + 30s`；
+- `call()` 外层使用剩余 deadline 作为硬兜底；HTTPX 连接超时显式设为 30 秒，读超时为 `stream_idle_timeout_sec + 30s`；阶段可通过 `timeout_override` 进一步压缩单次调用超时，Execute 首次工件 deadline 使用该能力取消在途请求；
 - 400 参数不支持时按具体参数降级：`tool_choice` 按值记录；只有错误明确指向 reasoning/thinking 参数时才关闭 `reasoning_effort`，“Thinking mode does not support this tool_choice” 不会误关推理强度；
 - 隐藏推理同时受字符和耗时上限约束。默认 `reasoning_time_cap_sec=1800`、`reasoning_char_cap=360000`；计时从首次 reasoning chunk 开始，可见 content 会结束当前 episode，出现 tool call 后不再应用推理时间上限；触发上限时保留已生成的可见文本；
 - `structured_output_mode=auto` 时对可安全规范化的 tool Schema 发送 `strict: true`。可选字段变为 required + nullable；本地执行器在原始 Schema 校验前递归省略这些可选 `null`，避免 provider 合法参数被本地拒绝，必填 `null` 仍会被拒绝；含 `$ref`、`oneOf`、`allOf`、类型数组或开放式对象的 Schema 跳过 strict 并继续本地校验；provider 明确拒绝后记录审计事件并自动移除对应参数；`strict` 模式遇到不安全 Schema 会在调用前报错且不降级；`off` 模式只使用本地校验与修复；
@@ -75,7 +75,10 @@ soft deadline  = hard deadline - reserve
 | `max_transport_timeouts` | 2 | 传输超时恢复上限；Planning/Execute/Verify 使用 |
 | `planning_phase_timeout_sec` | 1800 | Requirements/Plan 阶段墙钟上限 |
 | `planning_read_rounds_before_force` | 2 | Planning 只读未写状态的强制行动阈值 |
-| `execute_baseline_timeout_sec` | 1800 | Execute baseline 动作 deadline |
+| `execute_baseline_timeout_sec` | 1800 | 旧 Baseline 动作外层 deadline；默认配置下首次工件截止先触发 |
+| `first_artifact_timeout_sec` | 900 | 首次非空、真实变化工件硬截止；同时压缩当前模型请求 timeout |
+| `checkpoint_enabled` | true | SQLite TaskState checkpoint 持久化 |
+| `idempotency_enabled` | true | 非 append `write_file` 的连续重复回执重放 |
 | `max_state_payload_chars` | 20000 | 单次状态更新 JSON 上限 |
 | `model_call_timeout_sec` | 2700 | 单次模型调用总超时 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
@@ -94,7 +97,7 @@ soft deadline  = hard deadline - reserve
 | `max_inflight_requests` | 6（上限 8） | PLE 并发请求上限 |
 | `audit_raw_stream_interval_sec` | 0.5 | raw stream reasoning/content 合并审计间隔 |
 
-当前嵌套时间边界（A 方案）：任务总超时由 UI/任务信封决定；单次模型调用总超时 2700 秒；流 idle 超时 300 秒；首个可见输出/隐藏推理 episode 软上限 1800 秒；Planning 单阶段墙钟上限 1800 秒；Execute baseline deadline 1800 秒。持续 reasoning 会先触发 `reasoning_cap`，不会被误分类为 transport timeout。
+当前嵌套时间边界（A 方案）：任务总超时由 UI/任务信封决定；单次模型调用总超时 2700 秒；流 idle 超时 300 秒；首个可见输出/隐藏推理 episode 软上限 1800 秒；Planning 单阶段墙钟上限 1800 秒；Execute 首次真实工件硬截止 900 秒，旧 baseline 外层 deadline 1800 秒。持续 reasoning 会先触发 `reasoning_cap`，不会被误分类为 transport timeout；首次工件截止到达时，当前模型请求按剩余时间硬取消。
 
 Planning、Execute 和 Verify 调用网关时设置 `retry_timeouts=false`：第一次传输超时返回 `finish_reason=transport_timeout`，由阶段循环注入明确的立即行动提示；阶段请求不再发送 `tool_choice=required`，Baseline 仍通过工具集和 Prompt 约束行动，Verifier 最终 verdict 轮次使用 `tool_choice=none`。连续达到 `max_transport_timeouts=2` 后，Planning 使用最小状态兜底，Execute 整理已有结果，Verifier 标记 incomplete。
 

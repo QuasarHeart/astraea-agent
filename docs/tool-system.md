@@ -11,7 +11,7 @@ ToolRegistry（注册表）
         │
 ToolExecutor（校验、策略、并发、截断、回执）
         │
-ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、并发/写锁）
+ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、幂等回执、并发/写锁）
 ```
 
 - `ToolRegistry` 只存定义，不负责执行。
@@ -41,6 +41,7 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 - **没有独立 lesson 工具**：`record_lesson` 已合并到 `update_task_state` 的 `lessons` 字段，schema 含 trigger/failure/root_cause/fix/validation/scope/confidence，`fix` 必填。
 - `read_file` 的格式匹配是实现细节，模型只调用一个入口；DWG 和旧版 XLS 目前不支持。
 - `read_file` 使用任务本地、有界 LRU 缓存；键包含规范化路径和完整分页/提取参数，相同读取直接返回缓存并标记 `cache_hit`。相同 key 的并发读取通过 `lock_for()` 合并，避免同时重复解析。写入、编辑、原子替换和任意 `run_command` 都会使相关缓存失效；写请求在可能修改文件之前失效，避免远端已写入但客户端超时时读到旧内容。
+- 幂等重放只覆盖非 append 的 `write_file` 覆盖写。相同 tool name + canonical arguments 的连续重复调用返回 `idempotent_replay=true`，不再次产生远端写副作用；按 key 加锁避免并发重复。append、`run_command`、状态更新、MCP 写操作和任何穿插的 mutation 都会清掉旧回执，不能把通用命令误当作幂等操作。
 - 工具参数先做 JSON 解析，再做 JSON Schema 和业务语义校验。Strict 工具调用会把可选字段变成 required + nullable；本地校验前会递归把这些可选 `null` 归一化为省略，必填 `null` 仍保留并拒绝。Schema 失败返回 `INVALID_TOOL_ARGUMENTS`，metadata 包含 `error_category`、`schema_path`、`expected`、`received` 和 `retryable`，模型可据此精确修正。
 - `update_task_state` 使用 typed `update.operations` 数组，每个操作只包含该动作需要的字段：`set_goal`、`set_contract`、`upsert_requirement`、`upsert_plan`、`add_constraint`、`add_evidence`、`add_standard`、`add_calculation`、`add_decision`、`add_open_question`、`add_lesson`、`register_delivery`。模型不再看到 16 个可选顶层字段，也不会被迫生成无关 null。
 - 单次最多 8 个 operations；JSON 超过 `max_state_payload_chars=20000` 返回 `PAYLOAD_TOO_LARGE` 并要求拆分。工具 metadata 记录 `payload_chars`，审计记录 `task_state.updated`。
@@ -67,14 +68,15 @@ Verify 不暴露 `run_command` 这类可变执行入口；它的“只读性”�
 1. 记审计事件 `tool.call`；
 2. 若当前是只读验证上下文且调用的是 `mcp__*` 或 `mcp_call`，直接拒绝；
 3. 查注册表，未知工具返回失败回执；
-4. 消耗 `ToolBudget`（总量上限 `max_tool_calls`，默认 1200）；
-5. 将可选字段的显式 `null` 归一化为省略，再用原始 JSON Schema 校验参数；
-6. 按 mode 执行：
+4. 对可幂等的非 append `write_file` 检查回执；命中则标记 `tool.idempotent_replay` 并直接返回，不消耗工具预算；
+5. 未命中时消耗 `ToolBudget`（总量上限 `max_tool_calls`，默认 1200）；任意 mutation 使旧幂等回执失效；
+6. 将可选字段的显式 `null` 归一化为省略，再用原始 JSON Schema 校验参数；
+7. 按 mode 执行：
    - `read`：`read_semaphore` 并发（默认 6，由 `max_read_concurrency` 配置）；
    - `write`：`write_lock` 串行；
    - `state`：直接执行；
-7. 输出超过 `max_tool_output_chars`（默认 131072）时做 head+tail 截断，并标记 `truncated=true`；
-8. 统一以 `ToolResult` 返回，审计记 `tool.result`。
+8. 输出超过 `max_tool_output_chars`（默认 131072）时做 head+tail 截断，并标记 `truncated=true`；
+9. 统一以 `ToolResult` 返回，审计记 `tool.result`；成功的可幂等覆盖写保存回执供下一次连续重放。
 
 捕获规则：
 

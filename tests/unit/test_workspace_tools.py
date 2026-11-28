@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 
@@ -548,3 +549,52 @@ async def test_update_task_state_keeps_open_questions_separate_from_decisions() 
     assert "Survey datum assumed NAVD88" in ctx.state.contract.assumptions
     assert ctx.state.open_questions == ["Confirm governing edition"]
     assert "Confirm governing edition" not in ctx.state.decisions
+
+
+@pytest.mark.asyncio
+async def test_idempotent_replay_only_executes_one_concurrent_overwrite() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    arguments = {"path": "/app/report.txt", "content": "baseline"}
+
+    results = await asyncio.gather(
+        executor.execute(ToolCall(id="w1", name="write_file", arguments=arguments), ctx),
+        executor.execute(ToolCall(id="w2", name="write_file", arguments=arguments), ctx),
+    )
+
+    assert all(result.ok for result in results)
+    assert sum(bool(result.metadata.get("idempotent_replay")) for result in results) == 1
+    writes = [
+        request for request in ctx.transport.requests if request.get("type") == "write_file"
+    ]
+    assert len(writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_append_and_intervening_mutation_invalidate_idempotency() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    append = ToolCall(
+        id="a1",
+        name="write_file",
+        arguments={"path": "/app/report.txt", "content": "x", "append": True},
+    )
+    first = await executor.execute(append, ctx)
+    second = await executor.execute(append.model_copy(update={"id": "a2"}), ctx)
+    assert first.ok and second.ok
+    assert not first.metadata.get("idempotent_replay")
+    assert not second.metadata.get("idempotent_replay")
+    assert ctx.transport.files["/app/report.txt"] == b"xx"
+
+    overwrite = ToolCall(
+        id="w1", name="write_file", arguments={"path": "/app/other.txt", "content": "a"}
+    )
+    await executor.execute(overwrite, ctx)
+    await executor.execute(
+        ToolCall(
+            id="w2", name="write_file", arguments={"path": "/app/third.txt", "content": "b"}
+        ),
+        ctx,
+    )
+    replayed = await executor.execute(overwrite.model_copy(update={"id": "w3"}), ctx)
+    assert not replayed.metadata.get("idempotent_replay")

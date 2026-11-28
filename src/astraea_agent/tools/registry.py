@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ..config import Settings
+from ..contracts import ToolResult
 from ..mcp import MCPClient, MCPTool
 from ..observability import Observer
 from ..ple import PLETransport
@@ -110,6 +111,8 @@ class ToolContext:
     read_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
     read_cache: ReadCache = field(default_factory=ReadCache)
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    idempotency_cache: dict[str, ToolResult] = field(default_factory=dict)
+    idempotency_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

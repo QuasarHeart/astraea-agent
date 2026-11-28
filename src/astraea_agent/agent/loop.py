@@ -7,12 +7,13 @@ import copy
 import hashlib
 import json
 import os
+from pathlib import PurePosixPath
 from typing import Any
 
 from ..audit import jsonable
 from ..config import Settings
 from ..context import ContextBudgetExceeded, ContextBuilder, load_prompt
-from ..contracts import TaskEnvelope
+from ..contracts import TaskEnvelope, ToolCall, ToolResult
 from ..mcp import MCPClient
 from ..models import ModelGateway, profile_for
 from ..observability import Observer
@@ -24,8 +25,13 @@ from ..runtime import (
     DeliverableSnapshotManager,
     DeliverableTracker,
     Phase,
+    TaskCheckpointStore,
     TaskKernel,
+    WorkspaceEffectProbe,
+    changed_nonempty_paths,
+    classify_command,
 )
+from ..runtime.checkpoint import save_checkpoint
 from ..security import RemotePathPolicy
 from ..state import TaskState
 from ..state.brief import TaskBriefStore
@@ -78,8 +84,9 @@ _BASELINE_ACTION_NOTICE = (
     "or perform broad layout optimization in this mode."
 )
 _BASELINE_CREATED_NOTICE = (
-    "[Baseline accepted] A concrete write or command action succeeded. Continue from that "
-    "artifact: verify it, then optimize incrementally. Do not restart broad analysis."
+    "[Baseline accepted] A non-empty workspace artifact was created or changed and "
+    "re-read successfully. Continue from that artifact: verify it, then optimize "
+    "incrementally. Do not restart broad analysis."
 )
 _BASELINE_ACTION_TOOLS = {"write_file", "run_command"}
 _BACKGROUND_SKILL_TASKS: set[asyncio.Task[None]] = set()
@@ -149,6 +156,10 @@ class AgentRunner:
         self._tracker = DeliverableTracker(observer)
         self._snapshots = DeliverableSnapshotManager(observer)
         self._gate = ContainerDeterministicGate(observer)
+        self._effect_probe = WorkspaceEffectProbe(observer)
+        self._checkpoints = (
+            TaskCheckpointStore(self.state.session) if settings.checkpoint_enabled else None
+        )
         self._early_baseline_sent = False
         self._gate_interceptions = 0
         self._recent_calls: list[tuple[str, str, bool]] = []
@@ -168,7 +179,7 @@ class AgentRunner:
         except Exception:
             self.observer.emit("usage.report_failed")
 
-    def _transition(self, target: Phase) -> None:
+    async def _transition(self, target: Phase) -> None:
         previous = self.kernel.phase
         self.kernel.transition(target)
         if previous != target:
@@ -180,6 +191,7 @@ class AgentRunner:
             self.state.phase_status[target.value] = "in_progress"
         else:
             self.state.phase_status[target.value] = "done"
+        await save_checkpoint(self._checkpoints, self.state, self.observer, target.value)
 
     async def _report_stage_usage(self, turn: Any) -> None:
         self.model_calls += 1
@@ -190,7 +202,7 @@ class AgentRunner:
         await self._bootstrap()
 
     async def _bootstrap(self) -> None:
-        self._transition(Phase.SURVEY)
+        await self._transition(Phase.SURVEY)
         if self.envelope.mcp_servers:
             try:
                 await self.mcp.initialize(self.envelope.mcp_servers)
@@ -349,6 +361,86 @@ class AgentRunner:
                 return True
         return False
 
+    def _effect_probe_roots(self) -> list[str]:
+        if self.snapshot is None:
+            return []
+        return [
+            root
+            for root in self.snapshot.writable_roots
+            if root in {"/app/output", "/.apps_data"}
+        ]
+
+    async def _verify_baseline_write(
+        self, call: ToolCall, result: ToolResult
+    ) -> tuple[bool, str]:
+        path = str(result.metadata.get("path") or call.arguments.get("path") or "")
+        if not path:
+            return False, "write returned no artifact path"
+        if not result.ok:
+            return False, "write tool reported failure"
+        try:
+            metadata = await refresh_delivery_metadata(path, self.tool_context)
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            return False, f"written artifact could not be re-read ({type(exc).__name__})"
+        if int(metadata.get("size") or 0) <= 0:
+            return False, "written artifact is empty"
+        artifact = metadata.get("artifact") or {}
+        if artifact.get("status") == "failed":
+            return False, "written artifact could not be parsed"
+        initial = self.snapshot.initial_hashes.get(path) if self.snapshot is not None else None
+        if initial is not None and str(metadata.get("sha256", "")) == initial[1]:
+            return False, "written artifact is unchanged from the bootstrap baseline"
+        result.metadata.update(metadata)
+        return True, ""
+
+    def _delivery_path_candidates(self, path: str) -> list[str]:
+        candidates: list[str] = []
+
+        def add(raw: str) -> None:
+            try:
+                normalized = self.tool_context.path_policy.normalize(raw)
+            except ValueError:
+                return
+            if normalized not in candidates:
+                candidates.append(normalized)
+
+        add(path)
+        if path.startswith("/"):
+            return candidates
+        roots = [self.state.workdir]
+        if self.snapshot is not None:
+            roots.extend(
+                [
+                    self.snapshot.real_workdir,
+                    *self.snapshot.writable_roots,
+                    *self.snapshot.mount_aliases.keys(),
+                    *self.snapshot.mount_aliases.values(),
+                ]
+            )
+        for root in roots:
+            add(str(PurePosixPath(root) / path))
+        parents: set[str] = set()
+        for line in getattr(self.snapshot, "tree_lines", []) or []:
+            source = str(line).split("\t", 1)[0]
+            if source.startswith("/"):
+                parents.add(str(PurePosixPath(source).parent))
+        for parent in sorted(parents, key=lambda item: item.count("/"), reverse=True)[:64]:
+            add(str(PurePosixPath(parent) / path))
+        return candidates
+
+    async def _resolve_delivery(self, path: str) -> tuple[str, dict[str, Any]] | None:
+        for candidate in self._delivery_path_candidates(path):
+            try:
+                metadata = await refresh_delivery_metadata(candidate, self.tool_context)
+            except TaskCancelled:
+                raise
+            except Exception:
+                continue
+            return candidate, metadata
+        return None
+
     async def _execute_loop(
         self, *, prompt_name: str = "execution", phase_context: str = ""
     ) -> str:
@@ -361,6 +453,9 @@ class AgentRunner:
         no_progress_turns = 0
         last_snapshot: str | None = None
         execute_started_at = asyncio.get_running_loop().time()
+        first_artifact_deadline = (
+            execute_started_at + self.settings.first_artifact_timeout_sec
+        )
         baseline_created = self._has_changed_artifact()
         execute_mode = "optimize" if baseline_created else "baseline"
         self.observer.audit_event(
@@ -373,10 +468,21 @@ class AgentRunner:
             and self.tool_calls < self.settings.max_tool_calls
         ):
             self.budget.ensure_soft_active()
+            elapsed = asyncio.get_running_loop().time() - execute_started_at
+            if not baseline_created and elapsed >= self.settings.first_artifact_timeout_sec:
+                self.observer.audit_event(
+                    "execute.first_artifact_timeout",
+                    elapsed_sec=elapsed,
+                    model_calls=self.model_calls,
+                    tool_calls=self.tool_calls,
+                )
+                return (
+                    "First artifact deadline reached before a verified workspace change; "
+                    "stop and organize existing results"
+                )
             if (
                 not baseline_created
-                and asyncio.get_running_loop().time() - execute_started_at
-                >= self.settings.execute_baseline_timeout_sec
+                and elapsed >= self.settings.execute_baseline_timeout_sec
             ):
                 self.observer.audit_event(
                     "execute.baseline_timeout",
@@ -435,6 +541,11 @@ class AgentRunner:
                 ),
                 cancel_event=self.transport.cancelled,
                 retry_timeouts=False,
+                timeout_override=(
+                    max(0.1, first_artifact_deadline - asyncio.get_running_loop().time())
+                    if not baseline_created
+                    else None
+                ),
             )
             self.model_calls += 1
             self.context_builder.persist_projection(self.state, messages)
@@ -451,6 +562,20 @@ class AgentRunner:
                 last_text = turn.text
 
             if turn.finish_reason == "transport_timeout":
+                if (
+                    not baseline_created
+                    and asyncio.get_running_loop().time() >= first_artifact_deadline
+                ):
+                    self.observer.audit_event(
+                        "execute.first_artifact_timeout",
+                        elapsed_sec=asyncio.get_running_loop().time() - execute_started_at,
+                        model_calls=self.model_calls,
+                        tool_calls=self.tool_calls,
+                    )
+                    return (
+                        "First artifact deadline reached before a verified workspace change; "
+                        "stop and organize existing results"
+                    )
                 transport_timeouts += 1
                 self.observer.audit_event(
                     "execute.transport_timeout",
@@ -544,6 +669,13 @@ class AgentRunner:
             executable = turn.tool_calls[:executable_limit]
             skipped = turn.tool_calls[executable_limit:]
             self.tool_calls += len(executable)
+            baseline_workspace_before = (
+                await self._effect_probe.fingerprint(
+                    self.tool_context, self.state.workdir, self._effect_probe_roots()
+                )
+                if not baseline_created and executable
+                else None
+            )
             results = (
                 await execute_tool_calls(
                     executable, self.executor, self.tool_context, self.registry
@@ -556,14 +688,40 @@ class AgentRunner:
                 register_exposed_mcp_tools(self.registry, self.tool_context)
             append_tool_results_batch(self.state.archive, results)
             if not baseline_created:
-                accepted = next(
-                    (
-                        (call, result)
-                        for call, result in zip(executable, results, strict=True)
-                        if call.name in _BASELINE_ACTION_TOOLS and result.ok
-                    ),
-                    None,
+                accepted: tuple[ToolCall, ToolResult] | None = None
+                rejected: list[dict[str, str]] = []
+                baseline_workspace_after = (
+                    await self._effect_probe.fingerprint(
+                        self.tool_context, self.state.workdir, self._effect_probe_roots()
+                    )
+                    if baseline_workspace_before is not None
+                    else None
                 )
+                workspace_changed_paths = changed_nonempty_paths(
+                    baseline_workspace_before, baseline_workspace_after
+                )
+                workspace_changed = bool(workspace_changed_paths)
+                for call, result in zip(executable, results, strict=True):
+                    reason = ""
+                    if call.name == "write_file":
+                        verified, reason = await self._verify_baseline_write(call, result)
+                        if verified:
+                            accepted = (call, result)
+                    elif call.name == "run_command":
+                        if not result.ok or result.metadata.get("exit_code") != 0:
+                            reason = "command failed or returned non-zero exit code"
+                        elif workspace_changed:
+                            accepted = (call, result)
+                        else:
+                            command_effect = classify_command(
+                                str(call.arguments.get("command", ""))
+                            )
+                            reason = f"no non-empty artifact change (effect={command_effect})"
+                    if accepted is not None:
+                        result.metadata["baseline_effect"] = "accepted"
+                        break
+                    result.metadata["baseline_effect"] = "rejected"
+                    rejected.append({"tool": call.name, "reason": reason})
                 if accepted is not None:
                     call, result = accepted
                     baseline_created = True
@@ -577,6 +735,8 @@ class AgentRunner:
                         path=result.metadata.get("path", ""),
                         model_calls=self.model_calls,
                         tool_calls=self.tool_calls,
+                        workspace_changed=workspace_changed,
+                        changed_paths=workspace_changed_paths[:20],
                     )
                     self.observer.audit_event(
                         "execute.mode_changed",
@@ -585,6 +745,20 @@ class AgentRunner:
                     )
                     self.state.archive.append(
                         {"role": "user", "content": _BASELINE_CREATED_NOTICE}
+                    )
+                else:
+                    self.observer.audit_event(
+                        "execute.baseline_action_rejected",
+                        turn=self.model_calls,
+                        rejected=rejected,
+                    )
+                    self.state.archive.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"{_BASELINE_ACTION_NOTICE} Rejected actions: {rejected}"
+                            ),
+                        }
                     )
             if skipped:
                 append_skipped_tool_results(
@@ -595,6 +769,9 @@ class AgentRunner:
                 )
             if executable:
                 await self._after_tool_round()
+                await save_checkpoint(
+                    self._checkpoints, self.state, self.observer, self.kernel.phase.value
+                )
 
             # Hook 4: exact-repetition loop detector.
             for call, result in zip(executable, results, strict=True):
@@ -645,7 +822,7 @@ class AgentRunner:
         return last_text or "Call budget reached; stop expanding and organize existing results"
 
     async def _verify(self) -> None:
-        self._transition(Phase.VERIFY)
+        await self._transition(Phase.VERIFY)
         await self._snapshots.backup(self.state, self.tool_context)
         self.last_issues = DeterministicVerifier().run(self.state)
         container_issues = await self._gate.check(self.state, self.tool_context)
@@ -687,7 +864,7 @@ class AgentRunner:
         return self.model_needs_repair
 
     async def _repair(self) -> str:
-        self._transition(Phase.REPAIR)
+        await self._transition(Phase.REPAIR)
         phase_context = (
             "Verification issues to repair:\n"
             f"{format_issues(self.last_issues)}\n\n"
@@ -695,30 +872,90 @@ class AgentRunner:
         )
         return await self._execute_loop(prompt_name="repair", phase_context=phase_context)
 
-    async def _package(self) -> None:
+    async def _package(self) -> list[str]:
         if self.kernel.phase != Phase.PACKAGE:
-            self._transition(Phase.PACKAGE)
+            await self._transition(Phase.PACKAGE)
+        blockers: list[str] = []
+        invalid: list[str] = []
+
+        def block(reason: str) -> None:
+            if reason not in blockers:
+                blockers.append(reason)
+
+        def validate_resolved(path: str, metadata: dict[str, Any]) -> bool:
+            current = self.state.deliveries[path]
+            artifact = metadata.get("artifact") or {}
+            if int(metadata.get("size") or 0) <= 0:
+                current.status = "invalid"
+                invalid.append(path)
+                block(f"Empty deliverable: {path}")
+                return False
+            if artifact.get("status") == "failed":
+                current.status = "invalid"
+                invalid.append(path)
+                block(f"Deliverable parse failed: {path}")
+                return False
+            current.status = "packaged"
+            current.size = metadata["size"]
+            current.sha256 = metadata["sha256"]
+            current.metadata = metadata
+            return True
+
         for path, item in tuple(self.state.deliveries.items()):
-            try:
-                metadata = await refresh_delivery_metadata(path, self.tool_context)
-                current = self.state.deliveries[path]
-                current.status = "packaged"
-                current.size = metadata["size"]
-                current.sha256 = metadata["sha256"]
-                current.metadata = metadata
-            except TaskCancelled:
-                raise
-            except Exception:
+            resolved = await self._resolve_delivery(path)
+            if resolved is None:
                 item.status = "invalid"
+                invalid.append(path)
+                block(f"Unavailable deliverable: {path}")
+                continue
+            resolved_path, metadata = resolved
+            if resolved_path != path:
+                self.state.deliveries.pop(path, None)
+            validate_resolved(resolved_path, metadata)
+
+        for declared in self.state.contract.deliverables:
+            if not (declared.startswith("/") or PurePosixPath(declared).suffix):
+                continue
+            candidates = self._delivery_path_candidates(declared)
+            if any(
+                candidate in self.state.deliveries
+                and self.state.deliveries[candidate].status not in {"missing", "invalid"}
+                for candidate in candidates
+            ):
+                continue
+            resolved = await self._resolve_delivery(declared)
+            if resolved is None:
+                block(f"Missing contract deliverable: {declared}")
+                continue
+            resolved_path, metadata = resolved
+            validate_resolved(resolved_path, metadata)
+
+        for issue in DeterministicVerifier().run(self.state):
+            if issue.severity == "error":
+                block(f"{issue.code}: {issue.message}")
+        for constraint in self.state.constraints.values():
+            if constraint.status == "violated":
+                block(f"Violated constraint: {constraint.text}")
+        if self.verification_incomplete:
+            block("Independent verification incomplete")
+        if self._needs_repair():
+            block("Verification still requires repair")
+
         self.state.add_evidence(
             "derived",
             "delivery-manifest",
-            f"Delivery audit complete: {len(self.state.deliveries)} files",
+            f"Delivery audit complete: {len(self.state.deliveries)} files, "
+            f"{len(invalid)} invalid, {len(blockers)} blockers",
         )
+        if blockers:
+            self.observer.audit_event(
+                "package.preflight_failed", invalid=invalid, blockers=blockers
+            )
         self.observer.audit_event(
             "package.deliveries",
             deliveries={path: jsonable(item) for path, item in self.state.deliveries.items()},
         )
+        return blockers
 
     def _final_summary(self, execution_summary: str) -> str:
         lines = [
@@ -763,7 +1000,7 @@ class AgentRunner:
             await self._survey()
             if self.brief_store is not None:
                 self.brief_store.sync()
-            self._transition(Phase.REQUIREMENTS)
+            await self._transition(Phase.REQUIREMENTS)
             planner = PlanningAgent(
                 self.state,
                 self.gateway,
@@ -778,12 +1015,12 @@ class AgentRunner:
             if self.brief_store is not None:
                 self.brief_store.sync()
 
-            self._transition(Phase.PLAN)
+            await self._transition(Phase.PLAN)
             await planner.build_plan()
             if self.brief_store is not None:
                 self.brief_store.sync()
 
-            self._transition(Phase.EXECUTE)
+            await self._transition(Phase.EXECUTE)
             execution_summary = await self._execute_loop()
             remaining = self.budget.soft_remaining_sec
             can_verify = remaining is None or remaining > 30
@@ -808,22 +1045,31 @@ class AgentRunner:
                                 "see verifier summary."
                             )
             else:
-                self._transition(Phase.VERIFY)
+                await self._transition(Phase.VERIFY)
                 self.state.verifier_summary = (
                     "Budget insufficient; skipped independent verification"
                 )
-            await self._package()
+            package_blockers = await self._package()
             if self.brief_store is not None:
                 self.brief_store.sync()
-            self._transition(Phase.FINALIZE)
+            if package_blockers:
+                await self._transition(Phase.ABORTED)
+                summary = self._fallback_summary(
+                    "Package preflight failed: " + "; ".join(package_blockers[:5])
+                )
+                self.observer.audit_event(
+                    "task.package_blocked", blockers=package_blockers
+                )
+                return summary
+            await self._transition(Phase.FINALIZE)
             summary = self._final_summary(execution_summary)
             self.state.final_summary = summary
             self.observer.audit_event("task.final_summary", summary=summary)
-            self._transition(Phase.DONE)
+            await self._transition(Phase.DONE)
             return summary
         except TaskCancelled:
             self.observer.audit_event("task.cancelled", reason=self.transport.cancel_reason)
-            self._transition(Phase.CANCELLED)
+            await self._transition(Phase.CANCELLED)
             return self._fallback_summary("Cancelled by evaluator")
         except BudgetExceeded as exc:
             self.observer.audit_event("task.budget_exceeded", error=str(exc))
@@ -834,7 +1080,7 @@ class AgentRunner:
                 pass
             if self.kernel.phase not in {Phase.CANCELLED, Phase.ABORTED, Phase.DONE}:
                 try:
-                    self._transition(Phase.PACKAGE)
+                    await self._transition(Phase.PACKAGE)
                     await self._package()
                 except Exception:
                     pass
@@ -847,7 +1093,7 @@ class AgentRunner:
             )
             if self.kernel.phase not in {Phase.CANCELLED, Phase.ABORTED, Phase.DONE}:
                 try:
-                    self._transition(Phase.PACKAGE)
+                    await self._transition(Phase.PACKAGE)
                     await self._package()
                 except Exception:
                     pass
@@ -863,3 +1109,11 @@ class AgentRunner:
                     cleanup_task.add_done_callback(self._release_background_task)
                 else:
                     self.brief_store.cleanup()
+            if self._checkpoints is not None:
+                try:
+                    await asyncio.to_thread(self._checkpoints.close)
+                except Exception as exc:
+                    self.observer.audit_event(
+                        "task.checkpoint_close_failed",
+                        error=f"{type(exc).__name__}: {exc}",
+                    )

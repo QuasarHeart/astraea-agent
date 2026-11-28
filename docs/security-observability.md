@@ -54,7 +54,7 @@
 `Observer` 是 metadata-first 的事件总线：
 
 - 运行时事件（phase 变化、tool 开始/完成、verification、package、task lifecycle）经 `emit()` 记录；
-- 可靠性事件包括 `tool.read_cache_hit`、`model.reasoning_cap`、`model.transport_timeout`、`model.stream_idle_timeout`、`model.call_timeout`、`execute.mode_changed`、`execute.baseline_action_required`、`execute.baseline_action_rejected`、`execute.baseline_created`、`execute.baseline_timeout`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repair_failed` 和 `skill_review.*`；
+- 可靠性事件包括 `tool.read_cache_hit`、`tool.idempotent_replay`、`model.reasoning_cap`、`model.transport_timeout`、`model.stream_idle_timeout`、`model.call_timeout`、`execute.mode_changed`、`execute.baseline_action_required`、`execute.baseline_action_rejected`、`execute.baseline_created`、`execute.baseline_timeout`、`execute.first_artifact_timeout`、`workspace_effect.probe_failed`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`task.checkpoint_saved`、`task.checkpoint_failed`、`task.checkpoint_close_failed`、`package.preflight_failed`、`task.package_blocked`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repair_failed` 和 `skill_review.*`；
 - `Observer` 容量上限 50,000 事件；
 - sink 抛错会被吞掉，绝不影响 Agent 主循环。
 
@@ -70,6 +70,8 @@
 - raw reasoning/content chunk 按 `audit_raw_stream_interval_sec=0.5` 合并写入，工具调用、finish_reason 和 usage chunk 仍立即记录，避免长推理产生数十万条同步审计事件。
 
 脱敏：`audit.redact()` 会把 `Authorization` / `api_key` / `password` / `token` 等敏感键以及 Bearer/sk- / AIza / GitHub token 模式替换为 `[REDACTED]`。
+
+SQLite checkpoint 保存完整 `TaskState`（含 archive、evidence 和 delivery metadata），可能包含任务数据，应按运行产物而非普通日志管理。默认位于系统临时目录，可用 `ASTRAEA_CHECKPOINT_DIR` 指定；不要提交到仓库。checkpoint 保存失败不阻塞主流程，但“已保存”事件只表示 SQLite 写入成功，不表示任务可自动恢复。
 
 ### 5.3 诊断入口
 

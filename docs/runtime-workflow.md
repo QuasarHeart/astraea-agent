@@ -8,8 +8,9 @@
 
 1. 从任务信封构造 `TaskState`，并把原始指令放入 `archive`。
 2. 创建 `Budget`（任务硬截止 + 软截止）、`TaskKernel`、`ModelGateway`、`ContextBuilder`。
-3. 构建工具注册表和 `ToolContext`，其中包含 MCP 客户端、路径策略、执行超时、工具预算、读并发信号量、任务本地读缓存和写锁。
+3. 构建工具注册表和 `ToolContext`，其中包含 MCP 客户端、路径策略、执行超时、工具预算、读并发信号量、任务本地读缓存、写锁、幂等回执缓存和幂等锁。
 4. 创建任务本地临时目录：`TaskBriefStore` 和 `TaskSkillStore`（后者位于 brief 目录下的 `skill.md`）。
+5. 启用 `checkpoint_enabled` 时创建 SQLite `TaskCheckpointStore`；阶段切换和每个主执行工具轮次后保存 `TaskState`。
 
 此时的 `TaskState.archive` 只保留不可变的任务指令；真正的大型工作区地图不会钉在每一次后续请求里，而是通过 `repository.workspace_summary` 提供给需求分析阶段。Bootstrap 地图只包含环境数据，不再包含工具命令。
 
@@ -77,11 +78,11 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 
 主执行循环是单连续时间线，不做子代理交接。关键机制：
 
-- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command`，强制产生最小可运行产物；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。成功 write/command 后记录 `execute.baseline_created` 并切到 Optimize mode；软目标只在可行 baseline 存在后优化。
+- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command`，强制产生最小可运行产物；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` 要求退出码为 0，并在执行前后工作区指纹中观察到至少一个非空文件新建或修改。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
-- Baseline mode 有 1800 秒 wall-clock deadline；超时记录 `execute.baseline_timeout` 并结束 Execute，不继续无产物优化。
+- 首次真实工件硬截止为 `first_artifact_timeout_sec=900`。截止前仍未通过 Baseline 差分门禁时，记录 `execute.first_artifact_timeout` 并结束 Execute；当前模型请求的 timeout 会被压缩到剩余截止时间，从而取消在途请求。旧 `execute_baseline_timeout_sec=1800` 保留为兼容外层边界，正常配置下首次工件截止先触发。
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。
-- 工具结果追加到 `state.archive`；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。
+- 工具结果追加到 `state.archive`；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。每个主执行工具轮次完成后保存 durable checkpoint。
 - `length` / `max_tokens` / `reasoning_cap` 是有界恢复：注入 runtime notice，要求下一轮立即调用有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。
@@ -112,9 +113,10 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 
 打包阶段：
 
-- 对每个已注册交付物刷新大小和 SHA-256；
-- 可刷新的交付物标记为 packaged；失败的标记为 invalid；
-- 写一条 delivery manifest 证据并记审计事件。
+- 对每个已注册交付物刷新大小、SHA-256 和解析 metadata；相对路径依次按 workdir、Bootstrap 可写根/挂载别名和文件树父目录解析为绝对路径；
+- 空文件、读取失败、解析失败会标记为 invalid；契约中声明但未注册的路径也会尝试解析并核验；
+- deterministic error、显式 `violated` 约束、验证 incomplete 或仍需 repair 都会形成 Package blocker；
+- 任一 blocker 存在时记录 `package.preflight_failed` / `task.package_blocked`，阶段进入 `ABORTED`，不再进入 `FINALIZE` / `DONE`；无 blocker 才标记 packaged 并继续。
 
 最终摘要由 `_final_summary()` **程序化组装**（不是一次额外模型调用），内容包括：
 
@@ -131,7 +133,13 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 - `BudgetExceeded`：尽力恢复最近一次已验证的交付物快照，再打包，最后返回 fallback summary。
 - 其他异常：记录错误类型，尽力打包，返回 fallback summary。异常不会让整个任务卡死。
 
-## 9. 快照备份与恢复
+## 9. Durable checkpoint 与工具幂等
+
+`TaskCheckpointStore` 使用 SQLite 保存 `TaskState` JSON，文件位于 `ASTRAEA_CHECKPOINT_DIR`（默认系统临时目录）下的 `astraea-checkpoints/`，文件名是 session 的 SHA-256 前缀，最多保留最近 8 条。保存失败只记 `task.checkpoint_failed`，不阻塞主流程；run 结束时关闭连接。当前版本用于持久化诊断和后续恢复，不自动从 checkpoint 重建阶段继续执行。
+
+幂等保护只覆盖**非 append 的 `write_file` 覆盖写**：相同 tool name + canonical arguments 会命中回执，标记 `idempotent_replay=true`，不再次写入；按 key 加锁避免并发重复写入。append、`run_command`、状态更新、MCP 写操作和任意穿插的其他 mutation 都不缓存，并会清掉旧回执。缓存仅在当前 `ToolContext` 内存中，不随 checkpoint 持久化。
+
+## 10. 快照备份与恢复
 
 `DeliverableSnapshotManager` 的职责很窄：
 
