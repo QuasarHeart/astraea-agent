@@ -6,8 +6,10 @@ import asyncio
 import copy
 import json
 import os
+from contextlib import suppress
 from typing import Any
 
+import httpx
 from openai import AsyncOpenAI
 
 from ..audit import jsonable
@@ -36,6 +38,44 @@ def _field(value: Any, name: str, default: Any = None) -> Any:
     if isinstance(value, dict):
         return value.get(name, default)
     return getattr(value, name, default)
+
+
+_CLEANUP_GRACE_SEC = 0.5
+_STREAM_CLOSE_GRACE_SEC = 1.0
+
+
+def _consume_task_result(task: asyncio.Task[Any]) -> None:
+    if task.cancelled():
+        return
+    with suppress(Exception):
+        task.exception()
+
+
+async def _cancel_task_bounded(
+    task: asyncio.Task[Any], grace: float = _CLEANUP_GRACE_SEC
+) -> None:
+    if task.done():
+        _consume_task_result(task)
+        return
+    task.cancel()
+    done, _ = await asyncio.wait({task}, timeout=grace)
+    if task in done:
+        _consume_task_result(task)
+    else:
+        task.add_done_callback(_consume_task_result)
+
+
+async def _close_stream_bounded(stream: Any) -> None:
+    close = _field(stream, "close")
+    if close is None:
+        return
+    task = asyncio.create_task(close())
+    done, _ = await asyncio.wait({task}, timeout=_STREAM_CLOSE_GRACE_SEC)
+    if task in done:
+        _consume_task_result(task)
+    else:
+        task.cancel()
+        task.add_done_callback(_consume_task_result)
 
 
 def _strip_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -78,6 +118,12 @@ class ModelGateway:
             base_url=os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL"),
             api_key=os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY"),
             max_retries=0,
+            timeout=httpx.Timeout(
+                connect=30.0,
+                read=max(60.0, float(settings.stream_idle_timeout_sec) + 30.0),
+                write=60.0,
+                pool=60.0,
+            ),
         )
         self._model_calls = 0
         self._no_reasoning_effort = False
@@ -321,10 +367,21 @@ class ModelGateway:
             if cancel_task is not None:
                 wait_set.add(cancel_task)
             try:
-                done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+                done, _ = await asyncio.wait(
+                    wait_set,
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not done:
+                    self.observer.audit_event(
+                        "model.call_timeout",
+                        model=self.model,
+                        attempt=attempt + 1,
+                        timeout_sec=remaining,
+                    )
+                    raise TimeoutError("Model call deadline exceeded")
                 if cancel_task is not None and cancel_task in done:
-                    call_task.cancel()
-                    await asyncio.gather(call_task, return_exceptions=True)
+                    await _cancel_task_bounded(call_task)
                     raise TaskCancelled("Cancelled by evaluator")
                 turn = await call_task
                 if request_messages is not messages:
@@ -507,12 +564,9 @@ class ModelGateway:
                 )
                 await asyncio.sleep(delay)
             finally:
-                if not call_task.done():
-                    call_task.cancel()
-                await asyncio.gather(call_task, return_exceptions=True)
+                await _cancel_task_bounded(call_task)
                 if cancel_task is not None and not cancel_task.done():
-                    cancel_task.cancel()
-                    await asyncio.gather(cancel_task, return_exceptions=True)
+                    await _cancel_task_bounded(cancel_task)
         raise RuntimeError("Model retry logic did not complete")
 
     def _reasoning_cap_turn(
@@ -616,6 +670,27 @@ class ModelGateway:
             finish_reason: str | None = None
             usage = ModelUsage()
             reasoning_chars = 0
+            audit_reasoning: list[str] = []
+            audit_content: list[str] = []
+            last_stream_audit_at = call_started_at
+
+            def flush_stream_audit() -> None:
+                nonlocal last_stream_audit_at
+                if not audit_reasoning and not audit_content:
+                    return
+                delta: dict[str, str] = {}
+                if audit_reasoning:
+                    delta["reasoning_content"] = "".join(audit_reasoning)
+                    audit_reasoning.clear()
+                if audit_content:
+                    delta["content"] = "".join(audit_content)
+                    audit_content.clear()
+                self.observer.audit_event(
+                    "model.stream_chunk",
+                    chunk={"choices": [{"delta": delta}]},
+                )
+                last_stream_audit_at = loop.time()
+
             try:
                 while True:
                     now = loop.time()
@@ -643,10 +718,24 @@ class ModelGateway:
                                 )
                             wait_timeout = min(wait_timeout, reasoning_remaining)
                     try:
-                        chunk = await asyncio.wait_for(
-                            stream.__anext__(),
-                            timeout=wait_timeout,
-                        )
+                        next_task = asyncio.create_task(stream.__anext__())
+                        try:
+                            done, _ = await asyncio.wait(
+                                {next_task}, timeout=wait_timeout
+                            )
+                        except asyncio.CancelledError:
+                            await _cancel_task_bounded(next_task, grace=0.1)
+                            raise
+                        if next_task not in done:
+                            self.observer.audit_event(
+                                "model.stream_idle_timeout",
+                                model=self.model,
+                                timeout_sec=wait_timeout,
+                                reasoning_chars=reasoning_chars,
+                            )
+                            await _cancel_task_bounded(next_task, grace=0.1)
+                            raise TimeoutError("Stream idle timeout")
+                        chunk = await next_task
                     except StopAsyncIteration:
                         break
                     except TimeoutError:
@@ -666,8 +755,6 @@ class ModelGateway:
                                 usage, reasoning_chars, trigger, "".join(text_parts)
                             )
                         raise
-                    if self.settings.audit_raw_stream:
-                        self.observer.audit_event("model.stream_chunk", chunk=jsonable(chunk))
                     chunk_usage = _field(chunk, "usage")
                     if chunk_usage is not None:
                         details = _field(chunk_usage, "prompt_tokens_details", {})
@@ -683,18 +770,39 @@ class ModelGateway:
                         delta = _field(choice, "delta")
                         if delta is None:
                             continue
+                        audit_urgent = self.settings.audit_raw_stream and bool(
+                            _field(delta, "tool_calls")
+                            or _field(choice, "finish_reason")
+                            or chunk_usage is not None
+                        )
+                        if audit_urgent:
+                            flush_stream_audit()
+                            self.observer.audit_event(
+                                "model.stream_chunk", chunk=jsonable(chunk)
+                            )
                         for reasoning_name in ("reasoning_content", "thinking", "reasoning"):
                             reasoning_delta = _field(delta, reasoning_name)
                             if isinstance(reasoning_delta, str) and reasoning_delta:
                                 if reasoning_started_at is None:
                                     reasoning_started_at = loop.time()
                                 reasoning_chars += len(reasoning_delta)
+                                if self.settings.audit_raw_stream and not audit_urgent:
+                                    audit_reasoning.append(reasoning_delta)
                         content = _field(delta, "content")
                         if content:
                             text_parts.append(content)
                             # Visible output ends the current hidden-reasoning
                             # episode. Later reasoning chunks start a fresh timer.
                             reasoning_started_at = None
+                            if self.settings.audit_raw_stream and not audit_urgent:
+                                audit_content.append(content)
+                        if (
+                            self.settings.audit_raw_stream
+                            and not audit_urgent
+                            and loop.time() - last_stream_audit_at
+                            >= self.settings.audit_raw_stream_interval_sec
+                        ):
+                            flush_stream_audit()
                         for item in _field(delta, "tool_calls", []) or []:
                             index = int(_field(item, "index", 0))
                             part = tool_parts.setdefault(
@@ -733,9 +841,8 @@ class ModelGateway:
                                 usage, reasoning_chars, trigger, "".join(text_parts)
                             )
             finally:
-                close = _field(stream, "close")
-                if close is not None:
-                    await close()
+                flush_stream_audit()
+                await _close_stream_bounded(stream)
 
         if reasoning_chars:
             self.observer.emit(

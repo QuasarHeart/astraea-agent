@@ -54,7 +54,7 @@
 `Observer` 是 metadata-first 的事件总线：
 
 - 运行时事件（phase 变化、tool 开始/完成、verification、package、task lifecycle）经 `emit()` 记录；
-- 可靠性事件包括 `tool.read_cache_hit`、`model.reasoning_cap`、`model.transport_timeout`、`execute.mode_changed`、`execute.baseline_action_required`、`execute.baseline_action_rejected`、`execute.baseline_created`、`execute.baseline_timeout`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repaired` 和 `skill_review.*`；
+- 可靠性事件包括 `tool.read_cache_hit`、`model.reasoning_cap`、`model.transport_timeout`、`model.stream_idle_timeout`、`model.call_timeout`、`execute.mode_changed`、`execute.baseline_action_required`、`execute.baseline_action_rejected`、`execute.baseline_created`、`execute.baseline_timeout`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repair_failed` 和 `skill_review.*`；
 - `Observer` 容量上限 50,000 事件；
 - sink 抛错会被吞掉，绝不影响 Agent 主循环。
 
@@ -66,7 +66,8 @@
 - 记录任务信封、模型请求/响应、工具调用参数与未截断原始返回、MCP 请求/响应、阶段迁移、验证报告、交付清单；
 - 图片 base64 只存 SHA-256 摘要（>200 字符截断）；
 - 单行 ≤2MB、总文件 ≤200MB 封顶；
-- `model.request` 里的消息内容截断到 800 字符/条。
+- `model.request` 里的消息内容截断到 800 字符/条；
+- raw reasoning/content chunk 按 `audit_raw_stream_interval_sec=0.5` 合并写入，工具调用、finish_reason 和 usage chunk 仍立即记录，避免长推理产生数十万条同步审计事件。
 
 脱敏：`audit.redact()` 会把 `Authorization` / `api_key` / `password` / `token` 等敏感键以及 Bearer/sk- / AIza / GitHub token 模式替换为 `[REDACTED]`。
 

@@ -35,3 +35,4 @@ max_structured_repairs = 2
 verification_enabled = true
 audit_enabled = false
 audit_raw_stream = false
+audit_raw_stream_interval_sec = 0.5

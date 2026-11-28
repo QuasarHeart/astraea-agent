@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -101,6 +103,149 @@ async def test_transport_timeout_can_be_returned_to_phase_loop() -> None:
 
     assert turn.finish_reason == "transport_timeout"
     assert client.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_idle_timeout_is_bounded_when_anext_ignores_cancel() -> None:
+    class StubbornStream:
+        async def __anext__(self) -> Any:
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.2)
+            raise StopAsyncIteration
+
+        async def close(self) -> None:
+            return None
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **_kwargs: Any) -> StubbornStream:
+            return StubbornStream()
+
+    settings = Settings(
+        stream_idle_timeout_sec=0.05,
+        model_call_timeout_sec=1,
+        reasoning_time_cap_sec=0,
+    )
+    gateway = ModelGateway(settings, ModelProfile(), Observer(), Client())
+    started = asyncio.get_running_loop().time()
+
+    turn = await gateway.call([], [], Budget(5), retry_timeouts=False)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert turn.finish_reason == "transport_timeout"
+    assert elapsed < 0.8
+    await asyncio.sleep(0.25)
+
+
+@pytest.mark.asyncio
+async def test_stream_close_timeout_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astraea_agent.models import gateway as gateway_module
+
+    class SlowCloseStream(FakeStream):
+        async def close(self) -> None:
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.2)
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **_kwargs: Any) -> SlowCloseStream:
+            return SlowCloseStream([text_chunk("done", "stop")])
+
+    monkeypatch.setattr(gateway_module, "_STREAM_CLOSE_GRACE_SEC", 0.05)
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), Client())
+    started = asyncio.get_running_loop().time()
+
+    turn = await gateway._call_once([], [], 1, "max")
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert turn.text == "done"
+    assert elapsed < 0.5
+    await asyncio.sleep(0.25)
+
+
+@pytest.mark.asyncio
+async def test_outer_call_timeout_is_bounded_when_call_once_ignores_cancel() -> None:
+    class Client:
+        chat = SimpleNamespace(completions=SimpleNamespace(create=None))
+
+    gateway = ModelGateway(
+        Settings(model_call_timeout_sec=0.05), ModelProfile(), Observer(), Client()
+    )
+
+    async def stuck_call_once(*_args: Any, **_kwargs: Any) -> ModelTurn:
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)
+        return ModelTurn(text="late", finish_reason="stop")
+
+    gateway._call_once = stuck_call_once  # type: ignore[method-assign]
+    started = asyncio.get_running_loop().time()
+
+    turn = await gateway.call([], [], Budget(5), retry_timeouts=False)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert turn.finish_reason == "transport_timeout"
+    assert elapsed < 2.0
+    await asyncio.sleep(0.25)
+
+
+@pytest.mark.asyncio
+async def test_raw_stream_audit_batches_reasoning_chunks(tmp_path: Path) -> None:
+    chunks = [
+        SimpleNamespace(
+            usage=None,
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None, tool_calls=None, reasoning_content="x"
+                    ),
+                    finish_reason=None,
+                )
+            ],
+        )
+        for _ in range(20)
+    ]
+    chunks.append(text_chunk("done", "stop"))
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **_kwargs: Any) -> FakeStream:
+            return FakeStream(chunks)
+
+    audit_path = tmp_path / "audit.jsonl"
+    observer = Observer(audit_enabled=True, audit_path=audit_path)
+    gateway = ModelGateway(
+        Settings(audit_raw_stream=True, audit_raw_stream_interval_sec=10),
+        ModelProfile(),
+        observer,
+        Client(),
+    )
+
+    await gateway._call_once([], [], 1, "max")
+
+    records = [json.loads(line) for line in audit_path.read_text().splitlines()]
+    stream_events = [item for item in records if item["event"] == "model.stream_chunk"]
+    reasoning = "".join(
+        choice["delta"].get("reasoning_content", "")
+        for item in stream_events
+        if isinstance(item["data"]["chunk"], dict)
+        for choice in item["data"]["chunk"]["choices"]
+    )
+    assert reasoning == "x" * 20
+    assert len(stream_events) < 20
 
 
 @pytest.mark.asyncio

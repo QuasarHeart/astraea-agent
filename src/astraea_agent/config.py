@@ -57,6 +57,7 @@ class Settings:
     verification_enabled: bool = True
     audit_enabled: bool = False
     audit_raw_stream: bool = False
+    audit_raw_stream_interval_sec: float = 0.5
 
     def effort_for_phase(self, phase: str) -> str:
         field = PHASE_REASONING_EFFORT_FIELDS[phase]
@@ -115,6 +116,8 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("execute_baseline_timeout_sec must be positive")
     if merged["skill_review_timeout_sec"] < 1:
         raise ValueError("skill_review_timeout_sec must be positive")
+    if merged["audit_raw_stream_interval_sec"] < 0.1:
+        raise ValueError("audit_raw_stream_interval_sec must be at least 0.1")
     if merged["max_state_payload_chars"] < 1:
         raise ValueError("max_state_payload_chars must be positive")
     if merged["read_cache_max_entries"] < 1 or merged["read_cache_max_chars"] < 1:

@@ -27,6 +27,7 @@
 - `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `execute_baseline_timeout_sec` / `skill_review_timeout_sec` / `max_state_payload_chars` 必须为正数；
 - `read_cache_max_entries` / `read_cache_max_chars` 必须为正数；
 - `reasoning_effort` 与所有 `*_reasoning_effort` 必须是空、`low`、`medium`、`high`、`xhigh` 或 `max`；
+- `audit_raw_stream_interval_sec >= 0.1`；
 - `structured_output_mode` 必须是 `auto`、`strict` 或 `off`；
 - `max_structured_repairs` 必须在 0～3 之间。
 
@@ -68,6 +69,8 @@
 | `max_structured_repairs` | 2 | Skill Review / Verifier 结构化输出最大修复次数 |
 | `verification_enabled` | true | 是否跑独立验证 |
 | `audit_enabled` | false | 是否开完整审计（`ASTRAEA_AUDIT`） |
+| `audit_raw_stream` | false | 是否记录模型原始流 chunk |
+| `audit_raw_stream_interval_sec` | 0.5 | raw reasoning/content chunk 的合并写入间隔 |
 
 ### 2.1 harness-ui 本地运行参数
 

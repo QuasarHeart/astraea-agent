@@ -476,3 +476,27 @@ Run `96263d6c0f55` 中，`deepseek-flash` 在一次 Execute 请求里累计 183,
 - reasoning 参数降级改为精确匹配 `reasoning_effort`、thinking budget/config 等明确错误，不再因为普通 “Thinking mode” 文案误关推理强度；
 - 增加真实错误文本回归测试，确认只移除 `tool_choice`，保留 `reasoning_effort`；
 - 当前 run 已停止，下一轮加载新配置。
+
+## 14. 2026-11-28：流取消/关闭硬超时与审计减负
+
+### 14.1 故障证据
+
+Run `059483d35736` 的最后一次请求在开始后 529 秒仍输出正常 reasoning chunk，随后静默。300 秒 stream idle timeout 与 2700 秒 model call timeout 均未触发，服务进程仍能响应 HTTP，说明单个调用任务卡在流读取或关闭路径。
+
+### 14.2 根因
+
+- `asyncio.wait_for(stream.__anext__(), timeout=...)` 依赖取消完成；OpenAI `AsyncStream` 的异步生成器在取消时会执行 `await response.aclose()`，底层关闭不返回时 `wait_for` 会无限等待。
+- `_call_once` 的 `finally: await close()` 没有独立超时。
+- `call()` 外层 `asyncio.wait` 没有 timeout，finally 的 `gather` 也没有界，因此没有兜底。
+
+### 14.3 修复
+
+- 流读取改为 task + `asyncio.wait(timeout=...)`，超时后记录 `model.stream_idle_timeout` 并有界取消任务；
+- `stream.close()` 限制在 1 秒内，调用任务取消限制在 0.5 秒内，不无界 gather；
+- `call()` 外层增加剩余 deadline 硬超时，记录 `model.call_timeout`；
+- HTTPX 显式设置 connect=30s、read=stream_idle+30s、write/pool=60s；
+- raw reasoning/content chunk 按 0.5 秒合并审计，工具调用/finish_reason/usage 仍立即记录。
+
+### 14.4 回归测试
+
+新增读取忽略取消、关闭忽略取消、外层调用挂死三类硬超时测试，以及 raw stream 审计合并测试。全量测试、Ruff、Mypy 通过后提交。

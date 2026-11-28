@@ -75,6 +75,11 @@ def test_settings_validate_thresholds(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="execute_reasoning_effort"):
         load_settings(invalid_phase_effort)
 
+    invalid_audit_interval = tmp_path / "invalid-audit-interval.toml"
+    invalid_audit_interval.write_text("audit_raw_stream_interval_sec = 0.01\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="audit_raw_stream_interval_sec"):
+        load_settings(invalid_audit_interval)
+
 
 def test_default_reasoning_caps() -> None:
     settings = load_settings(Path(__file__).parents[2] / "config" / "default.toml")
@@ -93,6 +98,7 @@ def test_default_reasoning_caps() -> None:
     assert settings.execute_reasoning_effort == ""
     assert settings.verify_reasoning_effort == ""
     assert settings.repair_reasoning_effort == ""
+    assert settings.audit_raw_stream_interval_sec == 0.5
 
 
 def test_phase_reasoning_effort_resolution() -> None:
