@@ -65,14 +65,20 @@ def test_settings_validate_thresholds(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="reasoning_char_cap"):
         load_settings(invalid_reasoning_cap)
 
+    invalid_skill_review_timeout = tmp_path / "invalid-skill-review-timeout.toml"
+    invalid_skill_review_timeout.write_text("skill_review_timeout_sec = 0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="skill_review_timeout_sec"):
+        load_settings(invalid_skill_review_timeout)
+
 
 def test_default_reasoning_caps() -> None:
     settings = load_settings(Path(__file__).parents[2] / "config" / "default.toml")
-    assert settings.reasoning_time_cap_sec == 900
+    assert settings.reasoning_time_cap_sec == 1800
     assert settings.reasoning_char_cap == 120_000
     assert settings.max_transport_timeouts == 2
     assert settings.planning_phase_timeout_sec == 1800
     assert settings.planning_read_rounds_before_force == 2
-    assert settings.execute_baseline_timeout_sec == 900
-    assert settings.model_call_timeout_sec == 1800
+    assert settings.execute_baseline_timeout_sec == 1800
+    assert settings.model_call_timeout_sec == 2700
+    assert settings.skill_review_timeout_sec == 180
     assert settings.max_state_payload_chars == 20_000

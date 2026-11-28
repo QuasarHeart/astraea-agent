@@ -19,12 +19,13 @@ class Settings:
     max_transport_timeouts: int = 2
     planning_phase_timeout_sec: int = 1800
     planning_read_rounds_before_force: int = 2
-    execute_baseline_timeout_sec: int = 900
+    execute_baseline_timeout_sec: int = 1800
     max_state_payload_chars: int = 20_000
-    model_call_timeout_sec: int = 1800
+    model_call_timeout_sec: int = 2700
     stream_idle_timeout_sec: int = 300
-    reasoning_time_cap_sec: int = 900
+    reasoning_time_cap_sec: int = 1800
     summary_timeout_sec: int = 120
+    skill_review_timeout_sec: int = 180
     max_output_tokens: int = 65_536
     reasoning_char_cap: int = 120_000
     context_soft_ratio: float = 0.78
@@ -94,6 +95,8 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("planning_read_rounds_before_force must be positive")
     if merged["execute_baseline_timeout_sec"] < 1:
         raise ValueError("execute_baseline_timeout_sec must be positive")
+    if merged["skill_review_timeout_sec"] < 1:
+        raise ValueError("skill_review_timeout_sec must be positive")
     if merged["max_state_payload_chars"] < 1:
         raise ValueError("max_state_payload_chars must be positive")
     if merged["read_cache_max_entries"] < 1 or merged["read_cache_max_chars"] < 1:

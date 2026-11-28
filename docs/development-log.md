@@ -1,6 +1,6 @@
 # 开发日志：重复读取与超长思考治理
 
-- 更新日期：2026-11-27
+- 更新日期：2026-11-28
 - 适用范围：`astraea-agent` 主执行、Planning、Verifier 与 `harness-ui` 本地运行
 - 核心约束：不通过降低 `reasoning_effort` 或缩小 `max_output_tokens` 解决问题；本地强模型测试保持 `max` 与 65,536 输出预算
 
@@ -280,3 +280,78 @@ Run `9b73bd24c93b` 使用 `moonshotai/kimi-k3.1-pro`、`reasoning_effort=max`。
 - 修复阶段事件双通道重复显示；
 - Inspector 将工具 Schema 数量改名为 `tool_schemas`，与顶部已执行 tools 统计区分；
 - Baseline 限制工具集是 Provider 无关方案，不依赖 forced specific function，兼容 Claude thinking 和 OpenAI-compatible 模型。
+
+## 7. 2026-11-27：A 方案延长推理实验
+
+### 7.1 实验动机
+
+Run `a723c40e48a0` 证明 typed operations、超时分类和 baseline deadline 均生效，但模型在 Baseline mode 仍产生 43,578 reasoning chars、900 秒内 0 tool call，随后触发 `reasoning_cap` 和 `baseline_timeout`。为判断模型是否只是需要更长推理时间，按用户要求先执行 A 方案。
+
+### 7.2 配置调整
+
+- `reasoning_time_cap_sec`: 900 → 1800；
+- `execute_baseline_timeout_sec`: 900 → 1800；
+- `model_call_timeout_sec`: 1800 → 2700；
+- `reasoning_effort=max` 与 `max_output_tokens=65536` 保持不变；
+- `reasoning_char_cap=120000` 与 `stream_idle_timeout_sec=300` 保持不变。
+
+### 7.3 观察指标
+
+- 30 分钟内是否产生首次 write/command action；
+- 是否触发 `execute.baseline_created`；
+- reasoning chars 是否继续增长但无工具；
+- 是否仍出现 `reasoning_cap` 或 `baseline_timeout`；
+- 延长推理是否最终改善可解析 baseline 产出。
+
+## 8. 2026-11-28：Skill Review 180 秒与 Execute 空转复盘
+
+### 8.1 Skill Review 时间预算调整
+
+Run `6544cd5ec497` 中 Skill Review 实际触发了 3 次，但全部记录为 `skill_review.skipped(reason=review_timeout)`。原实现把首次请求和 reformat retry 的总上限硬编码为 30 秒，对 `reasoning_effort=max` 的强模型过短。
+
+本次调整：
+
+- 新增 `skill_review_timeout_sec` 配置，默认 180 秒；
+- `TaskSkillReviewer.review()` 使用该配置计算统一 deadline，首次请求与所有 reformat retry 共享；
+- 主任务 soft budget 不足时仍按 `soft_remaining - 5s` 自动缩短；
+- Skill Review 继续异步运行，不阻塞主执行；
+- 增加默认值、非法配置和实际 `asyncio.wait_for` 超时参数回归测试。
+
+### 8.2 Execute 阶段日志还原
+
+Run `6544cd5ec497` 的 Execute 从第 904.9 秒持续到第 12,569.2 秒，共 11,664 秒（约 3 小时 14 分）。首个被接受的动作直到第 3,200.8 秒才出现，即 Execute 开始后 2,295.9 秒（约 38 分 16 秒）。
+
+| 请求/事件 | 耗时 | 可观察输出 | 结果 |
+|---|---:|---|---|
+| Baseline request #1 | 21分11秒 | 66,188 reasoning chars，0 content，0 tool call | `RemoteProtocolError` |
+| Baseline retry #2 | 17分04秒 | 65,192 reasoning chars，0 content，1 个 tool delta | 调用 `run_command` 探测 Python 包 |
+| 首个命令 | <0.01秒 | heredoc 语法错误，`exit_code=2` | `ToolResult.ok=true`，Baseline 被接受 |
+| Optimize request #3 | 22分24秒 | 包探测 + `update_task_state` | 没有写文件 |
+| Optimize request #4 | 30分00秒 | 90,892 reasoning chars，0 tool call | `reasoning_cap` |
+| Recovery request #5 | 13分43秒 | 仅 `update_task_state` | 没有写文件 |
+| Request #6 及重试 | 45分00秒 | 两次 incomplete read，第三次剩余预算超时 | `transport_timeout` #1 |
+| Request #7 及重试 | 45分00秒 | 两次 incomplete read，第三次剩余预算超时 | `transport_timeout` #2，结束 Execute |
+
+关键证据：
+
+- Execute 全程没有任何 `write_file`；
+- 第一个 `run_command` 只是环境探测，而且以 `exit_code=2` 失败；
+- `execute.baseline_created` 仍被记录，随后切到 Optimize；
+- Baseline 期间 `tool_choice=required`，Optimize 期间变为 `None`；
+- Verify 只能看到原始空 shell，确定性检查为 `no_deliveries`。
+
+### 8.3 Harness 根因
+
+1. **Baseline 接受条件过弱**：`agent/loop.py` 只检查 `call.name in {write_file, run_command}` 和 `result.ok`。`run_command` 的非零退出码被当作正常工具回执，因此失败的环境探测也会打开 Optimize。
+2. **首次行动约束在 false positive 后消失**：Baseline 打开后 `tool_choice` 从 `required` 变为 `None`，模型重新进入可只推理、可只更新状态、不写文件的路径。
+3. **`tool_choice=required` 不是时间上界**：Provider 允许模型先输出任意长 hidden reasoning，再在末尾才给工具调用；本次两次 Baseline 请求分别产生 66k/65k reasoning chars。
+4. **Baseline deadline 只在模型调用之间检查**：单次调用可达到 2,700 秒，所以 1,800 秒 baseline deadline 实际被拖到约 2,296 秒。
+5. **Transport 重试吞掉大量墙钟时间**：两轮逻辑请求各消耗约 45 分钟；日志只有 incomplete chunked read，无法证明是纯网络问题还是长请求/上下文导致 provider 主动断流。
+6. **Skill Review 30 秒上限不足**：3 次异步审查都在首个模型响应前超时，没有形成可复用 skill。
+
+### 8.4 后续 harness 改造建议
+
+- Baseline 接受条件改为“写文件成功，或命令退出码为 0 且产生可验证的工件/状态变化”；单纯包探测不能打开 Optimize。
+- 将 Baseline 的剩余时间传入 Gateway，实现在途请求取消，而不是仅在循环顶部检查 deadline。
+- 对“首次具体动作”使用独立短 deadline 和强制行动策略，避免一次请求耗尽整个 Baseline 预算。
+- Skill Review 默认 180 秒后继续观察完成率；若仍超时，再评估独立 reviewer 模型或更激进的 transcript 压缩。

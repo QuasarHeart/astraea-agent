@@ -24,7 +24,7 @@
 - `reasoning_time_cap_sec >= 0`，0 表示禁用推理耗时上限；
 - `max_consecutive_output_recoveries >= 1`；
 - `max_transport_timeouts >= 1`；
-- `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `execute_baseline_timeout_sec` / `max_state_payload_chars` 必须为正数；
+- `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `execute_baseline_timeout_sec` / `skill_review_timeout_sec` / `max_state_payload_chars` 必须为正数；
 - `read_cache_max_entries` / `read_cache_max_chars` 必须为正数；
 - `structured_output_mode` 必须是 `auto`、`strict` 或 `off`；
 - `max_structured_repairs` 必须在 0～3 之间。
@@ -43,12 +43,13 @@
 | `max_transport_timeouts` | 2 | Planning/Execute/Verify 连续传输超时上限；达到后强制行动或兜底 |
 | `planning_phase_timeout_sec` | 1800 | Requirements/Plan 单阶段墙钟上限 |
 | `planning_read_rounds_before_force` | 2 | 只读未写状态的轮次阈值，之后强制下一次工具调用 |
-| `execute_baseline_timeout_sec` | 900 | Execute 产生首个具体 write/command 动作的 wall-clock 上限 |
+| `execute_baseline_timeout_sec` | 1800 | Execute 产生首个具体 write/command 动作的 wall-clock 上限 |
 | `max_state_payload_chars` | 20000 | 单次 `update_task_state` JSON 字符上限 |
-| `model_call_timeout_sec` | 1800 | 模型调用总超时；reasoning 软上限仍为 900 秒，二者不再竞争同一 deadline |
+| `model_call_timeout_sec` | 2700 | 模型调用总超时；为 30 分钟 reasoning 预留输出和工具调用余量 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
-| `reasoning_time_cap_sec` | 900 | 首个可见输出/隐藏推理 episode 耗时上限；0 禁用 |
+| `reasoning_time_cap_sec` | 1800 | 首个可见输出/隐藏推理 episode 耗时上限；0 禁用 |
 | `summary_timeout_sec` | 120 | 摘要超时 |
+| `skill_review_timeout_sec` | 180 | Skill Review 首次请求与 reformat retry 共享的总上限 |
 | `max_output_tokens` | 65536 | 输出上限默认值，所有模型画像统一遵守 |
 | `reasoning_char_cap` | 120000 | 单次模型流的隐藏推理字符上限；0 禁用 |
 | `read_cache_max_entries` / `read_cache_max_chars` | 64 / 32000000 | 任务本地读取缓存上限 |

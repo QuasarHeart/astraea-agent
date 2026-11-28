@@ -235,6 +235,40 @@ async def test_skill_reviewer_extracts_embedded_json(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_skill_reviewer_uses_configured_total_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def call(*_args: Any, **_kwargs: Any) -> ModelTurn:
+        return ModelTurn(text='{"skills": []}', finish_reason="stop")
+
+    gateway = SimpleNamespace(profile=ModelProfile(), call=call)
+    settings = Settings(skill_review_timeout_sec=180)
+    state = TaskState(
+        session="review-timeout",
+        workdir="/app",
+        instruction="Inspect source",
+        contract=TaskContract(goal="Inspect source"),
+    )
+    observed: list[float] = []
+    wait_for = asyncio.wait_for
+
+    async def capture_timeout(awaitable: Any, timeout: float) -> Any:
+        observed.append(timeout)
+        return await wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(asyncio, "wait_for", capture_timeout)
+
+    async def on_usage(_: ModelTurn) -> None:
+        return None
+
+    reviewer = TaskSkillReviewer(state, gateway, settings, Observer(), Budget(None), on_usage)
+    store = TaskSkillStore(tmp_path / "timeout")
+    assert await reviewer.review([{"role": "user", "content": "Inspect source"}], store) == 0
+    assert len(observed) == 1
+    assert 179.0 <= observed[0] <= 180.0
+
+
+@pytest.mark.asyncio
 async def test_reviewer_runs_in_background_after_each_ten_main_tool_rounds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

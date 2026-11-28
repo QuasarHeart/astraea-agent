@@ -165,7 +165,11 @@ class TaskSkillReviewer:
         messages = self.context_builder.compact(state_copy, messages, tools=[])
         self.budget.ensure_soft_active()
         soft_remaining = self.budget.soft_remaining_sec
-        review_timeout = 30.0 if soft_remaining is None else min(30.0, soft_remaining - 5.0)
+        review_timeout = (
+            float(self.settings.skill_review_timeout_sec)
+            if soft_remaining is None
+            else min(float(self.settings.skill_review_timeout_sec), soft_remaining - 5.0)
+        )
         if review_timeout <= 0:
             self.observer.audit_event("skill_review.skipped", reason="insufficient_time")
             return 0

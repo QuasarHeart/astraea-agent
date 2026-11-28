@@ -117,7 +117,7 @@ system（policy.md + 本轮真实工具动态指南）
 - 密钥、Bearer token、邮箱、私钥等模式被额外正则脱敏；
 - 请求使用 `response_format=json_schema`，输出还必须通过 `SKILL_REVIEW_SCHEMA` 完整校验；
 - JSON 解析或 Schema 失败时，最多进行 `max_structured_repairs` 次无工具 reformat retry；仍失败则整轮作废；
-- 审查用独立的 `ModelGateway` 和 `Budget(None)`，首次请求与修复重试共享 30 秒总上限，超时跳过；
+- 审查用独立的 `ModelGateway` 和 `Budget(None)`，首次请求与修复重试共享 `skill_review_timeout_sec=180` 总上限；主任务 soft budget 不足时自动缩短，超时跳过；
 - 审查用量记为 `skill_review.usage` 事件，不直接改主任务预算。
 
 ### 5.3 skill.md 的结构
