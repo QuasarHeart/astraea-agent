@@ -62,14 +62,15 @@
 
 `ASTRAEA_AUDIT=true` 时开启完整审计（默认关闭；本地测试常开）：
 
-- 写入 `/tmp/astraea-audit/<run-id>.jsonl`（可用 `ASTRAEA_AUDIT_DIR` 改目录），并镜像到 stdout，最终由 Harbor 落到 `agent/serve.log`；
-- 记录任务信封、模型请求/响应、工具调用参数与原始返回（大内容保存摘要）、MCP 请求/响应、阶段迁移、验证报告、交付清单；
-- 审计写入改为有界后台队列，事件循环只做序列化/脱敏和入队，磁盘 I/O 不阻塞 Agent；队列满时丢弃低价值审计事件，`flush()` / `close()` 用于收尾；
-- `model.request` 只保存最近 8 条消息、完整消息数、省略数和全历史 SHA-256，不再每轮重复 dump 全部前缀；
-- 大段 `content` / `raw_content` / `output` / tool arguments 只保存长度、SHA-256 和 800 字符预览；
+- 写入 `/tmp/astraea-audit/<run-id>.jsonl`（可用 `ASTRAEA_AUDIT_DIR` 改目录），stdout 仅镜像事件元数据；
+- 记录任务信封、模型请求/响应、工具调用参数与原始返回、MCP 请求/响应、阶段迁移、验证报告、交付清单；
+- 审计写入改为后台队列，事件循环只做序列化/脱敏和入队，磁盘 I/O 不阻塞 Agent；队列不丢弃事件，`flush()` / `close()` 用于收尾；
+- `model.request` 保留完整 messages，并附加 messages_total 和全历史 SHA-256；
+- 工具参数、原始返回、完整 reasoning_content 和正常/截断/失败响应均保留；只有密钥和图片 base64 按安全策略脱敏；
+- 单文件超过 200MB 时轮转为 `audit.part-NNNN.jsonl`，不停止记录、不截断事件；stdout 只写事件元数据，完整内容在审计文件；
 - 图片 base64 只存 SHA-256 摘要（>200 字符截断）；
-- 单行 ≤2MB、总文件 ≤200MB 封顶；
-- `model.request` 里的消息内容截断到 800 字符/条；
+- 单文件约 200MB 时轮转，不设总大小上限；完整 trace 可能占用较多磁盘，需定期清理旧 run；
+- `model.request` 保留完整消息列表；
 - raw reasoning/content chunk 按 `audit_raw_stream_interval_sec=0.5` 合并写入，工具调用、finish_reason 和 usage chunk 仍立即记录，避免长推理产生数十万条同步审计事件。
 - TaskState archive 中的单条工具结果限制为约 12,000 字符 head/tail 摘要；完整原始输出仍由工具审计保留，后续需要时用分页/重新读取获取。
 

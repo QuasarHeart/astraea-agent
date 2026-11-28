@@ -250,6 +250,43 @@ async def test_raw_stream_audit_batches_reasoning_chunks(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
+async def test_full_reasoning_is_audited_without_raw_stream(tmp_path: Path) -> None:
+    reasoning_chunk = SimpleNamespace(
+        usage=None,
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(
+                    reasoning_content="complete hidden reasoning",
+                    content=None,
+                    tool_calls=None,
+                ),
+                finish_reason=None,
+            )
+        ],
+    )
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **_kwargs: Any) -> FakeStream:
+            return FakeStream([reasoning_chunk, text_chunk("done", "stop")])
+
+    audit_path = tmp_path / "audit.jsonl"
+    observer = Observer(audit_enabled=True, audit_path=audit_path)
+    gateway = ModelGateway(Settings(), ModelProfile(), observer, Client())
+    await gateway.call([], [], Budget(60))
+    observer.audit.flush()
+    records = [json.loads(line) for line in audit_path.read_text().splitlines()]
+    reasoning = next(record for record in records if record["event"] == "model.reasoning")
+    response = next(record for record in records if record["event"] == "model.response")
+    assert reasoning["data"]["reasoning_content"] == "complete hidden reasoning"
+    assert response["data"]["response"]["reasoning_content"] == (
+        "complete hidden reasoning"
+    )
+
+
+@pytest.mark.asyncio
 async def test_protocol_error_is_retried_with_feedback() -> None:
     from tests.fakes import tool_chunk
 

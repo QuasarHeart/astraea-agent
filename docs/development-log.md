@@ -622,3 +622,19 @@ run `45c8bbfe5968` 产生 81MB audit、84,032 条 stream chunk、203 次 model r
 - 用 run `45c8bbfe5968` 的最终 checkpoint 和真实沙箱复跑新 Container Gate：契约规范化为 `submission/model.ifc`，graded artifacts 只剩 `/app/submission/model.ifc`，不再出现相对路径 `gate_missing`；
 - 新 IFC schema validation 准确捕获 `IfcSite.ObjectPlacement` 类型错误，说明 P0 误拦已修复且 P1 没有漏掉真实 hard-gate 风险；
 - 全量 226 项 pytest、Ruff、Mypy、compileall 与 diff 检查通过；源码/ Prompt 中未发现任务 ID 或任务名硬编码。
+
+## 22. 2026-11-28：完整审计优先与轮转
+
+### 22.1 需求修正
+
+P2 曾为降低磁盘压力截断 request 前缀和大工具内容，但用户明确要求保留完整模型执行过程用于事后复盘。因此恢复完整 trace，只保留不丢信息的优化。
+
+### 22.2 实现
+
+- `model.request` 保存完整 messages；工具参数、原始返回、完整 reasoning_content、reasoning cap 与失败响应均写入审计；
+- AuditLogger 继续异步写入，但队列不丢弃事件；单文件超过 200MB 轮转为 part 文件，不截断、不停止；
+- stdout 仅记录事件元数据，避免完整内容重复膨胀；
+- harness-ui tail 支持审计轮转后从新 inode 继续读取；
+- 增加完整 request、大工具内容、reasoning 全文和轮转不丢记录测试。
+
+验证：全量 228 项 pytest、Ruff、Mypy、compileall 与 diff 检查通过。

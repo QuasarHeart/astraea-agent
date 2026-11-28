@@ -36,9 +36,6 @@ _SECRET_PATTERNS = (
 
 _MAX_AUDIT_BYTES = 200 * 1024 * 1024
 _IMAGE_RE = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
-_AUDIT_TAIL_MESSAGES = 8
-_AUDIT_TEXT_PREVIEW = 800
-_AUDIT_LARGE_TEXT = 4000
 
 
 def _redact_text(value: str) -> str:
@@ -88,30 +85,8 @@ def jsonable(value: Any) -> Any:
     return str(value)
 
 
-def _archived_text(value: str) -> str:
-    digest = hashlib.sha256(value.encode("utf-8", errors="ignore")).hexdigest()[:16]
-    return (
-        f"<archived {len(value)} chars sha256={digest} "
-        f"preview={value[:_AUDIT_TEXT_PREVIEW]}>"
-    )
-
-
-def _compact_audit_payload(value: Any, key: str = "") -> Any:
-    if isinstance(value, dict):
-        return {str(name): _compact_audit_payload(item, str(name)) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_compact_audit_payload(item, key) for item in value]
-    if (
-        isinstance(value, str)
-        and key in {"content", "raw_content", "output", "arguments"}
-        and len(value) > _AUDIT_LARGE_TEXT
-    ):
-        return _archived_text(value)
-    return value
-
-
 class AuditLogger:
-    """Bounded async JSONL writer with incremental request summaries."""
+    """Full-trace async JSONL writer with size-based part rotation."""
 
     def __init__(
         self,
@@ -130,13 +105,13 @@ class AuditLogger:
         self._sequence = 0
         self._lock = threading.Lock()
         self._closed = False
-        self._dropped = 0
+        self._part_index = 0
         self._queue: queue.Queue[Any] | None = None
         self._writer: threading.Thread | None = None
         if self.enabled:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.touch(exist_ok=True)
-            self._queue = queue.Queue(maxsize=4096)
+            self._queue = queue.Queue()
             self._writer = threading.Thread(
                 target=self._writer_loop,
                 name=f"audit-{run_id}",
@@ -155,9 +130,7 @@ class AuditLogger:
                     serialized.encode("utf-8")
                 ).hexdigest()[:16]
                 request["messages_total"] = len(messages)
-                request["messages_omitted"] = max(0, len(messages) - _AUDIT_TAIL_MESSAGES)
-                request["messages"] = messages[-_AUDIT_TAIL_MESSAGES:]
-        return _compact_audit_payload(payload)
+        return payload
 
     def _writer_loop(self) -> None:
         assert self._queue is not None
@@ -175,15 +148,31 @@ class AuditLogger:
             finally:
                 self._queue.task_done()
 
-    def _write_record(self, record: dict[str, Any]) -> None:
-        if self.path.exists() and self.path.stat().st_size > _MAX_AUDIT_BYTES:
+    def _rotate_if_needed(self, incoming_bytes: int) -> None:
+        if not self.path.exists() or self.path.stat().st_size == 0:
             return
+        if self.path.stat().st_size + incoming_bytes <= _MAX_AUDIT_BYTES:
+            return
+        self._part_index += 1
+        rotated = self.path.with_name(
+            f"{self.path.stem}.part-{self._part_index:04d}{self.path.suffix}"
+        )
+        self.path.replace(rotated)
+        self.path.touch(exist_ok=True)
+
+    def _write_record(self, record: dict[str, Any]) -> None:
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-        if len(line.encode("utf-8")) > 2 * 1024 * 1024:
-            line = line[: 2 * 1024 * 1024] + " ...[audit line truncated]"
+        encoded = line.encode("utf-8")
+        self._rotate_if_needed(len(encoded) + 1)
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
-        logger.info("ASTRAEA_AUDIT=%s", line)
+        logger.info(
+            "ASTRAEA_AUDIT event=%s seq=%s bytes=%s part=%s",
+            record.get("event"),
+            record.get("seq"),
+            len(encoded),
+            self._part_index,
+        )
 
     def event(self, name: str, **data: Any) -> None:
         if not self.enabled or self._closed or self._queue is None:
@@ -200,9 +189,6 @@ class AuditLogger:
                     "data": payload,
                 }
             self._queue.put_nowait(record)
-        except queue.Full:
-            self._dropped += 1
-            logger.warning("Audit queue full; dropped event %s", name)
         except Exception:
             logger.exception("Full audit event preparation failed: %s", name)
 

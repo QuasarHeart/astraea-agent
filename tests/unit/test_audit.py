@@ -135,7 +135,7 @@ async def test_tool_call_and_untruncated_result_are_audited(tmp_path: Path) -> N
     assert output["result"]["metadata"]["truncated"] is True
 
 
-def test_model_request_audit_keeps_tail_and_history_hash(tmp_path: Path) -> None:
+def test_model_request_audit_keeps_full_history_and_hash(tmp_path: Path) -> None:
     path = tmp_path / "audit.jsonl"
     logger = AuditLogger("run", enabled=True, path=path)
     messages = [{"role": "user", "content": f"message-{index}"} for index in range(20)]
@@ -143,18 +143,34 @@ def test_model_request_audit_keeps_tail_and_history_hash(tmp_path: Path) -> None
     logger.flush()
     request = _records(path)[0]["data"]["request"]
     assert request["messages_total"] == 20
-    assert request["messages_omitted"] == 12
-    assert len(request["messages"]) == 8
-    assert request["messages"][0]["content"] == "message-12"
+    assert len(request["messages"]) == 20
+    assert request["messages"][0]["content"] == "message-0"
     assert len(request["messages_sha256"]) == 16
 
 
-def test_large_tool_payload_is_archived_with_digest(tmp_path: Path) -> None:
+def test_large_tool_payload_is_preserved_in_full_trace(tmp_path: Path) -> None:
     path = tmp_path / "audit.jsonl"
     logger = AuditLogger("run", enabled=True, path=path)
     content = "x" * 10000
     logger.event("tool.call", call={"arguments": {"content": content}})
     logger.flush()
-    archived = _records(path)[0]["data"]["call"]["arguments"]["content"]
-    assert archived.startswith("<archived 10000 chars sha256=")
-    assert content not in archived
+    preserved = _records(path)[0]["data"]["call"]["arguments"]["content"]
+    assert preserved == content
+
+
+def test_audit_rotates_without_losing_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("astraea_agent.audit._MAX_AUDIT_BYTES", 700)
+    path = tmp_path / "audit.jsonl"
+    logger = AuditLogger("run", enabled=True, path=path)
+    for index in range(12):
+        logger.event("test", index=index, content="x" * 200)
+    logger.flush()
+    records = []
+    parts = sorted(tmp_path.glob("audit.part-*.jsonl"))
+    parts.append(path)
+    for part in parts:
+        records.extend(_records(part))
+    assert [record["data"]["index"] for record in records] == list(range(12))
+    assert len(list(tmp_path.glob("audit*.jsonl"))) >= 2

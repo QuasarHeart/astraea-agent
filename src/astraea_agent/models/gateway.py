@@ -573,12 +573,22 @@ class ModelGateway:
                     await _cancel_task_bounded(cancel_task)
         raise RuntimeError("Model retry logic did not complete")
 
+    def _audit_response(self, turn: ModelTurn, reasoning_content: str) -> None:
+        response = turn.model_dump()
+        response["reasoning_content"] = reasoning_content
+        self.observer.audit_event(
+            "model.response",
+            model=self.model,
+            response=response,
+        )
+
     def _reasoning_cap_turn(
         self,
         usage: ModelUsage,
         reasoning_chars: int,
         trigger: str,
         text: str = "",
+        reasoning_content: str = "",
     ) -> ModelTurn:
         self.observer.audit_event(
             "model.reasoning_cap",
@@ -586,6 +596,7 @@ class ModelGateway:
             reasoning_chars=reasoning_chars,
             reasoning_cap=self.settings.reasoning_char_cap,
             trigger=trigger,
+            reasoning_content=reasoning_content,
         )
         turn = ModelTurn(
             text=text,
@@ -593,11 +604,7 @@ class ModelGateway:
             finish_reason="reasoning_cap",
             usage=usage,
         )
-        self.observer.audit_event(
-            "model.response",
-            model=self.model,
-            response=turn.model_dump(),
-        )
+        self._audit_response(turn, reasoning_content)
         return turn
 
     async def _call_once(
@@ -670,6 +677,7 @@ class ModelGateway:
         async with asyncio.timeout(timeout):
             stream = await self.client.chat.completions.create(**kwargs)
             text_parts: list[str] = []
+            reasoning_parts: list[str] = []
             tool_parts: dict[int, dict[str, str]] = {}
             finish_reason: str | None = None
             usage = ModelUsage()
@@ -709,6 +717,7 @@ class ModelGateway:
                                     reasoning_chars,
                                     "first_output_timeout",
                                     "".join(text_parts),
+                                    "".join(reasoning_parts),
                                 )
                             wait_timeout = min(wait_timeout, first_output_remaining)
                         if reasoning_started_at is not None:
@@ -719,6 +728,7 @@ class ModelGateway:
                                     reasoning_chars,
                                     "reasoning_timeout",
                                     "".join(text_parts),
+                                    "".join(reasoning_parts),
                                 )
                             wait_timeout = min(wait_timeout, reasoning_remaining)
                     try:
@@ -756,7 +766,11 @@ class ModelGateway:
                                 "reasoning_timeout" if reasoning_hit else "first_output_timeout"
                             )
                             return self._reasoning_cap_turn(
-                                usage, reasoning_chars, trigger, "".join(text_parts)
+                                usage,
+                                reasoning_chars,
+                                trigger,
+                                "".join(text_parts),
+                                "".join(reasoning_parts),
                             )
                         raise
                     chunk_usage = _field(chunk, "usage")
@@ -790,6 +804,7 @@ class ModelGateway:
                                 if reasoning_started_at is None:
                                     reasoning_started_at = loop.time()
                                 reasoning_chars += len(reasoning_delta)
+                                reasoning_parts.append(reasoning_delta)
                                 if self.settings.audit_raw_stream and not audit_urgent:
                                     audit_reasoning.append(reasoning_delta)
                         content = _field(delta, "content")
@@ -842,8 +857,22 @@ class ModelGateway:
                                 else "first_output_timeout"
                             )
                             return self._reasoning_cap_turn(
-                                usage, reasoning_chars, trigger, "".join(text_parts)
+                                usage,
+                                reasoning_chars,
+                                trigger,
+                                "".join(text_parts),
+                                "".join(reasoning_parts),
                             )
+            except BaseException as exc:
+                if reasoning_parts:
+                    self.observer.audit_event(
+                        "model.reasoning_partial",
+                        reasoning_chars=reasoning_chars,
+                        reasoning_content="".join(reasoning_parts),
+                        error_type=type(exc).__name__,
+                        error=str(exc)[:500],
+                    )
+                raise
             finally:
                 flush_stream_audit()
                 await _close_stream_bounded(stream)
@@ -858,6 +887,7 @@ class ModelGateway:
                 "model.reasoning",
                 reasoning_chars=reasoning_chars,
                 finish_reason=finish_reason,
+                reasoning_content="".join(reasoning_parts),
             )
         if finish_reason is None:
             raise IncompleteStream("Model stream missing finish_reason")
@@ -897,11 +927,7 @@ class ModelGateway:
                     input_tokens=usage.input_tokens,
                     output_tokens=usage.output_tokens,
                 )
-                self.observer.audit_event(
-                    "model.response",
-                    model=self.model,
-                    response=turn.model_dump(),
-                )
+                self._audit_response(turn, "".join(reasoning_parts))
                 return turn
             raise
 
@@ -918,11 +944,7 @@ class ModelGateway:
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
         )
-        self.observer.audit_event(
-            "model.response",
-            model=self.model,
-            response=turn.model_dump(),
-        )
+        self._audit_response(turn, "".join(reasoning_parts))
         return turn
 
     async def close(self) -> None:
