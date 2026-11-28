@@ -135,6 +135,7 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert "[Baseline mode]" in execution_messages
     execution_tools = {item["function"]["name"] for item in client.calls[2]["tools"]}
     assert execution_tools == {"write_file", "run_command"}
+    assert "tool_choice" not in client.calls[2]
     assert client.calls[0]["reasoning_effort"] == "max"
     assert client.calls[1]["reasoning_effort"] == "max"
     assert [call["reasoning_effort"] for call in client.calls[2:4]] == ["high", "high"]

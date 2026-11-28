@@ -368,7 +368,6 @@ class AgentRunner:
             mode=execute_mode,
             baseline_created=baseline_created,
         )
-        force_tool = not baseline_created
         while (
             self.model_calls < self.settings.max_model_calls
             and self.tool_calls < self.settings.max_tool_calls
@@ -435,7 +434,6 @@ class AgentRunner:
                     "repair" if prompt_name == "repair" else "execute"
                 ),
                 cancel_event=self.transport.cancelled,
-                tool_choice="required" if (force_tool or not baseline_created) and tools else None,
                 retry_timeouts=False,
             )
             self.model_calls += 1
@@ -464,7 +462,6 @@ class AgentRunner:
                         "Model transport timed out repeatedly; organize existing results"
                     )
                 self.state.archive.append({"role": "user", "content": _TRANSPORT_TIMEOUT_NOTICE})
-                force_tool = True
                 continue
 
             # Hook 1a: reasoning soft-cap pause. Reasoning effort remains
@@ -482,7 +479,6 @@ class AgentRunner:
                     )
                 self.state.archive.append({"role": "user", "content": _REASONING_NOTICE})
                 self.observer.audit_event("execute.reasoning_cap_recovery", turn=self.model_calls)
-                force_tool = True
                 continue
             # Hook 1: length-truncation recovery with a hard consecutive bound.
             if turn.finish_reason in {"length", "max_tokens"}:
@@ -498,7 +494,6 @@ class AgentRunner:
                     )
                 self.state.archive.append({"role": "user", "content": _LENGTH_NOTICE})
                 self.observer.audit_event("execute.length_recovery", turn=self.model_calls)
-                force_tool = True
                 continue
 
             if not turn.tool_calls:
@@ -507,7 +502,6 @@ class AgentRunner:
                     self.observer.audit_event(
                         "execute.baseline_action_required", turn=self.model_calls
                     )
-                    force_tool = True
                     continue
                 # Hook 3: pre-completion gate (stop with no tools).
                 reason = await self._pre_completion_check()
@@ -524,12 +518,10 @@ class AgentRunner:
                         }
                     )
                     self.observer.audit_event("execute.precompletion_blocked", reason=reason[:500])
-                    force_tool = True
                     continue
                 return turn.text or last_text or "Task finished but the model provided no summary"
 
             self._output_recoveries = 0
-            force_tool = False
             if not baseline_created and any(
                 call.name not in _BASELINE_ACTION_TOOLS for call in turn.tool_calls
             ):
@@ -546,7 +538,6 @@ class AgentRunner:
                     turn=self.model_calls,
                     tools=[call.name for call in blocked],
                 )
-                force_tool = True
                 continue
             budget_remaining = self.settings.max_tool_calls - self.tool_calls
             executable_limit = min(MAX_TOOL_CALLS_PER_TURN, max(0, budget_remaining))

@@ -51,7 +51,7 @@
 | `reasoning_time_cap_sec` | 1800 | 首个可见输出/隐藏推理 episode 耗时上限；0 禁用 |
 | `summary_timeout_sec` | 120 | 摘要超时 |
 | `skill_review_timeout_sec` | 180 | Skill Review 首次请求与 reformat retry 共享的总上限 |
-| `max_output_tokens` | 65536 | 输出上限默认值，所有模型画像统一遵守 |
+| `max_output_tokens` | 393216 | 全局输出预算默认值；DeepSeek 使用 provider 上限，其他模型受各自 ceiling 限制 |
 | `reasoning_char_cap` | 360000 | 单次模型流的隐藏推理字符上限；0 禁用 |
 | `read_cache_max_entries` / `read_cache_max_chars` | 64 / 32000000 | 任务本地读取缓存上限 |
 | `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |

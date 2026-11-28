@@ -323,7 +323,7 @@ async def test_reasoning_effort_only_sent_to_supporting_profiles() -> None:
         ("claude-opus", 64_000),
         ("gemini-3-flash", 65_536),
         ("gpt-oss-120b", 32_768),
-        ("deepseek-flash", 65_536),
+        ("deepseek-flash", 393_216),
         ("z-ai/glm-5.3-flash", 65_536),
         ("llama-4", 32_768),
         ("gemma-4", 32_768),
@@ -337,11 +337,25 @@ def test_profile_for_honors_configured_output_budget(model_name: str, ceiling: i
     assert profile.effective_max_output_tokens <= ceiling
 
 
-def test_default_output_budget_remains_large() -> None:
-    assert Settings().max_output_tokens == 65_536
+def test_default_output_budget_and_model_ceilings() -> None:
+    assert Settings().max_output_tokens == 393_216
     glm = profile_for("z-ai/glm-5.3-flash", Settings())
     assert glm.effective_max_output_tokens == 65_536
+    deepseek = profile_for("deepseek-flash", Settings())
+    assert deepseek.effective_max_output_tokens == 393_216
     assert glm.default_effort == ""
+
+
+@pytest.mark.asyncio
+async def test_deepseek_request_uses_provider_output_ceiling() -> None:
+    client = ScriptedModelClient([ModelTurn(text="done", finish_reason="stop")])
+    settings = Settings()
+    profile = profile_for("deepseek-flash", settings)
+    gateway = ModelGateway(settings, profile, Observer(), client)
+
+    await gateway.call([], [], Budget(60))
+
+    assert client.calls[0]["max_tokens"] == 393_216
 
 
 @pytest.mark.asyncio
@@ -422,6 +436,40 @@ async def test_tool_choice_fallback_is_value_specific_and_keeps_effort() -> None
     assert captured[0]["tool_choice"] == "required"
     assert "tool_choice" not in captured[1]
     assert captured[2]["tool_choice"] == "none"
+    assert all(call["reasoning_effort"] == "max" for call in captured)
+
+
+@pytest.mark.asyncio
+async def test_thinking_mode_tool_choice_error_does_not_drop_effort() -> None:
+    class UnsupportedThinkingToolChoice(Exception):
+        status_code = 400
+
+    captured: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            captured.append(kwargs)
+            if len(captured) == 1:
+                raise UnsupportedThinkingToolChoice(
+                    "Thinking mode does not support this tool_choice"
+                )
+            return FakeStream([text_chunk("done", "stop")])
+
+    profile = ModelProfile(default_effort="max", supports_reasoning_effort=True)
+    gateway = ModelGateway(Settings(), profile, Observer(), Client())
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "read_file", "parameters": {"type": "object"}},
+        }
+    ]
+    await gateway.call([], tools, Budget(60), tool_choice="required")
+
+    assert captured[0]["tool_choice"] == "required"
+    assert "tool_choice" not in captured[1]
     assert all(call["reasoning_effort"] == "max" for call in captured)
 
 

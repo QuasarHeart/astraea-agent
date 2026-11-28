@@ -23,7 +23,7 @@
 |---|---|---|---|---|
 | Claude | 200,000 | ≤64,000 | UI/配置 | 显式前缀缓存 |
 | Gemini 3/4 | 1,048,576 | 65,536 | UI/配置 | 长上下文 |
-| DeepSeek | 1,048,576 | 65,536 | UI/配置 | 单轮输出上限 65,536 |
+| DeepSeek | 1,048,576 | 393,216 | UI/配置 | 使用 provider 输出上限 |
 | GLM | 1,048,576 | 65,536 | UI/配置 | 不再单独指定推理强度 |
 | GPT-OSS | 131,072 | 32,768 | UI/配置 | 不支持视觉 |
 | Llama / Gemma | 131,072 | 32,768 | UI/配置 | 默认不发送；UI 显式选择时由调用方覆盖能力标记 |
@@ -32,14 +32,14 @@
 
 推理强度不再由模型画像提供独立默认值。`settings.reasoning_effort` 是全局回退值；Requirements、Plan、Execute、Verify、Repair 分别由 `*_reasoning_effort` 覆盖，阶段值为空时继承全局。`Settings.effort_for_phase()` 在每次模型调用前解析当前阶段值，`ModelGateway.call()` 收到显式 `effort` 后写入本次请求。全局和阶段都为空时不发送参数，使用 provider 默认行为。harness-ui 可分别设置五个阶段并保存非敏感配置。
 
-所有模型画像统一遵守 `max_output_tokens` / `ASTRAEA_MAX_OUTPUT_TOKENS`，再与模型家族 ceiling 取最小值；默认输出预算保持 65,536，不因已知模型匹配而被绕过。`effective_max_output_tokens` 还会取 `min(max_output_tokens, max_context_tokens // 4)`，保证小/自定义画像也不会把输出预留撑爆。
+所有模型画像统一遵守 `max_output_tokens` / `ASTRAEA_MAX_OUTPUT_TOKENS`，再与模型家族 ceiling 和上下文输出预留限制取最小值；默认全局输出预算为 393,216。DeepSeek 画像使用 provider 的 393,216 上限和 0.5 上下文预留比例；其他模型仍保留各自较低 ceiling。
 
 ## 3. 参数降级与错误处理
 
 网关的错误处理是保守的（只认精确类名，不猜子串）：
 
 - 可重试：`APIConnectionError`、`APITimeoutError`、`RateLimitError`、`InternalServerError`、状态码 429/5xx、超时/连接错误、`IncompleteStream`；
-- 400 且文案含 `reasoning_effort`、`vision`、`tool_choice`、`temperature`、`cache_control` 等：逐项关掉对应参数后重试；`tool_choice` 按具体取值记录，拒绝 `required` 不会误禁用 `none`；
+- 400 参数不支持时按具体参数降级：`tool_choice` 按值记录；只有错误明确指向 reasoning/thinking 参数时才关闭 `reasoning_effort`，“Thinking mode does not support this tool_choice” 不会误关推理强度；
 - 隐藏推理同时受字符和耗时上限约束。默认 `reasoning_time_cap_sec=1800`、`reasoning_char_cap=360000`；计时从首次 reasoning chunk 开始，可见 content 会结束当前 episode，出现 tool call 后不再应用推理时间上限；触发上限时保留已生成的可见文本；
 - `structured_output_mode=auto` 时对可安全规范化的 tool Schema 发送 `strict: true`。可选字段变为 required + nullable；本地执行器在原始 Schema 校验前递归省略这些可选 `null`，避免 provider 合法参数被本地拒绝，必填 `null` 仍会被拒绝；含 `$ref`、`oneOf`、`allOf`、类型数组或开放式对象的 Schema 跳过 strict 并继续本地校验；provider 明确拒绝后记录审计事件并自动移除对应参数；`strict` 模式遇到不安全 Schema 会在调用前报错且不降级；`off` 模式只使用本地校验与修复；
 - 400 且文案含 context length / too long / overflow 等：收缩历史（保留前缀和完整交互组）后重试；
@@ -78,7 +78,7 @@ soft deadline  = hard deadline - reserve
 | `model_call_timeout_sec` | 2700 | 单次模型调用总超时 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
 | `reasoning_time_cap_sec` | 1800 | 首个可见输出/当前隐藏推理 episode 的耗时上限 |
-| `max_output_tokens` | 65,536 | 单轮输出预算，受模型 ceiling 限制 |
+| `max_output_tokens` | 393,216 | 全局单轮输出预算，DeepSeek 使用 provider 上限，其他模型受各自 ceiling 限制 |
 | `reasoning_char_cap` | 360,000 | 隐藏推理字符上限 |
 | `structured_output_mode` | auto | auto / strict / off |
 | `max_structured_repairs` | 2 | 结构化输出解析或校验失败后的最大修复次数 |
@@ -93,7 +93,7 @@ soft deadline  = hard deadline - reserve
 
 当前嵌套时间边界（A 方案）：任务总超时由 UI/任务信封决定；单次模型调用总超时 2700 秒；流 idle 超时 300 秒；首个可见输出/隐藏推理 episode 软上限 1800 秒；Planning 单阶段墙钟上限 1800 秒；Execute baseline deadline 1800 秒。持续 reasoning 会先触发 `reasoning_cap`，不会被误分类为 transport timeout。
 
-Planning、Execute 和 Verify 调用网关时设置 `retry_timeouts=false`：第一次传输超时返回 `finish_reason=transport_timeout`，由阶段循环注入明确的立即行动提示并设置 `tool_choice=required`（Verifier 为 `none`）；连续达到 `max_transport_timeouts=2` 后，Planning 使用最小状态兜底，Execute 整理已有结果，Verifier 标记 incomplete。其他瞬态错误仍由网关按原有策略重试。
+Planning、Execute 和 Verify 调用网关时设置 `retry_timeouts=false`：第一次传输超时返回 `finish_reason=transport_timeout`，由阶段循环注入明确的立即行动提示；阶段请求不再发送 `tool_choice=required`，Baseline 仍通过工具集和 Prompt 约束行动，Verifier 最终 verdict 轮次使用 `tool_choice=none`。连续达到 `max_transport_timeouts=2` 后，Planning 使用最小状态兜底，Execute 整理已有结果，Verifier 标记 incomplete。
 
 预算纪律：
 

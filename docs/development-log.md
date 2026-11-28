@@ -2,7 +2,7 @@
 
 - 更新日期：2026-11-28
 - 适用范围：`astraea-agent` 主执行、Planning、Verifier 与 `harness-ui` 本地运行
-- 核心约束：不通过降低 `reasoning_effort` 或缩小 `max_output_tokens` 解决问题；本地强模型测试保持 `max` 与 65,536 输出预算
+- 核心约束：不通过降低 `reasoning_effort` 或缩小 `max_output_tokens` 解决问题；本地强模型测试保持 `max` 与 393,216 全局输出预算
 
 ## 1. 问题一：重复读取同一文件
 
@@ -167,7 +167,7 @@ Planning 和主执行都采用相同策略：
 - [ ] reasoning cap 触发后已生成的可见文本不丢失。
 - [ ] 连续 reasoning/length 恢复最多 3 次。
 - [ ] 恢复不改变 `reasoning_effort=max`。
-- [ ] 输出预算保持 65,536。
+- [ ] 输出预算保持 393,216，DeepSeek 使用 provider 上限。
 - [ ] Verifier 连续超限归类为 incomplete，而不是产品 repair。
 - [ ] 无进展指纹不受模型调用次数影响。
 - [ ] Skill Review 仍为异步，不阻塞主执行。
@@ -459,3 +459,20 @@ Run `6921932a02cc` 使用 `deepseek-flash`。Execute 的一次请求在约 213.6
 36 万字符不是默认认知中的“安全最优值”，而是用于判断模型是否在 24 万字符附近仍能形成首个工具调用。继续提高上限可能同时增加无动作推理时间、token 成本和 provider 断流概率。
 
 下一轮继续观察首次动作延迟、reasoning cap 次数、有效交付率、成本与 `RemoteProtocolError`。当前 run 已按用户要求停止，新值从下一轮开始加载。
+
+## 13. 2026-11-28：DeepSeek 输出上限、移除强制工具选择与降级修复
+
+### 13.1 实验证据
+
+Run `96263d6c0f55` 中，`deepseek-flash` 在一次 Execute 请求里累计 183,765 reasoning chars 后返回 `finish_reason=length`，provider usage 为 `completion_tokens=65536`。此时 360,000 字符上限尚未触发，说明旧的 65,536 输出预算先耗尽了隐藏推理预算。
+
+同一 run 还出现 `Thinking mode does not support this tool_choice`。Gateway 正确移除了不支持的 `required`，但由于错误文本包含 `Thinking`，也误将 `reasoning_effort` 标记为不受支持。
+
+### 13.2 改动
+
+- 全局 `max_output_tokens`: 65,536 → 393,216；
+- DeepSeek 画像 ceiling 提升到 393,216，并允许使用 0.5 上下文输出预留比例，避免旧 1/4 规则把实际值压到 262,144；
+- Planning、Execute、Repair 不再发送 `tool_choice=required`；Verifier 最终 verdict 仍使用 `tool_choice=none`；
+- reasoning 参数降级改为精确匹配 `reasoning_effort`、thinking budget/config 等明确错误，不再因为普通 “Thinking mode” 文案误关推理强度；
+- 增加真实错误文本回归测试，确认只移除 `tool_choice`，保留 `reasoning_effort`；
+- 当前 run 已停止，下一轮加载新配置。

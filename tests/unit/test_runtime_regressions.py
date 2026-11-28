@@ -450,7 +450,7 @@ async def test_execute_loop_bounds_consecutive_output_recoveries(finish_reason: 
 
     assert "Consecutive" in summary
     assert len(client.calls) == 2
-    assert client.calls[1]["tool_choice"] == "required"
+    assert "tool_choice" not in client.calls[1]
     assert all(call["reasoning_effort"] == "max" for call in client.calls)
 
 

@@ -82,7 +82,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 - Baseline mode 有 1800 秒 wall-clock deadline；超时记录 `execute.baseline_timeout` 并结束 Execute，不继续无产物优化。
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。
 - 工具结果追加到 `state.archive`；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。
-- `length` / `max_tokens` / `reasoning_cap` 是有界恢复：注入 runtime notice，并在下一轮用 `tool_choice=required` 要求立即调用工具；连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
+- `length` / `max_tokens` / `reasoning_cap` 是有界恢复：注入 runtime notice，要求下一轮立即调用有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。
 - 第 35 个模型调用后，如果还没有任何交付物落盘，只发一次早期基线提醒。

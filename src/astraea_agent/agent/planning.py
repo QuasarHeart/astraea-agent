@@ -109,7 +109,6 @@ class PlanningAgent:
         wrote_state = False
         output_recoveries = 0
         read_rounds = 0
-        force_tool = False
         for _ in range(max_calls):
             if self._phase_transport_timeouts >= self.settings.max_transport_timeouts:
                 break
@@ -129,7 +128,6 @@ class PlanningAgent:
                         "requirements" if prompt_name == "contract" else "plan"
                     ),
                     cancel_event=self.context.transport.cancelled,
-                    tool_choice="required" if force_tool and tools else None,
                     retry_timeouts=False,
                 )
             except BudgetExceeded:
@@ -146,7 +144,6 @@ class PlanningAgent:
                 if self._phase_transport_timeouts >= self.settings.max_transport_timeouts:
                     break
                 messages.append({"role": "user", "content": _PLANNING_TIMEOUT_NOTICE})
-                force_tool = True
                 continue
             if turn.finish_reason in {"length", "max_tokens"}:
                 if turn.text:
@@ -170,7 +167,6 @@ class PlanningAgent:
                     }
                 )
                 self.observer.audit_event("planning.length_recovery")
-                force_tool = True
                 continue
             append_assistant_turn(messages, turn)
             if turn.text:
@@ -196,12 +192,10 @@ class PlanningAgent:
                     }
                 )
                 self.observer.audit_event("planning.reasoning_cap_recovery")
-                force_tool = True
                 continue
             if not turn.tool_calls:
                 break
             output_recoveries = 0
-            force_tool = False
             executable = turn.tool_calls[:MAX_TOOL_CALLS_PER_TURN]
             results = await execute_tool_calls(
                 executable, self.executor, self.context, self.registry
@@ -232,7 +226,6 @@ class PlanningAgent:
                     not wrote_state
                     and read_rounds >= self.settings.planning_read_rounds_before_force
                 ):
-                    force_tool = True
                     self.observer.audit_event(
                         "planning.read_round_without_state",
                         prompt=prompt_name,

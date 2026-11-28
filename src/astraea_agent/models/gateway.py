@@ -188,6 +188,22 @@ class ModelGateway:
         return any(marker in text for marker in markers)
 
     @staticmethod
+    def _is_reasoning_param_error(text: str) -> bool:
+        markers = (
+            "reasoning_effort",
+            "reasoning.effort",
+            "thinkingbudget",
+            "thinking_budget",
+            "thinkingconfig",
+            "thinking config",
+            "unsupported parameter: thinking",
+            "unsupported parameter: reasoning",
+            "thinking is not supported",
+            "reasoning is not supported",
+        )
+        return any(marker in text for marker in markers)
+
+    @staticmethod
     def _shrink_for_overflow(
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
@@ -395,7 +411,7 @@ class ModelGateway:
                             model=self.model,
                             error=str(exc)[:800],
                         )
-                    if any(marker in text for marker in ("reasoning", "thinking")):
+                    if self._is_reasoning_param_error(text):
                         self._no_reasoning_effort = True
                         handled = True
                     if "tool_choice" in text and tool_choice:

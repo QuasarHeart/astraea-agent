@@ -80,6 +80,7 @@ def test_default_reasoning_caps() -> None:
     settings = load_settings(Path(__file__).parents[2] / "config" / "default.toml")
     assert settings.reasoning_time_cap_sec == 1800
     assert settings.reasoning_char_cap == 360_000
+    assert settings.max_output_tokens == 393_216
     assert settings.max_transport_timeouts == 2
     assert settings.planning_phase_timeout_sec == 1800
     assert settings.planning_read_rounds_before_force == 2

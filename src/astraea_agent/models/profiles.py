@@ -19,11 +19,13 @@ class ModelProfile:
     supports_reasoning_effort: bool = False
     supports_vision: bool = True
     max_output_ceiling: int = 65_536
+    output_context_ratio: float = 0.25
 
     @property
     def effective_max_output_tokens(self) -> int:
         """Keep output reserve valid for deliberately small/custom context profiles."""
-        return min(max(1, self.max_output_tokens), max(1, self.max_context_tokens // 4))
+        context_limit = max(1, int(self.max_context_tokens * self.output_context_ratio))
+        return min(max(1, self.max_output_tokens), self.max_output_ceiling, context_limit)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -89,15 +91,17 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
         # Server-reported for deepseek-flash (DeepSeek-V4.1-Flash):
         # context_window=1048576, max_output_tokens=393216,
         # effort supported levels low/high/max; the caller supplies the level.
-        # Context is opened to the full window; output is capped at 65536
-        # per turn (well below the 393k ceiling) to bound cost/latency.
+        # Context is opened to the full window; output uses the provider's
+        # 393,216-token ceiling so long reasoning is not preempted by our old
+        # 65,536-token cap. Cost and latency are bounded by time/task budgets.
         return ModelProfile(
             max_context_tokens=1_048_576,
-            max_output_tokens=_output_budget(settings, 65_536),
+            max_output_tokens=_output_budget(settings, 393_216),
             default_effort=_resolve_effort(settings),
             supports_reasoning_effort=True,
             supports_vision=True,
-            max_output_ceiling=65_536,
+            max_output_ceiling=393_216,
+            output_context_ratio=0.5,
         )
     if "glm-5" in name or "glm" in name:
         # GLM-5.x on the NVIDIA endpoint exposes a 1M-token window; allow

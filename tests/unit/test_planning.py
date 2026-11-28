@@ -250,7 +250,7 @@ async def test_planning_timeout_forces_immediate_state_update() -> None:
 
     assert state.requirements
     assert state.plan
-    assert client.calls[1]["tool_choice"] == "required"
+    assert "tool_choice" not in client.calls[1]
     assert "Planning timeout" in client.calls[1]["messages"][-1]["content"]
 
 
