@@ -653,3 +653,7 @@ run `ff740563dc9d` 在 Requirements 首轮生成 42 个不同 index 的工具调
 - Requirements / Plan 增加“先读结果、下一轮再写状态”的运行时 barrier；每轮最多执行一个 `update_task_state`，防止模型在尚未看到文件内容时预先写入结论。
 - harness-ui 将流式状态改为 `generating N tool calls`，与真正的 `tool.call` 执行计数区分。
 - 增加并行参数默认值/降级、流式调用上限、MCP 工具裁剪和 Planning 状态写入 barrier 回归测试。
+
+### 23.3 并行读取语义修正
+
+上一版将 `parallel_tool_calls` 默认设为 false，属于过度修复：`read_file` 原本支持并行读取，实际并发由 `max_read_concurrency=6` 控制。现恢复默认 `parallel_tool_calls=true`，保留六路读并发；单轮总调用数仍受 20 限制，流式生成超过 20 个不同 index 仍提前熔断。新增六路读并发回归测试。

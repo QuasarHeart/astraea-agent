@@ -272,6 +272,65 @@ async def test_execute_tool_calls_preserves_order_for_parallel_reads() -> None:
 
 
 @pytest.mark.asyncio
+async def test_parallel_reads_are_bounded_to_six_concurrent_operations() -> None:
+    from astraea_agent.agent.loop_helpers import execute_tool_calls
+    from astraea_agent.tools import ToolExecutor
+    from astraea_agent.tools.registry import ToolDefinition, ToolRegistry
+
+    active = 0
+    max_active = 0
+
+    async def slow_read(arguments: dict[str, Any], context: ToolContext) -> tuple[str, dict]:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return "ok", {}
+
+    registry = ToolRegistry()
+    registry.register(
+        ToolDefinition(
+            "read_file",
+            "slow test read",
+            {"type": "object", "properties": {}},
+            slow_read,
+            "read",
+        )
+    )
+    transport = FakeTransport()
+    observer = Observer()
+    settings = Settings(max_read_concurrency=6)
+    state = TaskState(
+        session="s-read-cap",
+        workdir="/app",
+        instruction="t",
+        contract=TaskContract(goal="t"),
+    )
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=settings,
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+        read_semaphore=asyncio.Semaphore(6),
+    )
+    calls = [
+        ToolCall(id=f"r{index}", name="read_file", arguments={})
+        for index in range(12)
+    ]
+    results = await execute_tool_calls(
+        calls, ToolExecutor(registry, settings, observer), context, registry
+    )
+    assert all(result.ok for result in results)
+    assert max_active == 6
+
+
+@pytest.mark.asyncio
 async def test_run_generic_exception_returns_fallback_summary() -> None:
     from astraea_agent.agent.loop import AgentRunner
     from astraea_agent.contracts import TaskEnvelope

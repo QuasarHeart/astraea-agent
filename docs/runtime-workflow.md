@@ -82,7 +82,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 - Baseline 成功后，若存在未解决的 hard requirements，进入 **Feasibility mode**：运行时注入 pending/violated 约束提示，要求构建/复用 checker、运行、记录证据并更新 ledger；此时模型尝试无工具停止会被拦截。所有 hard requirements 变为 satisfied/inferred 且有有效 evidence 后才切 Optimize；`solver_loop_enabled=false` 可关闭该中间阶段。
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - 首次真实工件硬截止为 `first_artifact_timeout_sec=1800`（30 分钟）。截止前仍未通过 Baseline 差分门禁时，记录 `execute.first_artifact_timeout` 并结束 Execute；当前模型请求的 timeout 会被压缩到剩余截止时间，从而取消在途请求。旧 `execute_baseline_timeout_sec=1800` 保留为兼容外层边界，两者同值，运行时先检查首次工件截止。
-- 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。模型请求默认发送 `parallel_tool_calls=false`；流式生成超过 `max_stream_tool_calls=20` 时提前取消，不等待 provider 继续生成。
+- 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。模型请求默认允许并行工具调用，读操作由 `max_read_concurrency=6` 限制为最多 6 路同时执行；流式生成超过 `max_stream_tool_calls=20` 时提前取消，不等待 provider 继续生成。
 - 工具结果追加到 `state.archive`；单条结果超过约 12,000 字符时保存 head/tail 摘要，完整原文仍进入审计。视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。每个主执行工具轮次完成后保存 durable checkpoint。
 - `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 是有界恢复：注入 runtime notice，要求下一轮立即调用一个有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。

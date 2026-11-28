@@ -109,4 +109,4 @@ mcp_search → mcp_describe → 暂存 pending → 下一轮注册为 mcp__...
 
 - 工具结果统一带 `[tool failed]` 前缀（失败时）和 `[tool_metadata]` 段（成功时）。
 - 视觉块（`view_image`）先从 tool 消息里抽出来，等整批工具消息写完再以独立 user 消息追加。这样 `assistant(tool_calls) -> tool*` 的配对保持连续，严格 provider 不会抱怨。
-- 每个 assistant 轮次最多执行 20 个工具调用；被跳过的用失败回执补齐，保证不会出现“有 call 没 result”的断裂历史。请求默认关闭并行工具调用，流式生成超过 20 个不同 tool-call index 时提前返回 `tool_call_limit`，避免 provider 继续生成无法执行的大批次。
+- 每个 assistant 轮次最多执行 20 个工具调用；被跳过的用失败回执补齐，保证不会出现“有 call 没 result”的断裂历史。请求默认允许并行工具调用，读操作最多 6 路同时执行；流式生成超过 20 个不同 tool-call index 时提前返回 `tool_call_limit`，避免 provider 继续生成无法执行的大批次。

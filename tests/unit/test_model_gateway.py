@@ -39,11 +39,11 @@ async def test_streamed_tool_call_is_assembled() -> None:
 
 
 @pytest.mark.asyncio
-async def test_parallel_tool_calls_are_disabled_by_default() -> None:
+async def test_parallel_tool_calls_are_enabled_by_default() -> None:
     client = ScriptedModelClient([ModelTurn(text="done", finish_reason="stop")])
     gateway = ModelGateway(Settings(), ModelProfile(), Observer(), client)
     await gateway.call([], build_registry().schemas(), Budget(60))
-    assert client.calls[0]["parallel_tool_calls"] is False
+    assert client.calls[0]["parallel_tool_calls"] is True
 
 
 @pytest.mark.asyncio
@@ -59,7 +59,7 @@ async def test_parallel_tool_calls_parameter_falls_back_without_dropping_effort(
 
         async def create(self, **kwargs: Any) -> FakeStream:
             captured.append(kwargs)
-            if kwargs.get("parallel_tool_calls") is False:
+            if kwargs.get("parallel_tool_calls") is True:
                 raise UnsupportedParallelToolCalls(
                     "Unsupported parameter: parallel_tool_calls"
                 )
@@ -74,7 +74,7 @@ async def test_parallel_tool_calls_parameter_falls_back_without_dropping_effort(
         }
     ]
     await gateway.call([], tools, Budget(60), effort="high")
-    assert captured[0]["parallel_tool_calls"] is False
+    assert captured[0]["parallel_tool_calls"] is True
     assert "parallel_tool_calls" not in captured[1]
     assert all(call["reasoning_effort"] == "high" for call in captured)
 
