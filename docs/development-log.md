@@ -678,3 +678,17 @@ run `70f214acd59f` 把 `add_evidence` / `add_lesson` 误当成独立工具。根
 - `tool-system.md` 补全扁平 Schema、字段表和契约/证据/计划/计算/交付示例；修正 lesson 字段与 MCP 工具描述。
 - 根目录历史设计稿增加“非当前实现真值”提示，避免旧工具名继续误导。
 - 增加扁平 Schema、必填字段语义校验、未知工具纠正提示和端到端状态更新回归测试。
+
+## 25. 2026-11-28：开源发布准备与可移植性
+
+### 25.1 许可与仓库边界
+
+- `astraea-agent` 与 `astraea-harness-ui` 保持独立仓库，分别采用 Apache-2.0；Agent 正式提交入口不包含本地 UI 或 grader 导出代码。
+- `pyproject.toml` 增加 SPDX `license = "Apache-2.0"` 与 `license-files = ["LICENSE"]`，构建后端要求 setuptools 77+。
+- 两个仓库补充 LICENSE、顶层 README 和 Mermaid 架构图；架构图标签使用英文，说明文字保持中文。
+
+### 25.2 内容与可移植性检查
+
+- 扫描当前受控文件与全部历史 blob：没有真实凭据、超过 1 MiB 的历史 blob 或提交进版本的运行产物；测试中的密钥样式均为人工假值。
+- `astraea-harness-ui` 移除个人绝对路径；启动脚本支持 `ASTRAEA_UI_PYTHON`，沙箱子进程使用 UI server 的 `sys.executable` 所在环境。
+- 两个仓库扩展 `.gitignore`，排除 `.env*`、虚拟环境、artifacts、日志、SQLite/数据库和系统缓存；保留 `.env.example` 例外。

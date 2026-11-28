@@ -89,9 +89,9 @@ SQLite checkpoint 保存完整 `TaskState`（含 archive、evidence 和 delivery
 
 ### 5.5 本地 harness-ui 边界
 
-`harness-ui` 使用复制后的任务世界和宿主 conda 环境，不用硬链接，并过滤沙箱子进程中的凭据类环境变量。它仍运行在宿主用户权限下，不是安全隔离边界。
+`harness-ui` 使用复制后的任务世界和宿主 Python 环境，不用硬链接，并过滤沙箱子进程中的凭据类环境变量。它仍运行在宿主用户权限下，不是安全隔离边界。
 
-本地 `python3` 被强制指向 kaggle conda 环境，包集合可能比官方任务镜像更丰富；依赖环境事实的测试必须在干净镜像中复核。
+本地沙箱的 `python3` 使用 UI server 所在的 Python 环境，包集合可能比官方任务镜像更丰富；依赖环境事实的测试必须在干净镜像中复核。
 
 ## 6. 审计不等于行为保证
 

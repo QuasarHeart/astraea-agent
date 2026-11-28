@@ -1,4 +1,4 @@
-# 运行依赖锁定快照；由 conda kaggle 已安装环境生成。
+# 运行依赖锁定快照；由开发环境已安装依赖生成。
 annotated-types==0.8.0
 anyio==4.16.0
 attrs==26.1.0

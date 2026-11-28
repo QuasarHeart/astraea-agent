@@ -1,7 +1,7 @@
 # Astraea Harness 架构说明（主入口）
 
 - 版本：`v2.0`（持续维护）
-- 状态：与 `astraea-agent` 主线代码对齐（2026-11-27）
+- 状态：与 `astraea-agent` 主线代码对齐（2026-11-28）
 - 读者：接入、维护、评测 Astraea Harness 的工程师
 - 说明约定：本文件只给概述、边界和索引，具体模块设计在子文档中
 
@@ -23,22 +23,37 @@ Astraea Harness 是面向 PLE（Physical-Engineering's Last Exam）任务的工�
 
 ## 2. 总体结构
 
-```text
-PLE WebSocket / HTTP 接入
-        │
-        ▼
-Task Kernel（阶段机、预算、取消、收敛）
-        │
-        ├── Runtime Bootstrap（零模型轮次工作区勘察）
-        ├── Task State / Brief Store（任务本地状态、Markdown 投影）
-        ├── Context Builder / Prompt Composer（阶段提示、动态工具指南、压缩、溢出保护）
-        ├── Planning Agent（需求合同 + 计划）
-        ├── Agent Runner（主执行循环、门禁、收敛）
-        ├── Model Gateway（画像/预算、流式、结构化输出、降级、重试）
-        ├── Structured Output（共享 Schema、JSON 提取、校验、strictify）
-        ├── Tool Executor（schema 校验、权限、并发、回执）
-        ├── Verification Gate（确定性检查 + 独立模型审查）
-        └── Observability / Audit（元数据事件、脱敏审计）
+```mermaid
+flowchart TB
+    Entry["PLE WebSocket Entry"] --> Runner["AgentRunner"]
+    Runner --> Kernel["TaskKernel<br/>phases, budget, cancellation"]
+    Runner --> State["TaskState<br/>authoritative task state"]
+    Runner --> Planning["PlanningAgent<br/>requirements and plan"]
+    Runner --> Context["ContextBuilder<br/>policy, prompts, compaction"]
+    Context --> Gateway["ModelGateway<br/>profiles, streaming, structured outputs"]
+    Gateway --> Provider["OpenAI-compatible Provider"]
+
+    Runner --> Execute["Execute Loop"]
+    Execute --> Baseline["Baseline Gate<br/>real artifact delta"]
+    Baseline -->|"artifact accepted"| Feasibility["Feasibility<br/>Constraint Ledger and evidence"]
+    Feasibility -->|"hard constraints resolved"| Optimize["Optimize<br/>full execution tool set"]
+    Execute --> Tools["ToolExecutor<br/>schema, permissions, concurrency"]
+    Tools --> Transport["PLE Transport"]
+    Transport --> World["Task Environment"]
+
+    Runner --> Verify["Verification Gate<br/>deterministic + independent verifier"]
+    Verify -->|"needs repair"| Repair["Repair"]
+    Repair --> Verify
+    Verify -->|"passed"| Package["Package Preflight<br/>fresh file and constraint checks"]
+    Package -->|"pass"| Done["Done"]
+    Package -->|"blocked"| Aborted["ABORTED"]
+
+    State -.-> Checkpoint["SQLite Checkpoint"]
+    State -.-> Brief["Brief / Skill Projections"]
+    Verify -.-> Snapshots["Deliverable Snapshots"]
+    Runner -.-> Audit["Observer / Full Audit"]
+    Gateway -.-> Audit
+    Tools -.-> Audit
 ```
 
 依赖边界：
@@ -62,7 +77,7 @@ Task Kernel（阶段机、预算、取消、收敛）
 7. **学习异步化**：技能审查不阻塞主流程；失败只影响学习效果，不影响任务完成。
 8. **结构化输出分层**：provider 原生 strict / JSON Schema 与客户端解析、Schema 校验、有界修复同时存在；Auto 不支持时降级，Strict 不降级。
 9. **Prompt 与工具权限同源**：system prompt 由基础 policy、阶段指令和本轮真实工具动态生成；无工具审查和只读验证不注入写工具指南。
-10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command`，产生具体动作后才进入 Optimize mode；未产生 baseline 时受独立 wall-clock deadline 约束。
+10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command`，产生真实工件差分后才进入 Feasibility；全部 hard constraints 有证据满足后才进入 Optimize。未产生 baseline 时受独立 wall-clock deadline 约束。
 
 ## 4. 文档索引
 

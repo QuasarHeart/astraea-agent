@@ -9,4 +9,13 @@ dist/
 .coverage
 htmlcov/
 .env
+.env.*
+!.env.example
+.venv/
+venv/
+artifacts/
 runs/
+*.log
+*.sqlite
+*.db
+.DS_Store

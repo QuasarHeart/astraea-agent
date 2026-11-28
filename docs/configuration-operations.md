@@ -114,7 +114,7 @@ python -m compileall -q src
 git diff --check
 ```
 
-本机 kaggle 开发环境使用 `conda run -n kaggle ...` 执行上述检查。
+开发环境可使用任意 Python 3.12+ 环境执行上述检查。
 
 其中 `tests/architecture/test_prompt_surface.py` 是 prompt 与工具 schema 的护栏：改工具或改 prompt 必须同步更新 fixture，否则架构测试会失败。重生成 fixture 时用：
 
@@ -129,9 +129,9 @@ PYTHONPATH=src python tests/architecture/test_prompt_surface.py --render
 - `scripts/check_local.sh`：本地检查入口；
 - `scripts/diagnose_run.py`：对已有 run 目录做诊断（轮次/工具分布/缓存/截断/交付漂移）；
 - `scripts/audit_view.py`：浏览审计日志。
-- `../harness-ui/README.md`：无 Docker 的本地测试台、三栏 AI IDE 时间线和本地沙箱说明。
+- `../astraea-harness-ui/README.md`：独立的本地测试台、三栏 AI IDE 时间线和本地沙箱说明。
 
-本地沙箱会把 `python3` 指向 kaggle conda 环境，因此可能包含官方任务镜像没有的包（例如 `ifcopenshell`）。原始任务声称“工作区没有 BIM 库”时，本地行为不等于官方容器行为；涉及环境依赖的结论必须在干净任务镜像中复核。
+本地沙箱让 `python3` 使用 UI server 所在的 Python 环境，因此可能包含官方任务镜像没有的包。原始任务的环境声明与本地包探测冲突时，本地行为不等于官方容器行为；涉及环境依赖的结论必须在干净任务镜像中复核。
 
 ## 6. 变更节奏建议
 
