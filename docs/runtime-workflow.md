@@ -113,16 +113,18 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 
 打包阶段：
 
-- 对每个已注册交付物刷新大小、SHA-256 和解析 metadata；相对路径依次按 workdir、Bootstrap 可写根/挂载别名和文件树父目录解析为绝对路径；
-- 空文件、读取失败、解析失败会标记为 invalid；契约中声明但未注册的路径也会尝试解析并核验；
-- deterministic error、显式 `violated` 约束、验证 incomplete 或仍需 repair 都会形成 Package blocker；
+- 对每个已注册交付物刷新大小、SHA-256 和解析 metadata；相对路径按 workdir、Bootstrap 可写根/挂载别名和文件树父目录解析为绝对路径；
+- 契约 `deliverables` 只保存规范化路径，描述单独存放；模型可提交路径字符串或 `{path, description}`；
+- 交付物分为 graded artifacts 与 supporting files；只有 graded artifacts 和契约路径参与硬门禁；
+- Package 重新运行 `DeterministicVerifier` 与 `ContainerDeterministicGate`，使用 fresh normalized issues，不使用上一轮 stale errors；
+- deterministic error、显式 `violated` 约束、验证 incomplete 或模型仍需 repair 都会形成 Package blocker；
 - 任一 blocker 存在时记录 `package.preflight_failed` / `task.package_blocked`，阶段进入 `ABORTED`，不再进入 `FINALIZE` / `DONE`；无 blocker 才标记 packaged 并继续。
 
 最终摘要由 `_final_summary()` **程序化组装**（不是一次额外模型调用），内容包括：
 
 - 主执行结果；
 - 独立验证摘要；
-- 交付物清单（路径、状态、大小）；
+- 交付物清单仅列出 graded artifacts，supporting files 单独计数；
 - 未完全验证的约束。
 
 随后服务层通过 PLE 传输发送 `done(final_message)`。这条消息是评测协议的一部分，不是给人的交互式回复。

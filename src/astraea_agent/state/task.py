@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from ..contracts import Quantity, TaskEnvelope
+from ..deliverables import delivery_spec_parts, is_contract_delivery
 from .registries import (
     Calculation,
     Confidence,
@@ -323,6 +324,7 @@ def _normalize_state_update(
 class TaskContract:
     goal: str
     deliverables: list[str] = field(default_factory=list)
+    delivery_descriptions: dict[str, str] = field(default_factory=dict)
     hard_constraints: list[str] = field(default_factory=list)
     soft_objectives: list[str] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
@@ -365,6 +367,7 @@ class DeliveryItem:
     size: int | None = None
     sha256: str = ""
     note: str = ""
+    graded: bool = True
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -475,6 +478,12 @@ class TaskState:
         self.evidence[item.id] = item
         return item
 
+    def is_graded_delivery(self, path: str) -> bool:
+        return is_contract_delivery(path, self.contract, self.workdir)
+
+    def graded_deliveries(self) -> list[DeliveryItem]:
+        return [item for item in self.deliveries.values() if item.graded]
+
     def mark_delivery(
         self,
         path: str,
@@ -483,6 +492,7 @@ class TaskState:
         sha256: str = "",
         note: str = "",
         metadata: dict[str, Any] | None = None,
+        graded: bool | None = None,
     ) -> DeliveryItem:
         for evidence_item in self.evidence.values():
             if evidence_item.kind == "file" and evidence_item.source == path:
@@ -498,6 +508,7 @@ class TaskState:
             size=size,
             sha256=sha256,
             note=note,
+            graded=self.is_graded_delivery(path) if graded is None else graded,
             metadata=metadata or {},
         )
         self.deliveries[path] = item
@@ -694,7 +705,6 @@ class TaskState:
         contract = update.get("contract")
         if isinstance(contract, dict):
             for name in (
-                "deliverables",
                 "hard_constraints",
                 "soft_objectives",
                 "assumptions",
@@ -703,6 +713,21 @@ class TaskState:
                 values = contract.get(name)
                 if isinstance(values, list):
                     setattr(self.contract, name, [str(value) for value in values])
+            values = contract.get("deliverables")
+            if isinstance(values, list):
+                paths: list[str] = []
+                descriptions: dict[str, str] = {}
+                for value in values:
+                    path, description = delivery_spec_parts(value)
+                    if not path or path in paths:
+                        continue
+                    paths.append(path)
+                    if description:
+                        descriptions[path] = description
+                self.contract.deliverables = paths
+                self.contract.delivery_descriptions = descriptions
+                for delivery in self.deliveries.values():
+                    delivery.graded = self.is_graded_delivery(delivery.path)
 
         constraints = update.get("constraints")
         if isinstance(constraints, list):
@@ -1011,6 +1036,7 @@ class TaskState:
             "contract": {
                 "goal_preserved": bool(self.contract.goal),
                 "deliverables": list(self.contract.deliverables),
+                "delivery_descriptions": dict(self.contract.delivery_descriptions),
                 "hard_constraints": list(self.contract.hard_constraints),
                 "soft_objectives": self.contract.soft_objectives[-50:],
                 "assumptions": self.contract.assumptions[-50:],
@@ -1096,7 +1122,13 @@ class TaskState:
             "decisions": self.decisions[-20:],
             "open_questions": self.open_questions[-20:],
             "deliveries": [
-                {"path": item.path, "status": item.status, "size": item.size, "note": item.note}
+                {
+                    "path": item.path,
+                    "status": item.status,
+                    "size": item.size,
+                    "graded": item.graded,
+                    "note": item.note,
+                }
                 for item in list(self.deliveries.values())
             ],
         }
@@ -1182,7 +1214,7 @@ class TaskState:
                 "open_questions": self.open_questions[-20:],
             },
             "deliverables": [
-                {"path": item.path, "status": item.status, "size": item.size}
+                {"path": item.path, "status": item.status, "size": item.size, "graded": item.graded}
                 for item in list(self.deliveries.values())[-50:]
             ],
             "requirements": [

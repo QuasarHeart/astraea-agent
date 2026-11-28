@@ -839,11 +839,14 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
         "sha256": remote_hash,
         **artifact.tool_metadata(),
     }
+    existing = ctx.state.deliveries.get(path)
+    graded = existing.graded if existing is not None else ctx.state.is_graded_delivery(path)
     ctx.state.mark_delivery(
         path,
         size=remote_size,
         sha256=remote_hash,
         metadata=metadata,
+        graded=graded,
     )
     return metadata
 
@@ -1114,7 +1117,20 @@ STATE_SCHEMA = _object_schema(
                                 {
                                     "deliverables": {
                                         "type": "array",
-                                        "items": {"type": "string"},
+                                        "items": {
+                                            "oneOf": [
+                                                {"type": "string", "minLength": 1},
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "path": {"type": "string", "minLength": 1},
+                                                        "description": {"type": "string"},
+                                                    },
+                                                    "required": ["path"],
+                                                    "additionalProperties": False,
+                                                },
+                                            ]
+                                        },
                                         "maxItems": 20,
                                     },
                                     "hard_constraints": {

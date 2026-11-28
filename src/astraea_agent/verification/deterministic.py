@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
+from ..deliverables import delivery_spec_parts
 from ..parsing.units import unit_spec
 from ..state import TaskState
 
@@ -25,7 +26,7 @@ class ValidationIssue:
 class DeterministicVerifier:
     def run(self, state: TaskState) -> list[ValidationIssue]:
         issues: list[ValidationIssue] = []
-        if not state.deliveries:
+        if not state.graded_deliveries():
             requires_files = any(
                 path.startswith("/") or PurePosixPath(path).suffix
                 for path in state.contract.deliverables
@@ -38,7 +39,7 @@ class DeterministicVerifier:
                     "delivery_manifest",
                 )
             )
-        for delivery in state.deliveries.values():
+        for delivery in state.graded_deliveries():
             if delivery.status in {"missing", "invalid"}:
                 issues.append(
                     ValidationIssue(
@@ -170,6 +171,8 @@ def warn(code, msg, src=""):
     issues.append({"severity": "warning", "code": code, "message": msg, "source": src})
 # 1. existence / non-empty
 for path in deliverables:
+    if not os.path.isabs(path):
+        path = os.path.join(workdir, path)
     if not os.path.isfile(path):
         err("gate_missing", f"Deliverable missing: {path}", path)
         continue
@@ -343,7 +346,21 @@ class ContainerDeterministicGate:
         self.observer = observer
 
     async def check(self, state: TaskState, ctx: ToolContext) -> list[ValidationIssue]:
-        deliverables = sorted(state.deliveries.keys())
+        paths: set[str] = set()
+        for item in state.graded_deliveries():
+            try:
+                paths.add(ctx.path_policy.normalize(item.path))
+            except ValueError:
+                continue
+        for raw in state.contract.deliverables:
+            path, _ = delivery_spec_parts(raw)
+            if not path:
+                continue
+            try:
+                paths.add(ctx.path_policy.normalize(path))
+            except ValueError:
+                continue
+        deliverables = sorted(paths)
         if not deliverables:
             return []
         script = _CONTAINER_GATE_SCRIPT.replace("{WORKDIR!r}", repr(state.workdir)).replace(

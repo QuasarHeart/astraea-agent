@@ -17,8 +17,8 @@
 
 两层确定性检查在模型审查之前运行：
 
-1. `DeterministicVerifier`：在进程内检查已注册交付物是否存在、是不是空壳、交付状态是否合法等；
-2. `ContainerDeterministicGate`：在任务容器内跑物理检查脚本，覆盖存在性、非空、zip 结构、Excel 公式错误、IFC/DXF 头实体、schema 对齐、逐字 guard 等。
+1. `DeterministicVerifier`：在进程内检查 graded artifacts 是否存在、是不是空壳、交付状态是否合法等；supporting files 不产生硬错误；
+2. `ContainerDeterministicGate`：在任务容器内跑物理检查脚本，覆盖存在性、非空、zip 结构、Excel 公式错误、IFC/DXF 头实体、schema 对齐、逐字 guard 等；所有相对路径先按 `state.workdir` 归一化为绝对路径。
 
 检查结果统一成 `ValidationIssue(severity, ...)`。判定规则：
 
@@ -62,7 +62,7 @@ repair 不是重跑一遍任务，而是**针对验证指出的具体阻塞问�
 - 用工具回执或确定性检查验证修正生效；
 - 把修复、验证证据、剩余不确定性写回任务状态。
 
-主循环修完后会重新跑一次完整验证，最多 `max_repair_rounds=2` 轮。两轮还修不好时，plan 步骤标记 failed，任务仍按已有交付物进入打包和收尾——评测按实际交付物打分，不无限等待“完美”。
+主循环修完后会重新跑一次完整验证，最多 `max_repair_rounds=2` 轮。两轮还修不好时，plan 步骤标记 failed，任务仍按已有交付物进入打包和收尾——评测按实际交付物打分，不无限等待“完美”。Package 会重新执行确定性门禁，避免旧相对路径错误继续阻断最终交付。
 
 ## 5. 证据分类
 

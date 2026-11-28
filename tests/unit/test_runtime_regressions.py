@@ -30,6 +30,7 @@ from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
 from astraea_agent.tools import ToolContext
 from astraea_agent.tools.catalog import build_registry
+from astraea_agent.verification import ValidationIssue
 from tests.fakes import FakeStream, FakeTransport, ScriptedModelClient, text_chunk
 
 
@@ -828,7 +829,7 @@ async def test_package_blocks_empty_and_missing_contract_deliverables() -> None:
         mcp_servers=[],
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
-    runner.state.mark_delivery("/app/empty.md", size=0)
+    runner.state.mark_delivery("/app/empty.md", size=0, graded=True)
     runner.state.contract.deliverables = ["/app/missing.md"]
 
     blockers = await runner._package()
@@ -875,3 +876,66 @@ async def test_package_failure_aborts_instead_of_done(
 
     assert runner.kernel.phase == Phase.ABORTED
     assert "Package preflight failed" in summary
+
+
+@pytest.mark.asyncio
+async def test_package_normalizes_contract_description_and_ignores_supporting_files() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    transport.files["/app/submission/model.txt"] = b"model"
+    settings = Settings(checkpoint_enabled=False)
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, ScriptedModelClient([]))
+    envelope = TaskEnvelope(
+        session="s-package-normalized",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.apply_update(
+        {
+            "contract": {
+                "deliverables": ["submission/model.txt — final model artifact"]
+            }
+        }
+    )
+    runner.state.mark_delivery("/app/scripts/helper.py", status="missing", graded=False)
+
+    blockers = await runner._package()
+
+    assert blockers == []
+    assert runner.state.deliveries["/app/submission/model.txt"].graded is True
+    assert runner.state.deliveries["/app/submission/model.txt"].status == "packaged"
+    assert runner.state.deliveries["/app/scripts/helper.py"].status == "invalid"
+
+
+@pytest.mark.asyncio
+async def test_package_uses_fresh_checks_instead_of_stale_errors() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    transport.files["/app/report.md"] = b"report"
+    settings = Settings(checkpoint_enabled=False)
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, ScriptedModelClient([]))
+    envelope = TaskEnvelope(
+        session="s-package-fresh",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.md"]
+    runner.state.mark_delivery("/app/report.md", status="verified")
+    runner.last_issues = [
+        ValidationIssue("error", "stale_error", "old relative-path failure", "report.md")
+    ]
+
+    blockers = await runner._package()
+
+    assert blockers == []
+    assert all(issue.code != "stale_error" for issue in runner.last_issues)

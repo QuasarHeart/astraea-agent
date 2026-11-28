@@ -14,6 +14,7 @@ from ..audit import jsonable
 from ..config import Settings
 from ..context import ContextBudgetExceeded, ContextBuilder, load_prompt
 from ..contracts import TaskEnvelope, ToolCall, ToolResult
+from ..deliverables import delivery_path_candidates, delivery_spec_parts
 from ..mcp import MCPClient
 from ..models import ModelGateway, profile_for
 from ..observability import Observer
@@ -396,39 +397,12 @@ class AgentRunner:
         return True, ""
 
     def _delivery_path_candidates(self, path: str) -> list[str]:
-        candidates: list[str] = []
-
-        def add(raw: str) -> None:
-            try:
-                normalized = self.tool_context.path_policy.normalize(raw)
-            except ValueError:
-                return
-            if normalized not in candidates:
-                candidates.append(normalized)
-
-        add(path)
-        if path.startswith("/"):
-            return candidates
-        roots = [self.state.workdir]
-        if self.snapshot is not None:
-            roots.extend(
-                [
-                    self.snapshot.real_workdir,
-                    *self.snapshot.writable_roots,
-                    *self.snapshot.mount_aliases.keys(),
-                    *self.snapshot.mount_aliases.values(),
-                ]
-            )
-        for root in roots:
-            add(str(PurePosixPath(root) / path))
-        parents: set[str] = set()
-        for line in getattr(self.snapshot, "tree_lines", []) or []:
-            source = str(line).split("\t", 1)[0]
-            if source.startswith("/"):
-                parents.add(str(PurePosixPath(source).parent))
-        for parent in sorted(parents, key=lambda item: item.count("/"), reverse=True)[:64]:
-            add(str(PurePosixPath(parent) / path))
-        return candidates
+        return delivery_path_candidates(
+            path,
+            workdir=self.state.workdir,
+            snapshot=self.snapshot,
+            normalize=self.tool_context.path_policy.normalize,
+        )
 
     async def _resolve_delivery(self, path: str) -> tuple[str, dict[str, Any]] | None:
         for candidate in self._delivery_path_candidates(path):
@@ -885,6 +859,12 @@ class AgentRunner:
         def validate_resolved(path: str, metadata: dict[str, Any]) -> bool:
             current = self.state.deliveries[path]
             artifact = metadata.get("artifact") or {}
+            current.size = metadata["size"]
+            current.sha256 = metadata["sha256"]
+            current.metadata = metadata
+            if not current.graded:
+                current.status = "packaged" if current.size > 0 else "written"
+                return True
             if int(metadata.get("size") or 0) <= 0:
                 current.status = "invalid"
                 invalid.append(path)
@@ -896,9 +876,6 @@ class AgentRunner:
                 block(f"Deliverable parse failed: {path}")
                 return False
             current.status = "packaged"
-            current.size = metadata["size"]
-            current.sha256 = metadata["sha256"]
-            current.metadata = metadata
             return True
 
         for path, item in tuple(self.state.deliveries.items()):
@@ -906,19 +883,22 @@ class AgentRunner:
             if resolved is None:
                 item.status = "invalid"
                 invalid.append(path)
-                block(f"Unavailable deliverable: {path}")
+                if item.graded:
+                    block(f"Unavailable deliverable: {path}")
                 continue
             resolved_path, metadata = resolved
             if resolved_path != path:
                 self.state.deliveries.pop(path, None)
             validate_resolved(resolved_path, metadata)
 
-        for declared in self.state.contract.deliverables:
+        for raw in self.state.contract.deliverables:
+            declared, _ = delivery_spec_parts(raw)
             if not (declared.startswith("/") or PurePosixPath(declared).suffix):
                 continue
             candidates = self._delivery_path_candidates(declared)
             if any(
                 candidate in self.state.deliveries
+                and self.state.deliveries[candidate].graded
                 and self.state.deliveries[candidate].status not in {"missing", "invalid"}
                 for candidate in candidates
             ):
@@ -928,9 +908,13 @@ class AgentRunner:
                 block(f"Missing contract deliverable: {declared}")
                 continue
             resolved_path, metadata = resolved
+            self.state.deliveries[resolved_path].graded = True
             validate_resolved(resolved_path, metadata)
 
-        for issue in DeterministicVerifier().run(self.state):
+        state_issues = DeterministicVerifier().run(self.state)
+        container_issues = await self._gate.check(self.state, self.tool_context)
+        self.last_issues = [*state_issues, *container_issues]
+        for issue in self.last_issues:
             if issue.severity == "error":
                 block(f"{issue.code}: {issue.message}")
         for constraint in self.state.constraints.values():
@@ -938,8 +922,8 @@ class AgentRunner:
                 block(f"Violated constraint: {constraint.text}")
         if self.verification_incomplete:
             block("Independent verification incomplete")
-        if self._needs_repair():
-            block("Verification still requires repair")
+        if self.model_needs_repair:
+            block("Independent verification still requires repair")
 
         self.state.add_evidence(
             "derived",
@@ -968,12 +952,16 @@ class AgentRunner:
         if self.state.verifier_summary:
             lines.extend(["## Independent verification", self.state.verifier_summary.strip(), ""])
         lines.append("## Deliveries")
-        if self.state.deliveries:
-            for item in self.state.deliveries.values():
+        graded = self.state.graded_deliveries()
+        if graded:
+            for item in graded:
                 size = f"{item.size} bytes" if item.size is not None else "unknown size"
                 lines.append(f"- `{item.path}`: {item.status}, {size}")
+            supporting = len(self.state.deliveries) - len(graded)
+            if supporting:
+                lines.append(f"- {supporting} supporting files tracked separately")
         else:
-            lines.append("- No deliveries registered")
+            lines.append("- No graded deliveries registered")
         unresolved = [
             item.text for item in self.state.constraints.values() if item.status != "satisfied"
         ]

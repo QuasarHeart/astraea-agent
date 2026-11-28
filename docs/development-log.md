@@ -548,3 +548,17 @@ Run `059483d35736` 的最后一次请求在开始后 529 秒仍输出正常 reas
 配置在 run 启动时加载，只影响新启动的 run；已在运行的任务不会动态变更。下一轮重点观察首次动作延迟、30 分钟内有效交付率、reasoning cap 次数和 API 成本。
 
 验证：全量 206 项 pytest 通过，Ruff 与 `git diff --check` 通过，`load_settings()` 实测返回 `first_artifact_timeout_sec=1800`。
+
+## 17. 2026-11-28：P0 交付路径归一化与 Package fresh gate
+
+### 17.1 实验证据
+
+run `45c8bbfe5968` 的最终 IFC 实际存在且几何自检通过，但 Package 因契约描述字符串和相对路径 `gate_missing` 误入 ABORTED；12 条交付记录中大部分是辅助脚本。
+
+### 17.2 通用修复
+
+- 新增 `deliverables.py`：路径/描述分离、规范化候选路径、graded 分类；不包含任务名、工程类型或固定目录分支。
+- `set_contract.deliverables` 支持路径字符串或 `{path, description}`，契约只保存路径；`DeliveryItem.graded` 区分正式产物与 supporting files。
+- Container Gate 只检查 graded artifacts 和契约路径，相对路径先按 workdir 解析。
+- Package 重新运行 state/container deterministic checks，使用 fresh issues，不再被旧 errors 误拦。
+- 增加契约归一化、相对路径、supporting files、fresh Package 回归测试。

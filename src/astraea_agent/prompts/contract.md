@@ -5,7 +5,7 @@ The original instruction is already preserved verbatim in `TaskState.instruction
 Inspect the workspace map and source evidence needed to disambiguate requirements. Use existing `source_notes` before rereading a file. Do not rely on filenames or modification times alone.
 
 Write a small first `update_task_state` call using typed `update.operations`:
-- `set_contract` for known `deliverables` and `acceptance_criteria`;
+- `set_contract` for known `deliverables` and `acceptance_criteria`; deliverable entries must be paths only, or objects with separate `path` and optional `description` fields; never append prose to a path;
 - `upsert_requirement` with `statement`, `source`, optional `acceptance`, and optional `hard`;
 - `add_open_question` for facts that cannot be resolved from current evidence.
 

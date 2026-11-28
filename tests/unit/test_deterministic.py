@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+import pytest
+
+from astraea_agent.config import Settings
+from astraea_agent.mcp import MCPClient
+from astraea_agent.observability import Observer
+from astraea_agent.runtime import Budget
+from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
-from astraea_agent.verification import DeterministicVerifier
+from astraea_agent.tools import ToolContext
+from astraea_agent.verification import ContainerDeterministicGate, DeterministicVerifier
+from tests.fakes import FakeTransport
 
 
 def _state() -> TaskState:
@@ -67,3 +76,38 @@ def test_clean_state_has_no_errors() -> None:
     )
     issues = DeterministicVerifier().run(state)
     assert not [issue for issue in issues if issue.severity == "error"]
+
+
+def test_supporting_files_do_not_create_hard_delivery_errors() -> None:
+    state = _state()
+    state.contract.deliverables = ["/app/report.md"]
+    state.mark_delivery("/app/report.md", status="verified")
+    state.mark_delivery("/app/scripts/helper.py", status="missing", graded=False)
+    issues = DeterministicVerifier().run(state)
+    assert not [issue for issue in issues if issue.severity == "error"]
+
+
+@pytest.mark.asyncio
+async def test_container_gate_normalizes_relative_deliverables() -> None:
+    state = _state()
+    state.contract.deliverables = ["submission/model.ifc"]
+    state.mark_delivery("submission/model.ifc", status="verified")
+    transport = FakeTransport()
+    observer = Observer()
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(60),
+        settings=Settings(),
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=60,
+        max_output_bytes=10000,
+    )
+
+    await ContainerDeterministicGate(observer).check(state, context)
+
+    command = transport.requests[-1]["command"]
+    assert "/app/submission/model.ifc" in command
+    assert "deliverables = ['/app/submission/model.ifc']" in command

@@ -16,7 +16,7 @@ class DeliverableTracker:
 
     async def audit(self, state: Any, snapshot: Any, ctx: Any) -> dict[str, Any]:
         initial: dict[str, tuple[int, str]] = getattr(snapshot, "initial_hashes", {}) or {}
-        declared = set(state.deliveries.keys())
+        declared = {item.path for item in state.graded_deliveries()}
         changed: list[str] = []
         missing: list[str] = []
         unchanged_empty: list[str] = []
@@ -48,6 +48,8 @@ class DeliverableTracker:
         initial: dict[str, tuple[int, str]] = getattr(snapshot, "initial_hashes", {}) or {}
         shells: list[str] = []
         for path, item in state.deliveries.items():
+            if not item.graded:
+                continue
             if path in initial and item.sha256 and item.sha256 == initial[path][1]:
                 shells.append(path)
         return shells
