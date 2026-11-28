@@ -197,6 +197,73 @@ async def test_planning_defers_state_update_until_after_inspection_results() -> 
 
 
 @pytest.mark.asyncio
+async def test_planning_executes_salvaged_prefix_after_stream_cap() -> None:
+    transport = FakeTransport()
+    observer = Observer()
+    settings = Settings(max_stream_tool_calls=20)
+    state = TaskState(
+        session="s-stream-cap",
+        workdir="/app",
+        instruction="完成工程报告",
+        contract=TaskContract(goal="完成工程报告"),
+    )
+    read_calls = [
+        ToolCall(id=f"read-{index}", name="read_file", arguments={"path": "/app/input.txt"})
+        for index in range(21)
+    ]
+    client = ScriptedModelClient(
+        [
+            ModelTurn(tool_calls=read_calls, finish_reason="tool_calls"),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="state-after-reads",
+                        name="update_task_state",
+                        arguments={
+                            "update": {
+                                "operations": [
+                                    {"op": "set_contract", "deliverables": ["report.md"]},
+                                    {
+                                        "op": "upsert_requirement",
+                                        "statement": "提交工程报告",
+                                        "source": "task_instruction",
+                                    },
+                                ]
+                            }
+                        },
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(600),
+        settings=settings,
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=600,
+        max_output_bytes=100_000,
+    )
+
+    async def usage(_: ModelTurn) -> None:
+        return None
+
+    planner = PlanningAgent(state, gateway, build_registry(), context, settings, observer, usage)
+    await planner.build_contract()
+    assert len(client.calls) == 2
+    assert sum(
+        event.name == "tool.started" and event.data.get("tool") == "read_file"
+        for event in observer.events()
+    ) == 20
+    assert state.contract.deliverables == ["report.md"]
+
+
+@pytest.mark.asyncio
 async def test_planning_gate_retries_then_falls_back_when_state_never_written() -> None:
     transport = FakeTransport()
     observer = Observer()
