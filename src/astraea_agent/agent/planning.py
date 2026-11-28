@@ -388,9 +388,10 @@ class PlanningAgent:
             _, messages = await self._run(
                 "planning",
                 "Reminder: no real plan milestones have been registered via update_task_state yet. "
-                "Call update_task_state with upsert_plan operations. Each milestone needs "
-                "only title, verification, and optional id/status. Inspect the previous tool "
-                "result before rereading evidence.",
+                "Call update_task_state with a flat operations array containing "
+                "upsert_plan operations. Each milestone needs only title, verification, "
+                "and optional id/status. Inspect the previous tool result before rereading "
+                "evidence.",
                 messages=messages,
                 phase_deadline=phase_deadline,
             )

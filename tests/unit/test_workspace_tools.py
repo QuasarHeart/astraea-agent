@@ -313,24 +313,33 @@ def test_strict_and_canonical_read_schemas_share_optional_semantics() -> None:
     validate_structured(normalized, READ_SCHEMA)
 
 
-def test_state_schema_uses_small_typed_operations() -> None:
+def test_state_schema_uses_flat_operations() -> None:
     assert strictify_tool_schema(STATE_SCHEMA) is None
-    update_schema = STATE_SCHEMA["properties"]["update"]
-    assert set(update_schema["properties"]) == {"operations"}
-    operations = update_schema["properties"]["operations"]
+    assert set(STATE_SCHEMA["properties"]) == {"operations"}
+    operations = STATE_SCHEMA["properties"]["operations"]
     assert operations["maxItems"] == 8
-    variants = operations["items"]["oneOf"]
-    requirement = next(
-        item for item in variants if item["properties"]["op"]["const"] == "upsert_requirement"
-    )
-    assert set(requirement["properties"]) == {
-        "op",
-        "id",
-        "statement",
-        "source",
-        "acceptance",
-        "hard",
+    item = operations["items"]
+    assert "oneOf" not in item
+    assert item["required"] == ["op"]
+    assert item["additionalProperties"] is False
+    assert set(item["properties"]["op"]["enum"]) == {
+        "set_goal",
+        "set_contract",
+        "upsert_requirement",
+        "set_requirement_status",
+        "upsert_plan",
+        "add_constraint",
+        "add_evidence",
+        "add_standard",
+        "add_calculation",
+        "add_decision",
+        "add_open_question",
+        "add_lesson",
+        "register_delivery",
     }
+    assert {"op", "statement", "source", "acceptance", "hard"} <= set(
+        item["properties"]
+    )
 
 
 def test_optional_null_normalization_recurses_into_nested_objects() -> None:
@@ -444,14 +453,14 @@ async def test_tool_schema_error_returns_structured_metadata() -> None:
     ctx = _context()
     executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
     result = await executor.execute(
-        ToolCall(id="bad-state", name="update_task_state", arguments={"update": {"bogus": True}}),
+        ToolCall(id="bad-state", name="update_task_state", arguments={"bogus": True}),
         ctx,
     )
 
     assert result.ok is False
     assert "INVALID_TOOL_ARGUMENTS" in result.content
     assert result.metadata["error_category"] == "SCHEMA_VALIDATION"
-    assert result.metadata["schema_path"] == "update"
+    assert result.metadata["schema_path"] == "<root>"
     assert result.metadata["retryable"] is True
 
 
@@ -464,22 +473,20 @@ async def test_update_task_state_uses_small_canonical_patch() -> None:
             id="canonical-state",
             name="update_task_state",
             arguments={
-                "update": {
-                    "operations": [
-                        {"op": "set_goal", "goal": "Produce a verified engineering report"},
-                        {"op": "add_constraint", "text": "Keep outside wetland buffer"},
-                        {
-                            "op": "upsert_requirement",
-                            "statement": "Submit engineering report",
-                            "source": "task_instruction",
-                            "acceptance": "Report exists and parses",
-                            "hard": True,
-                        },
-                        {"op": "set_contract", "deliverables": ["/app/report.md"]},
-                        {"op": "register_delivery", "path": "/app/report.md"},
-                        {"op": "add_open_question", "text": "Confirm survey datum"},
-                    ]
-                }
+                "operations": [
+                    {"op": "set_goal", "goal": "Produce a verified engineering report"},
+                    {"op": "add_constraint", "text": "Keep outside wetland buffer"},
+                    {
+                        "op": "upsert_requirement",
+                        "statement": "Submit engineering report",
+                        "source": "task_instruction",
+                        "acceptance": "Report exists and parses",
+                        "hard": True,
+                    },
+                    {"op": "set_contract", "deliverables": ["/app/report.md"]},
+                    {"op": "register_delivery", "path": "/app/report.md"},
+                    {"op": "add_open_question", "text": "Confirm survey datum"},
+                ]
             },
         ),
         ctx,
@@ -498,6 +505,40 @@ async def test_update_task_state_uses_small_canonical_patch() -> None:
     assert "/app/report.md" in ctx.state.deliveries
     assert ctx.state.open_questions == ["Confirm survey datum"]
     assert result.metadata["payload_chars"] > 0
+
+
+@pytest.mark.asyncio
+async def test_flat_state_operation_validates_required_fields() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    result = await executor.execute(
+        ToolCall(
+            id="missing-summary",
+            name="update_task_state",
+            arguments={"operations": [{"op": "add_evidence", "source": "file.md"}]},
+        ),
+        ctx,
+    )
+    assert result.ok is False
+    assert result.metadata["error_category"] == "SEMANTIC_VALIDATION"
+    assert result.metadata["schema_path"] == "operations[0].summary"
+
+
+@pytest.mark.asyncio
+async def test_unknown_state_operation_tool_gets_correction_hint() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+    result = await executor.execute(
+        ToolCall(
+            id="wrong-tool",
+            name="add_lesson",
+            arguments={"trigger": "x", "fix": "y"},
+        ),
+        ctx,
+    )
+    assert result.ok is False
+    assert "update_task_state" in result.content
+    assert '"op":"add_lesson"' in result.content
 
 
 @pytest.mark.asyncio

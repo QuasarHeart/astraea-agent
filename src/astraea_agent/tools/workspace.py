@@ -903,22 +903,57 @@ async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict
 def _state_update_from_operations(update: dict[str, Any]) -> dict[str, Any]:
     if "operations" not in update:
         # Direct callers may still use the legacy flat shape. The model-facing
-        # schema exposes only typed operations.
+        # schema exposes only the flat operations array.
         return update
     operations = update.get("operations")
     if not isinstance(operations, list):
         raise StructuredOutputError(
-            "SEMANTIC_VALIDATION", "update.operations must be an array", "update.operations"
+            "SEMANTIC_VALIDATION", "operations must be an array", "operations"
         )
     flat: dict[str, Any] = {}
     contract: dict[str, Any] = {}
-    for operation in operations:
+    for index, operation in enumerate(operations):
         if not isinstance(operation, dict):
-            continue
+            raise StructuredOutputError(
+                "SEMANTIC_VALIDATION",
+                "Each operation must be an object",
+                f"operations[{index}]",
+            )
         kind = str(operation.get("op", ""))
         data = {key: value for key, value in operation.items() if key != "op" and value is not None}
+        if kind not in _STATE_REQUIRED_FIELDS:
+            raise StructuredOutputError(
+                "SEMANTIC_VALIDATION",
+                f"Unknown task-state operation: {kind or '<missing>'}",
+                f"operations[{index}].op",
+            )
+        for field in _STATE_REQUIRED_FIELDS[kind]:
+            if field not in data:
+                raise StructuredOutputError(
+                    "SEMANTIC_VALIDATION",
+                    f"Operation {kind} requires field {field}",
+                    f"operations[{index}].{field}",
+                )
+        for field in _STATE_NONEMPTY_FIELDS.get(kind, ()):
+            if data.get(field) == "":
+                raise StructuredOutputError(
+                    "SEMANTIC_VALIDATION",
+                    f"Operation {kind} requires a non-empty {field}",
+                    f"operations[{index}].{field}",
+                )
+        allowed_statuses = _STATE_STATUS_ENUMS.get(kind)
+        if (
+            allowed_statuses is not None
+            and "status" in data
+            and data["status"] not in allowed_statuses
+        ):
+            raise StructuredOutputError(
+                "SEMANTIC_VALIDATION",
+                f"Operation {kind} has invalid status {data.get('status')!r}",
+                f"operations[{index}].status",
+            )
         if kind == "set_goal":
-            flat["goal"] = data.get("goal")
+            flat["goal"] = data["goal"]
         elif kind == "set_contract":
             contract.update(data)
         elif kind == "upsert_requirement":
@@ -936,26 +971,24 @@ def _state_update_from_operations(update: dict[str, Any]) -> dict[str, Any]:
         elif kind == "add_calculation":
             flat.setdefault("calculations", []).append(data)
         elif kind == "add_decision":
-            flat.setdefault("decisions", []).append(data.get("text", ""))
+            flat.setdefault("decisions", []).append(data["text"])
         elif kind == "add_open_question":
-            flat.setdefault("open_questions", []).append(data.get("text", ""))
+            flat.setdefault("open_questions", []).append(data["text"])
         elif kind == "add_lesson":
             flat.setdefault("lessons", []).append(data)
         elif kind == "register_delivery":
             flat.setdefault("deliveries", []).append(data)
-        else:
-            raise StructuredOutputError(
-                "SEMANTIC_VALIDATION",
-                f"Unknown task-state operation: {kind or '<missing>'}",
-                "update.operations",
-            )
     if contract:
         flat["contract"] = contract
     return flat
 
 
 async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
-    update = args.get("update")
+    update: Any
+    if "operations" in args:
+        update = {"operations": args["operations"]}
+    else:
+        update = args.get("update")
     if isinstance(update, str):
         # Some models double-encode the payload as a JSON string; accept it
         # when it parses to an object, then let normal validation proceed.
@@ -969,7 +1002,7 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
             ) from exc
     if not isinstance(update, dict):
         raise ValueError("update must be an object")
-    payload_chars = len(json.dumps(update, ensure_ascii=False, separators=(",", ":")))
+    payload_chars = len(json.dumps(args, ensure_ascii=False, separators=(",", ":")))
     if payload_chars > ctx.settings.max_state_payload_chars:
         raise StructuredOutputError(
             "PAYLOAD_TOO_LARGE",
@@ -977,7 +1010,7 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
                 f"State update is {payload_chars} chars; limit is "
                 f"{ctx.settings.max_state_payload_chars}. Split it into smaller updates."
             ),
-            "update",
+            "operations",
         )
     state_update = _state_update_from_operations(update)
     report = ctx.state.apply_update(state_update)
@@ -1009,8 +1042,8 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
     if not report.get("applied_anything"):
         content = (
             "Task state unchanged: no recognized fields contained persistable data. "
-            "Use typed update.operations such as upsert_requirement, upsert_plan, "
-            "set_contract, add_open_question, or register_delivery."
+            "Use a flat operations array with ops such as upsert_requirement, "
+            "upsert_plan, set_contract, add_open_question, or register_delivery."
         )
         if ignored:
             content += "; ignored invalid/incomplete records: " + ", ".join(
@@ -1081,201 +1114,111 @@ COMMAND_SCHEMA = _object_schema(
     },
     ["command"],
 )
-def _state_operation(
-    name: str, properties: dict[str, Any], required: tuple[str, ...] = ()
-) -> dict[str, Any]:
-    return {
-        "type": "object",
-        "properties": {"op": {"const": name},
-            **properties,
-        },
-        "required": ["op", *required],
-        "additionalProperties": False,
-    }
+_STATE_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
+    "set_goal": ("goal",),
+    "set_contract": (),
+    "upsert_requirement": ("statement",),
+    "set_requirement_status": ("id", "status"),
+    "upsert_plan": ("title",),
+    "add_constraint": ("text",),
+    "add_evidence": ("source", "summary"),
+    "add_standard": ("code",),
+    "add_calculation": ("formula", "value", "unit", "dimension"),
+    "add_decision": ("text",),
+    "add_open_question": ("text",),
+    "add_lesson": ("fix",),
+    "register_delivery": ("path",),
+}
+_STATE_NONEMPTY_FIELDS: dict[str, tuple[str, ...]] = {
+    "set_goal": ("goal",),
+    "upsert_requirement": ("statement",),
+    "set_requirement_status": ("id",),
+    "upsert_plan": ("title",),
+    "add_constraint": ("text",),
+    "add_decision": ("text",),
+    "add_open_question": ("text",),
+    "add_lesson": ("fix",),
+}
+_STATE_STATUS_ENUMS: dict[str, set[str]] = {
+    "set_requirement_status": {"unknown", "satisfied", "violated", "inferred"},
+    "upsert_plan": {"pending", "running", "done", "failed", "skipped"},
+}
 
+_STATE_OPERATION_FIELDS: dict[str, dict[str, Any]] = {
+    "goal": {"type": "string", "minLength": 1},
+    "deliverables": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+            "oneOf": [
+                {"type": "string", "minLength": 1},
+                {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "minLength": 1},
+                        "description": {"type": "string"},
+                    },
+                    "required": ["path"],
+                    "additionalProperties": False,
+                },
+            ]
+        },
+    },
+    "hard_constraints": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+    "soft_objectives": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+    "assumptions": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+    "acceptance_criteria": {
+        "type": "array", "items": {"type": "string"}, "maxItems": 20
+    },
+    "id": {"type": "string"},
+    "statement": {"type": "string", "minLength": 1},
+    "source": {"type": "string"},
+    "acceptance": {"type": "string"},
+    "hard": {"type": "boolean"},
+    "status": {"type": "string"},
+    "evidence_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+    "note": {"type": "string"},
+    "title": {"type": "string"},
+    "verification": {"type": "string"},
+    "text": {"type": "string", "minLength": 1},
+    "summary": {"type": "string"},
+    "code": {"type": "string"},
+    "clause": {"type": "string"},
+    "formula": {"type": "string"},
+    "value": {"type": "number"},
+    "unit": {"type": "string"},
+    "dimension": {
+        "type": "array",
+        "items": {"type": "integer"},
+        "minItems": 7,
+        "maxItems": 7,
+    },
+    "trigger": {"type": "string"},
+    "fix": {"type": "string", "minLength": 1},
+    "validation": {"type": "string"},
+    "path": {"type": "string"},
+}
 
 STATE_SCHEMA = _object_schema(
     {
-        "update": {
-            "type": "object",
+        "operations": {
+            "type": "array",
+            "maxItems": 8,
             "description": (
-                "Persist task state as a small list of typed operations. Each operation "
-                "contains only the fields needed for that action. Do not include file "
-                "contents or secrets."
+                "Flat task-state operations. There are no standalone add_evidence, "
+                "add_lesson, set_contract, or upsert_requirement tools; each is an "
+                "operation in this array. Include only fields used by the selected op."
             ),
-            "properties": {
-                "operations": {
-                    "type": "array",
-                    "maxItems": 8,
-                    "items": {
-                        "oneOf": [
-                            _state_operation(
-                                "set_goal",
-                                {"goal": {"type": "string", "minLength": 1}},
-                                ("goal",),
-                            ),
-                            _state_operation(
-                                "set_contract",
-                                {
-                                    "deliverables": {
-                                        "type": "array",
-                                        "items": {
-                                            "oneOf": [
-                                                {"type": "string", "minLength": 1},
-                                                {
-                                                    "type": "object",
-                                                    "properties": {
-                                                        "path": {"type": "string", "minLength": 1},
-                                                        "description": {"type": "string"},
-                                                    },
-                                                    "required": ["path"],
-                                                    "additionalProperties": False,
-                                                },
-                                            ]
-                                        },
-                                        "maxItems": 20,
-                                    },
-                                    "hard_constraints": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                        "maxItems": 20,
-                                    },
-                                    "soft_objectives": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                        "maxItems": 20,
-                                    },
-                                    "assumptions": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                        "maxItems": 20,
-                                    },
-                                    "acceptance_criteria": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                        "maxItems": 20,
-                                    },
-                                },
-                            ),
-                            _state_operation(
-                                "upsert_requirement",
-                                {
-                                    "id": {"type": "string"},
-                                    "statement": {"type": "string", "minLength": 1},
-                                    "source": {"type": "string"},
-                                    "acceptance": {"type": "string"},
-                                    "hard": {"type": "boolean"},
-                                },
-                                ("statement",),
-                            ),
-                            _state_operation(
-                                "set_requirement_status",
-                                {
-                                    "id": {"type": "string", "minLength": 1},
-                                    "status": {
-                                        "type": "string",
-                                        "enum": ["unknown", "satisfied", "violated", "inferred"],
-                                    },
-                                    "evidence_ids": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                        "maxItems": 20,
-                                    },
-                                    "note": {"type": "string"},
-                                },
-                                ("id", "status"),
-                            ),
-                            _state_operation(
-                                "upsert_plan",
-                                {
-                                    "id": {"type": "string"},
-                                    "title": {"type": "string", "minLength": 1},
-                                    "verification": {"type": "string"},
-                                    "status": {
-                                        "type": "string",
-                                        "enum": [
-                                            "pending",
-                                            "running",
-                                            "done",
-                                            "failed",
-                                            "skipped",
-                                        ],
-                                    },
-                                },
-                                ("title",),
-                            ),
-                            _state_operation(
-                                "add_constraint",
-                                {"text": {"type": "string", "minLength": 1}},
-                                ("text",),
-                            ),
-                            _state_operation(
-                                "add_evidence",
-                                {
-                                    "source": {"type": "string"},
-                                    "summary": {"type": "string"},
-                                },
-                                ("source", "summary"),
-                            ),
-                            _state_operation(
-                                "add_standard",
-                                {
-                                    "code": {"type": "string"},
-                                    "source": {"type": "string"},
-                                    "clause": {"type": "string"},
-                                },
-                                ("code",),
-                            ),
-                            _state_operation(
-                                "add_calculation",
-                                {
-                                    "title": {"type": "string"},
-                                    "formula": {"type": "string"},
-                                    "value": {"type": "number"},
-                                    "unit": {"type": "string"},
-                                    "dimension": {
-                                        "type": "array",
-                                        "items": {"type": "integer"},
-                                        "minItems": 7,
-                                        "maxItems": 7,
-                                    },
-                                },
-                                ("formula", "value", "unit", "dimension"),
-                            ),
-                            _state_operation(
-                                "add_decision",
-                                {"text": {"type": "string", "minLength": 1}},
-                                ("text",),
-                            ),
-                            _state_operation(
-                                "add_open_question",
-                                {"text": {"type": "string", "minLength": 1}},
-                                ("text",),
-                            ),
-                            _state_operation(
-                                "add_lesson",
-                                {
-                                    "trigger": {"type": "string"},
-                                    "fix": {"type": "string", "minLength": 1},
-                                    "validation": {"type": "string"},
-                                },
-                                ("fix",),
-                            ),
-                            _state_operation(
-                                "register_delivery",
-                                {
-                                    "path": {"type": "string"},
-                                    "note": {"type": "string"},
-                                },
-                                ("path",),
-                            ),
-                        ]
-                    },
-                }
+            "items": {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string", "enum": list(_STATE_REQUIRED_FIELDS)},
+                    **_STATE_OPERATION_FIELDS,
+                },
+                "required": ["op"],
+                "additionalProperties": False,
             },
-            "required": ["operations"],
-            "additionalProperties": False,
         }
     },
-    ["update"],
+    ["operations"],
 )

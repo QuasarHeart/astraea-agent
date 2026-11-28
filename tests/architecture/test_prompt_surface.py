@@ -127,11 +127,12 @@ def test_workspace_map_is_data_only() -> None:
         assert tool_name not in rendered
 
 
-def test_state_schema_uses_small_typed_operations() -> None:
+def test_state_schema_uses_flat_operations() -> None:
     assert strictify_tool_schema(STATE_SCHEMA) is None
-    update_schema = STATE_SCHEMA["properties"]["update"]
-    assert set(update_schema["properties"]) == {"operations"}
-    assert update_schema["properties"]["operations"]["maxItems"] == 8
+    assert set(STATE_SCHEMA["properties"]) == {"operations"}
+    operations = STATE_SCHEMA["properties"]["operations"]
+    assert operations["maxItems"] == 8
+    assert "oneOf" not in operations["items"]
 
 
 def test_verifier_prompt_and_schema_share_verdict_enum() -> None:

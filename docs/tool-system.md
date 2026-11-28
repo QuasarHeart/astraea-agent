@@ -29,7 +29,7 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 | `edit_file` | write | 精确多块文本替换，不重写整文件 |
 | `search_workspace` | read | 在工作区内搜索文本/代码，支持 PDF 和 Office 文档 |
 | `run_command` | write | 在任务容器内跑 shell 命令 |
-| `update_task_state` | state | 更新需求、标准、约束、证据、计算、计划、决策、lessons、交付清单的统一入口 |
+| `update_task_state` | state | 通过扁平 `operations` 数组更新需求、标准、约束、证据、计算、计划、决策、lessons、交付清单 |
 | `task_skill_index` | read | 列出本任务已蒸馏出的技能索引 |
 | `read_task_skill` | read | 按 ID 读取单个技能笔记 |
 | `mcp_search` | state | 在 MCP 工具目录中搜索 |
@@ -38,18 +38,106 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 几个边界要特别说明：
 
 - **没有 `inspect_workspace`**：目录粗图由 `BootstrapProbe` 零轮次给出，语义索引由 `survey_repository` 负责。
-- **没有独立 lesson 工具**：`record_lesson` 已合并到 `update_task_state` 的 `lessons` 字段，schema 含 trigger/failure/root_cause/fix/validation/scope/confidence，`fix` 必填。
+- **没有独立 `record_lesson` / `add_lesson` / `add_evidence` 工具**：它们都是 `update_task_state` 的 operation。
 - `read_file` 的格式匹配是实现细节，模型只调用一个入口；DWG 和旧版 XLS 目前不支持。
 - `read_file` 使用任务本地、有界 LRU 缓存；键包含规范化路径和完整分页/提取参数，相同读取直接返回缓存并标记 `cache_hit`。相同 key 的并发读取通过 `lock_for()` 合并，避免同时重复解析。写入、编辑、原子替换和任意 `run_command` 都会使相关缓存失效；写请求在可能修改文件之前失效，避免远端已写入但客户端超时时读到旧内容。
-- 幂等重放只覆盖非 append 的 `write_file` 覆盖写。相同 tool name + canonical arguments 的连续重复调用返回 `idempotent_replay=true`，不再次产生远端写副作用；按 key 加锁避免并发重复。append、`run_command`、状态更新、MCP 写操作和任何穿插的 mutation 都会清掉旧回执，不能把通用命令误当作幂等操作。
+- 幂等重放只覆盖非 append 的 `write_file` 覆盖写。相同 tool name + canonical arguments 的连续重复调用返回 `idempotent_replay=true`，不再次产生远端写副作用；append、`run_command`、状态更新、MCP 写操作和任何穿插的 mutation 都会清掉旧回执，不能把通用命令误当作幂等操作。
 - 工具参数先做 JSON 解析，再做 JSON Schema 和业务语义校验。Strict 工具调用会把可选字段变成 required + nullable；本地校验前会递归把这些可选 `null` 归一化为省略，必填 `null` 仍保留并拒绝。Schema 失败返回 `INVALID_TOOL_ARGUMENTS`，metadata 包含 `error_category`、`schema_path`、`expected`、`received` 和 `retryable`，模型可据此精确修正。
-- `update_task_state` 使用 typed `update.operations` 数组，每个操作只包含该动作需要的字段：`set_goal`、`set_contract`、`upsert_requirement`、`set_requirement_status`、`upsert_plan`、`add_constraint`、`add_evidence`、`add_standard`、`add_calculation`、`add_decision`、`add_open_question`、`add_lesson`、`register_delivery`。模型不再看到 16 个可选顶层字段，也不会被迫生成无关 null。
 - `set_contract.deliverables` 接受路径字符串或 `{path, description}`；运行时把描述与路径分离，契约只保存路径。`DeliveryItem.graded` 区分正式交付物与辅助脚本，确定性门禁只检查 graded artifacts 和契约路径。
 - `set_requirement_status` 只更新验证状态和证据，不改变 requirement 的 active/superseded 生命周期；satisfied/inferred 必须关联真实存在的 evidence ID。
 - 单次最多 8 个 operations；JSON 超过 `max_state_payload_chars=20000` 返回 `PAYLOAD_TOO_LARGE` 并要求拆分。工具 metadata 记录 `payload_chars`，审计记录 `task_state.updated`。
 - Constraint Ledger 在 Package 阶段要求 hard requirements 有 satisfied/inferred 状态和有效 evidence；violated/unknown/无证据都会阻断。
-- operations Schema 使用 `oneOf` 区分操作类型，Auto 会跳过该工具的 strict，保留本地 JSON Schema 校验；这比生成宽 null JSON 更可靠。内部归一化仍兼容直接调用方的旧 flat shape。
 - `view_image` 返回的 base64 不进入普通文本日志，归档里只放投影和 `tool_metadata` 摘要。
+
+### 2.1 `update_task_state` 扁平 Schema
+
+模型可见参数只有一层 `operations` 数组，不再有 `update` 包装，也没有 operation 级大型 `oneOf`：
+
+```json
+{
+  "operations": [
+    {"op": "set_goal", "goal": "Produce a verified engineering report"}
+  ]
+}
+```
+
+每个 operation 都是扁平对象：`op` 必填，其它字段按操作类型选用。JSON Schema 校验公共字段、类型、枚举和数组长度；handler 再按 `op` 校验必填字段。
+
+`deliverables` 为兼容路径字符串和 `{path, description}` 对象，保留一个小型 `oneOf`；因此 Auto 仍会跳过 `update_task_state` 的 provider strict，改由扁平 Schema 与语义校验共同保证正确性。旧 `update.operations` 包装只在内部兼容层保留，不再发送给模型。
+
+| `op` | 必填字段 | 可选字段 |
+|---|---|---|
+| `set_goal` | `goal` | — |
+| `set_contract` | 无 | `deliverables`、`hard_constraints`、`soft_objectives`、`assumptions`、`acceptance_criteria` |
+| `upsert_requirement` | `statement` | `id`、`source`、`acceptance`、`hard` |
+| `set_requirement_status` | `id`、`status` | `evidence_ids`、`note` |
+| `upsert_plan` | `title` | `id`、`verification`、`status` |
+| `add_constraint` | `text` | — |
+| `add_evidence` | `source`、`summary` | — |
+| `add_standard` | `code` | `source`、`clause` |
+| `add_calculation` | `formula`、`value`、`unit`、`dimension` | `title` |
+| `add_decision` | `text` | — |
+| `add_open_question` | `text` | — |
+| `add_lesson` | `fix` | `trigger`、`validation` |
+| `register_delivery` | `path` | `note` |
+
+### 2.2 完整调用示例
+
+契约与需求：
+
+```json
+{
+  "operations": [
+    {
+      "op": "set_contract",
+      "deliverables": [{"path": "submission/report.md", "description": "Final report"}],
+      "acceptance_criteria": ["Report exists and parses"]
+    },
+    {
+      "op": "upsert_requirement",
+      "id": "R1",
+      "statement": "Submit the engineering report",
+      "source": "task instruction",
+      "acceptance": "Report exists and parses",
+      "hard": true
+    },
+    {"op": "add_open_question", "text": "Which source revision governs?"}
+  ]
+}
+```
+
+证据、约束状态与 lesson：
+
+```json
+{
+  "operations": [
+    {"op": "add_evidence", "source": "output/report.md", "summary": "File exists and parses"},
+    {"op": "set_requirement_status", "id": "R1", "status": "satisfied", "evidence_ids": ["e1"]},
+    {"op": "add_lesson", "trigger": "A parser rejected the draft", "fix": "Validate the schema before writing", "validation": "Parser exits zero"}
+  ]
+}
+```
+
+计划、计算与交付登记：
+
+```json
+{
+  "operations": [
+    {"op": "upsert_plan", "id": "P1", "title": "Produce deliverable", "verification": "Acceptance checks pass", "status": "running"},
+    {"op": "add_calculation", "title": "Objective", "formula": "cable + 0.3 * road", "value": 0, "unit": "m", "dimension": [1, 0, 0, 0, 0, 0, 0]},
+    {"op": "register_delivery", "path": "submission/report.md", "note": "Final deliverable"}
+  ]
+}
+```
+
+错误示例（不要这样调用）：
+
+```json
+{"name": "add_evidence", "arguments": {"source": "file.md", "summary": "receipt"}}
+```
+
+`add_evidence` 不是工具名。未知 operation 名被当作工具调用时，执行器会返回明确提示，要求改用 `update_task_state`。
+
 
 ## 3. 阶段可见性
 
@@ -69,7 +157,7 @@ Verify 不暴露通用 `run_command`；只读性由 registry、`run_verifier_com
 每次调用按固定顺序走：
 
 1. 记审计事件 `tool.call`；
-2. 若当前是只读验证上下文且调用的是 `mcp__*` 或 `mcp_call`，直接拒绝；
+2. 若当前是只读验证上下文且调用的是 `mcp__*`，直接拒绝；
 3. 查注册表，未知工具返回失败回执；
 4. 对可幂等的非 append `write_file` 检查回执；命中则标记 `tool.idempotent_replay` 并直接返回，不消耗工具预算；
 5. 未命中时消耗 `ToolBudget`（总量上限 `max_tool_calls`，默认 1200）；任意 mutation 使旧幂等回执失效；

@@ -98,10 +98,10 @@ _BASELINE_CREATED_NOTICE = (
 _BASELINE_ACTION_TOOLS = {"write_file", "run_command"}
 _FEASIBILITY_NOTICE = (
     "[Feasibility solver] Hard constraints are not yet resolved. Build or extend a "
-    "reusable checker, run it, record concrete evidence with add_evidence, then call "
-    "set_requirement_status with the requirement id, status, and evidence_ids. Do not "
-    "optimize soft objectives until every hard requirement is satisfied or inferred "
-    "with evidence. Pending requirements: {pending}"
+    "reusable checker, run it, record concrete evidence with an update_task_state "
+    "add_evidence operation, then call update_task_state with a set_requirement_status "
+    "operation. Do not optimize soft objectives until every hard requirement is satisfied "
+    "or inferred with evidence. Pending requirements: {pending}"
 )
 _FEASIBILITY_REPAIR_NOTICE = (
     "[Feasibility solver] A hard constraint is violated. Repair the smallest failing "

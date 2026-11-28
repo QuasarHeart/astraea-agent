@@ -103,9 +103,10 @@ def build_registry() -> ToolRegistry:
     registry.register(
         ToolDefinition(
             "update_task_state",
-            "Persist task state with small typed operations for contract, requirements, "
-            "standards, constraints, evidence, calculations, plan, decisions, questions, "
-            "lessons, and deliveries",
+            "Persist task state with a flat operations array. There are no standalone "
+            "add_evidence, add_lesson, set_contract, or upsert_requirement tools; each is "
+            "an operation. Example: {\"operations\":[{\"op\":\"add_evidence\","
+            "\"source\":\"file.md\",\"summary\":\"decisive receipt\"}]}",
             STATE_SCHEMA,
             update_task_state,
             "state",

@@ -661,3 +661,20 @@ run `ff740563dc9d` 在 Requirements 首轮生成 42 个不同 index 的工具调
 ### 23.4 熔断语义修正
 
 run `8fa9587163b5` 连续两轮生成到第 21 个调用，验证发现“超出 20 个就丢弃整轮”会让模型完全无法行动。现改为停止继续生成，但解析并保留前 20 个完整调用执行；只有前 20 个都无法解析时才返回 `tool_call_limit` 恢复信号。这样既阻止大批量继续膨胀，也保留原本的并行读取与工具执行能力。
+
+## 24. 2026-11-28：扁平状态 Schema 与工具调用文档
+
+### 24.1 实验证据
+
+run `70f214acd59f` 把 `add_evidence` / `add_lesson` 误当成独立工具。根因是 `update_task_state` 使用 `update.operations[].oneOf` 深层结构，provider strict 被跳过，且 Prompt/文档裸列 operation 名、缺少 canonical JSON 示例。
+
+### 24.2 通用实现
+
+- 模型可见 Schema 改为根级扁平 `operations` 数组，移除 `update` 包装和 operation 级大型 `oneOf`；每个 operation 只保留 `op` 与所需字段。
+- JSON Schema 负责公共类型、枚举和数组长度；handler 按 `op` 校验必填/非空字段和状态枚举，失败路径精确到 `operations[i].field`。
+- 保留旧 `update.operations` 与 legacy flat shape 的内部兼容，但不再作为模型可见契约。
+- 工具描述、Contract/Planning/Execution Prompt 和 feasibility notice 明确区分 operation 与工具，并给出完整 JSON 示例。
+- 未知 operation 名被当作工具调用时，错误回传直接提示应改用 `update_task_state`。
+- `tool-system.md` 补全扁平 Schema、字段表和契约/证据/计划/计算/交付示例；修正 lesson 字段与 MCP 工具描述。
+- 根目录历史设计稿增加“非当前实现真值”提示，避免旧工具名继续误导。
+- 增加扁平 Schema、必填字段语义校验、未知工具纠正提示和端到端状态更新回归测试。

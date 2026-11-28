@@ -19,6 +19,28 @@ from ..runtime import BudgetExceeded
 from ..structured import StructuredOutputError, normalize_optional_nulls, schema_error_details
 from .registry import ToolContext, ToolDefinition, ToolRegistry
 
+_STATE_OPERATION_HINTS = {
+    name: (
+        f"{name} is a task-state operation, not a tool. Retry through "
+        f"update_task_state with {{\"operations\":[{{\"op\":\"{name}\",...}}]}}."
+    )
+    for name in (
+        "set_goal",
+        "set_contract",
+        "upsert_requirement",
+        "set_requirement_status",
+        "upsert_plan",
+        "add_constraint",
+        "add_evidence",
+        "add_standard",
+        "add_calculation",
+        "add_decision",
+        "add_open_question",
+        "add_lesson",
+        "register_delivery",
+    )
+}
+
 
 def _idempotency_key(call: ToolCall) -> str:
     payload = {"name": call.name, "arguments": call.arguments}
@@ -61,6 +83,9 @@ class ToolExecutor:
             tool = self.registry.get(call.name)
         except ValueError as exc:
             message = str(exc)
+            hint = _STATE_OPERATION_HINTS.get(call.name)
+            if hint:
+                message = f"{message}. {hint}"
             result = ToolResult(tool_call_id=call.id, name=call.name, ok=False, content=message)
             self.observer.audit_event(
                 "tool.result", duration_sec=time.monotonic() - started, result=result.model_dump()
@@ -100,8 +125,13 @@ class ToolExecutor:
                 # Only immediately repeated non-append overwrites are replayable.
                 # Any intervening mutation invalidates the previous receipt.
                 context.idempotency_cache.clear()
+            arguments = dict(call.arguments)
+            if call.name == "update_task_state" and "operations" not in arguments:
+                legacy = arguments.get("update")
+                if isinstance(legacy, dict) and "operations" in legacy:
+                    arguments = {"operations": legacy["operations"]}
             arguments, omitted_optional_nulls = normalize_optional_nulls(
-                dict(call.arguments), tool.schema
+                arguments, tool.schema
             )
             # Dynamically registered MCP definitions carry the remote tool's exact
             # schema; enforce it locally before any HTTP side effect.
