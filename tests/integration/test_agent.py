@@ -252,6 +252,32 @@ async def test_execute_baseline_mode_rejects_survey_then_accepts_write(
             ],
             finish_reason="tool_calls",
         ),
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="ledger-baseline",
+                    name="update_task_state",
+                    arguments={
+                        "update": {
+                            "operations": [
+                                {
+                                    "op": "add_evidence",
+                                    "source": "/app/report.md",
+                                    "summary": "Report exists.",
+                                },
+                                {
+                                    "op": "set_requirement_status",
+                                    "id": "r1",
+                                    "status": "satisfied",
+                                    "evidence_ids": ["e2"],
+                                },
+                            ]
+                        }
+                    },
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
         ModelTurn(text="完成", finish_reason="stop"),
         ModelTurn(
             text=json.dumps({"verdict": "PASS", "summary": "通过", "findings": []}),
@@ -273,7 +299,7 @@ async def test_execute_baseline_mode_rejects_survey_then_accepts_write(
 
     await runner.run()
 
-    assert len(client.calls) == 6
+    assert len(client.calls) == 7
     assert {item["function"]["name"] for item in client.calls[2]["tools"]} == {
         "write_file",
         "run_command",
@@ -334,6 +360,32 @@ async def test_agent_runner_honors_gateway_effort_across_all_phases(monkeypatch)
             ],
             finish_reason="tool_calls",
         ),
+        ModelTurn(
+            tool_calls=[
+                ToolCall(
+                    id="ledger-effort",
+                    name="update_task_state",
+                    arguments={
+                        "update": {
+                            "operations": [
+                                {
+                                    "op": "add_evidence",
+                                    "source": "/app/report.md",
+                                    "summary": "Report exists.",
+                                },
+                                {
+                                    "op": "set_requirement_status",
+                                    "id": "r1",
+                                    "status": "satisfied",
+                                    "evidence_ids": ["e2"],
+                                },
+                            ]
+                        }
+                    },
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
         ModelTurn(text="完成", finish_reason="stop"),
         ModelTurn(
             text=json.dumps(
@@ -358,4 +410,4 @@ async def test_agent_runner_honors_gateway_effort_across_all_phases(monkeypatch)
     await runner.run()
 
     efforts = [call.get("reasoning_effort") for call in client.calls]
-    assert efforts == ["low", "low", "low", "low", "low"]
+    assert efforts == ["low", "low", "low", "low", "low", "low"]

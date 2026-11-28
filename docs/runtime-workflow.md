@@ -79,6 +79,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 主执行循环是单连续时间线，不做子代理交接。关键机制：
 
 - Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command`，强制产生最小可运行产物；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` 要求退出码为 0，并在执行前后工作区指纹中观察到至少一个非空文件新建或修改。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
+- Baseline 成功后，若存在未解决的 hard requirements，进入 **Feasibility mode**：运行时注入 pending/violated 约束提示，要求构建/复用 checker、运行、记录证据并更新 ledger；此时模型尝试无工具停止会被拦截。所有 hard requirements 变为 satisfied/inferred 且有有效 evidence 后才切 Optimize；`solver_loop_enabled=false` 可关闭该中间阶段。
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - 首次真实工件硬截止为 `first_artifact_timeout_sec=1800`（30 分钟）。截止前仍未通过 Baseline 差分门禁时，记录 `execute.first_artifact_timeout` 并结束 Execute；当前模型请求的 timeout 会被压缩到剩余截止时间，从而取消在途请求。旧 `execute_baseline_timeout_sec=1800` 保留为兼容外层边界，两者同值，运行时先检查首次工件截止。
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。

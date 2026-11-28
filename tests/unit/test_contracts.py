@@ -98,6 +98,7 @@ def test_default_reasoning_caps() -> None:
     assert settings.first_artifact_timeout_sec == 1800
     assert settings.checkpoint_enabled is True
     assert settings.idempotency_enabled is True
+    assert settings.solver_loop_enabled is True
     assert settings.model_call_timeout_sec == 2700
     assert settings.skill_review_timeout_sec == 180
     assert settings.max_state_payload_chars == 20_000

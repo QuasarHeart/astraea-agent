@@ -947,3 +947,131 @@ async def test_verifier_registers_read_only_command_tool() -> None:
     assert "run_verifier_command" in verifier.registry.names()
     assert "write_file" not in verifier.registry.names()
     assert "run_command" not in verifier.registry.names()
+
+
+@pytest.mark.asyncio
+async def test_solver_blocks_stop_until_constraint_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(max_model_calls=4, checkpoint_enabled=False)
+    observer = Observer()
+    audit_events: list[str] = []
+    original_audit = observer.audit_event
+
+    def record_audit(name: str, **data: Any) -> None:
+        audit_events.append(name)
+        original_audit(name, **data)
+
+    monkeypatch.setattr(observer, "audit_event", record_audit)
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="write",
+                        name="write_file",
+                        arguments={"path": "/app/report.md", "content": "report"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="done too early", finish_reason="stop"),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="ledger",
+                        name="update_task_state",
+                        arguments={
+                            "update": {
+                                "operations": [
+                                    {
+                                        "op": "add_evidence",
+                                        "source": "/app/report.md",
+                                        "summary": "Report exists.",
+                                    },
+                                    {
+                                        "op": "set_requirement_status",
+                                        "id": "R1",
+                                        "status": "satisfied",
+                                        "evidence_ids": ["e1"],
+                                    },
+                                ]
+                            }
+                        },
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="done after evidence", finish_reason="stop"),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-solver",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.add_requirement(
+        "Report",
+        "Report must exist",
+        "/app/task.md",
+        item_id="R1",
+        acceptance_test="File exists",
+    )
+
+    summary = await runner._execute_loop()
+
+    assert summary == "done after evidence"
+    events = audit_events
+    assert "execute.solver_stop_blocked" in events
+    assert "execute.feasibility_completed" in events
+    assert runner.state.requirements["R1"].verification_status == "satisfied"
+
+
+@pytest.mark.asyncio
+async def test_solver_can_be_disabled_without_changing_baseline_gate() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(
+        max_model_calls=2,
+        checkpoint_enabled=False,
+        solver_loop_enabled=False,
+    )
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="write",
+                        name="write_file",
+                        arguments={"path": "/app/report.md", "content": "report"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="done", finish_reason="stop"),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-solver-disabled",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.add_requirement("Report", "Report must exist", "/app/task.md")
+
+    summary = await runner._execute_loop()
+
+    assert summary == "done"
+    assert "[Feasibility solver]" not in json.dumps(runner.state.archive, ensure_ascii=False)

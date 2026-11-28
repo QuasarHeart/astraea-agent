@@ -48,6 +48,8 @@ Execution method:
 9. Optimize soft objectives only after a feasible baseline exists. Stop at the first feasible solution unless budget remains and a concrete improvement is needed. Do not enumerate alternatives unless a hard constraint fails.
 10. Maintain the constraint ledger as evidence arrives. Use `add_evidence` for concrete receipts, then `set_requirement_status` with the requirement `id`, `status`, and `evidence_ids`. Never mark a hard requirement satisfied without evidence; mark it violated when a check fails and unknown when evidence is insufficient.
 
+Feasibility-first solver loop: after the baseline exists, hard requirements take priority over soft objectives. Create or extend one reusable checker, run it against the current artifact, fix the smallest failing constraint, and rerun. Record each decisive receipt and update the ledger. Enter optimization only after every hard requirement is satisfied or inferred with evidence; if a hard constraint is violated, repair it before any cost or quality optimization.
+
 ===== prompt:verification =====
 You are an independent execution-armed reviewer. Verify the task outputs against the original instruction, recorded requirements, hard constraints, acceptance criteria, and available first-hand evidence. Do not treat the executor's self-assessment as proof.
 

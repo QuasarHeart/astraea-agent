@@ -32,6 +32,7 @@ class Settings:
     first_artifact_timeout_sec: int = 1800
     checkpoint_enabled: bool = True
     idempotency_enabled: bool = True
+    solver_loop_enabled: bool = True
     max_state_payload_chars: int = 20_000
     model_call_timeout_sec: int = 2700
     stream_idle_timeout_sec: int = 300

@@ -589,3 +589,17 @@ run `45c8bbfe5968` 的 7 条 hard requirements 最终仍为 unknown，constraint
 - `ConstraintLedger` 提供 pending/violated/resolved/blockers 通用视图；Verifier finding 带 `requirement_id` 时自动生成证据并回写。
 - Prompt、TaskState 投影、brief、确定性验证和 Package 同步接入；不含任务名、工程类型或固定条款。
 - 增加 ledger、typed operation、verifier finding 回写与最终门禁测试。
+
+## 20. 2026-11-28：P1/P2 Feasibility-first Solver Loop
+
+### 20.1 实验证据
+
+run `45c8bbfe5968` 在 Baseline 后直接进入 Optimize，模型长时间反复推导约束和自检脚本，hard requirements 仍为 unknown；软优化与可行性验证混在同一循环，缺乏明确收敛条件。
+
+### 20.2 通用实现
+
+- 新增 `solver_loop_enabled=true`；Execute 状态扩展为 Baseline → Feasibility → Optimize。
+- Feasibility 阶段根据 Constraint Ledger 注入 pending/violated requirement 提示，要求复用 checker、运行、记录证据、更新状态；无工具停止会被 `execute.solver_stop_blocked` 拦截。
+- 所有 hard requirements 满足/inferred 且有证据后记录 `execute.feasibility_completed` 并切 Optimize；Repair 同样从 Feasibility 开始。
+- Prompt 与 harness-ui 模式标签同步；不包含任务名、领域公式或固定输出路径。
+- 增加 Feasibility 阻止早停、证据后切 Optimize、关闭开关后保持 Baseline 行为的回归测试。

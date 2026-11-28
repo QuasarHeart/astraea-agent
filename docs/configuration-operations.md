@@ -49,6 +49,7 @@
 | `first_artifact_timeout_sec` | 1800 | 首次非空且真实变化工件的 30 分钟硬截止；会压缩当前模型请求 timeout |
 | `checkpoint_enabled` | true | 保存 SQLite TaskState checkpoint |
 | `idempotency_enabled` | true | 非 append `write_file` 的连续重复回执重放 |
+| `solver_loop_enabled` | true | Baseline 后进入 Feasibility，hard constraints 解决后才 Optimize |
 | `max_state_payload_chars` | 20000 | 单次 `update_task_state` JSON 字符上限 |
 | `model_call_timeout_sec` | 2700 | 模型调用总超时；为 30 分钟 reasoning 预留输出和工具调用余量 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |

@@ -91,6 +91,18 @@ _BASELINE_CREATED_NOTICE = (
     "incrementally. Do not restart broad analysis."
 )
 _BASELINE_ACTION_TOOLS = {"write_file", "run_command"}
+_FEASIBILITY_NOTICE = (
+    "[Feasibility solver] Hard constraints are not yet resolved. Build or extend a "
+    "reusable checker, run it, record concrete evidence with add_evidence, then call "
+    "set_requirement_status with the requirement id, status, and evidence_ids. Do not "
+    "optimize soft objectives until every hard requirement is satisfied or inferred "
+    "with evidence. Pending requirements: {pending}"
+)
+_FEASIBILITY_REPAIR_NOTICE = (
+    "[Feasibility solver] A hard constraint is violated. Repair the smallest failing "
+    "part, rerun the checker, and update the constraint ledger with new evidence. "
+    "Violated requirements: {violated}"
+)
 _BACKGROUND_SKILL_TASKS: set[asyncio.Task[None]] = set()
 
 
@@ -372,6 +384,25 @@ class AgentRunner:
             if root in {"/app/output", "/.apps_data"}
         ]
 
+    def _feasibility_pending(self) -> bool:
+        if not self.settings.solver_loop_enabled:
+            return False
+        ledger = ConstraintLedger(self.state)
+        return bool(ledger.hard_requirements()) and not ledger.all_resolved()
+
+    def _solver_notice(self) -> str:
+        ledger = ConstraintLedger(self.state)
+        violated = ledger.violated()
+        if violated:
+            return _FEASIBILITY_REPAIR_NOTICE.format(
+                violated=", ".join(item.id for item in violated)
+            )
+        pending = ledger.pending()
+        details = "; ".join(
+            f"{item.id}: {item.acceptance_test or item.statement}" for item in pending
+        )
+        return _FEASIBILITY_NOTICE.format(pending=details)
+
     async def _verify_baseline_write(
         self, call: ToolCall, result: ToolResult
     ) -> tuple[bool, str]:
@@ -432,7 +463,12 @@ class AgentRunner:
             execute_started_at + self.settings.first_artifact_timeout_sec
         )
         baseline_created = self._has_changed_artifact()
-        execute_mode = "optimize" if baseline_created else "baseline"
+        if not baseline_created:
+            execute_mode = "baseline"
+        elif self._feasibility_pending():
+            execute_mode = "feasibility"
+        else:
+            execute_mode = "optimize"
         self.observer.audit_event(
             "execute.mode_changed",
             mode=execute_mode,
@@ -489,6 +525,21 @@ class AgentRunner:
             register_exposed_mcp_tools(self.registry, self.tool_context)
             tools = self.registry.schemas()
             request_prompt = prompt
+            if execute_mode == "feasibility":
+                ledger = ConstraintLedger(self.state)
+                if ledger.all_resolved():
+                    execute_mode = "optimize"
+                    self.observer.audit_event(
+                        "execute.feasibility_completed",
+                        summary=jsonable(ledger.summary()),
+                    )
+                    self.observer.audit_event(
+                        "execute.mode_changed",
+                        mode=execute_mode,
+                        baseline_created=True,
+                    )
+                else:
+                    request_prompt = f"{request_prompt}\n\n{self._solver_notice()}"
             if not baseline_created:
                 tools = [
                     tool
@@ -603,6 +654,28 @@ class AgentRunner:
                         "execute.baseline_action_required", turn=self.model_calls
                     )
                     continue
+                if execute_mode == "feasibility":
+                    ledger = ConstraintLedger(self.state)
+                    if ledger.all_resolved():
+                        execute_mode = "optimize"
+                        self.observer.audit_event(
+                            "execute.feasibility_completed",
+                            summary=jsonable(ledger.summary()),
+                        )
+                        self.observer.audit_event(
+                            "execute.mode_changed",
+                            mode=execute_mode,
+                            baseline_created=True,
+                        )
+                    else:
+                        notice = self._solver_notice()
+                        self.state.archive.append({"role": "user", "content": notice})
+                        self.observer.audit_event(
+                            "execute.solver_stop_blocked",
+                            pending=[item.id for item in ledger.pending()],
+                            violated=[item.id for item in ledger.violated()],
+                        )
+                        continue
                 # Hook 3: pre-completion gate (stop with no tools).
                 reason = await self._pre_completion_check()
                 if reason is not None and self._gate_interceptions < 3:
@@ -700,7 +773,7 @@ class AgentRunner:
                 if accepted is not None:
                     call, result = accepted
                     baseline_created = True
-                    execute_mode = "optimize"
+                    execute_mode = "feasibility" if self._feasibility_pending() else "optimize"
                     self._early_baseline_sent = True
                     elapsed = asyncio.get_running_loop().time() - execute_started_at
                     self.observer.audit_event(
