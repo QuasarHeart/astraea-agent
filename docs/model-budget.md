@@ -30,7 +30,7 @@
 | openai-compatible | 131,072（可由 env 覆盖） | 同左 | UI/配置 | 通用 endpoint 画像 |
 | 未知模型 | 1,048,576（可由 env 覆盖） | 同左 | UI/配置 | 不回退到小上下文窗口 |
 
-推理强度不再由模型画像提供独立默认值。`settings.reasoning_effort` 是唯一来源；本地测试时由 `harness-ui` 写入。空值表示不发送 `reasoning_effort`，使用 provider 自己的默认行为。`ModelGateway.call()` 支持单次请求传入 `effort`，但当前阶段循环统一传 `None`，因此一次 run 内仍使用固定强度；本地强模型测试保持 `max`，不启用动态降档。
+推理强度不再由模型画像提供独立默认值。`settings.reasoning_effort` 是全局回退值；Requirements、Plan、Execute、Verify、Repair 分别由 `*_reasoning_effort` 覆盖，阶段值为空时继承全局。`Settings.effort_for_phase()` 在每次模型调用前解析当前阶段值，`ModelGateway.call()` 收到显式 `effort` 后写入本次请求。全局和阶段都为空时不发送参数，使用 provider 默认行为。harness-ui 可分别设置五个阶段并保存非敏感配置。
 
 所有模型画像统一遵守 `max_output_tokens` / `ASTRAEA_MAX_OUTPUT_TOKENS`，再与模型家族 ceiling 取最小值；默认输出预算保持 65,536，不因已知模型匹配而被绕过。`effective_max_output_tokens` 还会取 `min(max_output_tokens, max_context_tokens // 4)`，保证小/自定义画像也不会把输出预留撑爆。
 

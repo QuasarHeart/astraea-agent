@@ -382,3 +382,39 @@ Run `6544cd5ec497` 的 Execute 从第 904.9 秒持续到第 12,569.2 秒，共 1
 当前 `ModelGateway.call()` 已提供单次 `effort` 参数，但 Requirements/Plan/Execute/Verify 等阶段统一传 `None`，最终使用 `profile.default_effort`，而该值来自固定 `settings.reasoning_effort`。所以当前 harness 实际是一次 run 固定强度。
 
 本次只核查能力，没有实行动态降档：项目既有约束仍是本地强模型测试固定 `max`，不得通过降低推理强度规避空转。若未来要启用阶段化强度，需要用户明确修改该约束，并为每个阶段定义可审计的策略。
+
+## 10. 2026-11-28：分阶段推理强度解耦
+
+### 10.1 需求变更
+
+用户明确要求不再用单一全局值统一覆盖整个流程，改为按阶段分别设置推理强度，并可在 harness-ui 中直接配置。输出预算仍保持 65,536，不随本次调整缩小。
+
+### 10.2 配置与解析
+
+- 保留 `reasoning_effort` 作为全局回退；
+- 新增 `requirements_reasoning_effort`、`planning_reasoning_effort`、`execute_reasoning_effort`、`verify_reasoning_effort`、`repair_reasoning_effort`；
+- `Settings.effort_for_phase()` 优先返回阶段值，阶段值为空时继承全局；
+- TOML 与环境变量覆盖均沿用现有配置加载链路；
+- 所有强度值只允许空、`low`、`medium`、`high`、`xhigh`、`max`。
+
+### 10.3 调用链接入
+
+- Requirements / Plan：`PlanningAgent` 按 `prompt_name` 解析；
+- Execute / Repair：`AgentRunner._execute_loop()` 按 `prompt_name` 解析；
+- Verify：`Verifier` 主循环与 verdict reformat retry 都使用 verify 阶段值；
+- Skill Review 等辅助审查仍继承全局回退，不单独占阶段配置；
+- `ModelGateway.call()` 接收显式 `effort`，审计中的模型请求会显示实际发送值。
+
+### 10.4 harness-ui
+
+- 新增全局回退和五个阶段下拉框；
+- 阶段选择“继承全局”时发送空字符串；
+- 非敏感配置保存到 localStorage，API Key 仍不落盘；
+- `/api/run` 校验阶段 key 和强度值，拒绝未知阶段；
+- 运行详情显示每个阶段最终解析值。
+
+### 10.5 验证
+
+- 配置解析、非法值、Planning、Execute、Repair、Verify 均有回归测试；
+- 全量 pytest、Ruff、Mypy 与 harness-ui Python 语法检查通过；
+- 本次提交只调整推理强度来源，不改变 reasoning/timeout 控制流。

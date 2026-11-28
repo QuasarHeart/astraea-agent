@@ -26,6 +26,7 @@
 - `max_transport_timeouts >= 1`；
 - `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `execute_baseline_timeout_sec` / `skill_review_timeout_sec` / `max_state_payload_chars` 必须为正数；
 - `read_cache_max_entries` / `read_cache_max_chars` 必须为正数；
+- `reasoning_effort` 与所有 `*_reasoning_effort` 必须是空、`low`、`medium`、`high`、`xhigh` 或 `max`；
 - `structured_output_mode` 必须是 `auto`、`strict` 或 `off`；
 - `max_structured_repairs` 必须在 0～3 之间。
 
@@ -57,7 +58,12 @@
 | `max_read_concurrency` | 6 | 读工具并发 |
 | `max_tool_output_chars` | 131072 | 工具输出上限 |
 | `max_final_message_chars` | 131072 | 最终消息上限 |
-| `reasoning_effort` | `""`（空=不发送参数） | 唯一推理强度来源；本地测试由 harness-ui 设置，非空值覆盖 requirements/plan/execute/verify 全阶段 |
+| `reasoning_effort` | `""` | 全局回退强度；阶段值为空时继承 |
+| `requirements_reasoning_effort` | `""` | Requirements 独立强度；空=继承全局 |
+| `planning_reasoning_effort` | `""` | Plan 独立强度；空=继承全局 |
+| `execute_reasoning_effort` | `""` | Execute 独立强度；空=继承全局 |
+| `verify_reasoning_effort` | `""` | Verify 独立强度；空=继承全局 |
+| `repair_reasoning_effort` | `""` | Repair 独立强度；空=继承全局 |
 | `structured_output_mode` | auto | Strict tool calling / JSON Schema 输出模式；auto 不支持时自动降级 |
 | `max_structured_repairs` | 2 | Skill Review / Verifier 结构化输出最大修复次数 |
 | `verification_enabled` | true | 是否跑独立验证 |
@@ -65,7 +71,7 @@
 
 ### 2.1 harness-ui 本地运行参数
 
-本地 `harness-ui` 每次启动 run 时，从界面读取模型名、Base URL、API Key、`reasoning_effort` 和 `structured_output_mode`，写入仅存在于内存的临时环境变量。一次 run 内这些值固定，不在阶段切换时改变。
+本地 `harness-ui` 每次启动 run 时，从界面读取模型名、Base URL、API Key、全局回退 `reasoning_effort`、五个阶段独立强度和 `structured_output_mode`。阶段选择“继承全局”时传空值，由 `Settings.effort_for_phase()` 解析；非敏感配置可保存到浏览器 localStorage，API Key 仍只驻内存。
 
 推理时间/字符上限、模型调用超时、输出预算等仍由 `config/default.toml` 加载，UI 当前不覆盖它们。API Key 不写浏览器 localStorage，也不写入运行配置。
 

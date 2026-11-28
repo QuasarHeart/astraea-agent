@@ -431,7 +431,9 @@ class AgentRunner:
                 messages,
                 tools,
                 self.budget,
-                effort=None,
+                effort=self.settings.effort_for_phase(
+                    "repair" if prompt_name == "repair" else "execute"
+                ),
                 cancel_event=self.transport.cancelled,
                 tool_choice="required" if (force_tool or not baseline_created) and tools else None,
                 retry_timeouts=False,

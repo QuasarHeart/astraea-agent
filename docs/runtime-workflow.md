@@ -64,7 +64,7 @@ RECEIVED → SURVEY → REQUIREMENTS → PLAN → EXECUTE → VERIFY → PACKAGE
 
 两个阶段每轮最多 6 次模型往返；只要本阶段出现过一次被接受的 `update_task_state` 就提前停下。连续 2 个只读轮次仍未写状态时，下一轮强制工具调用。每个阶段有 1800 秒墙钟上限；传输超时第一次会注入立即写最小合同/计划的提示，第二次仍超时则使用运行时最小状态兜底。
 
-Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做有界恢复：保留已有消息历史，下一轮要求立即调用工具，连续达到 `max_consecutive_output_recoveries=3` 后记录 `planning.output_recovery_limit` 并结束本阶段扩张。恢复不降低 `reasoning_effort`。
+Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做有界恢复：保留已有消息历史，下一轮要求立即调用工具，连续达到 `max_consecutive_output_recoveries=3` 后记录 `planning.output_recovery_limit` 并结束本阶段扩张。恢复不改变当前阶段已解析的 `reasoning_effort`。Requirements 与 Plan 分别使用 `requirements_reasoning_effort` / `planning_reasoning_effort`，空值继承全局。
 
 ### 4.1 轮次定义
 
@@ -78,6 +78,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` 做�
 主执行循环是单连续时间线，不做子代理交接。关键机制：
 
 - Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command`，强制产生最小可运行产物；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。成功 write/command 后记录 `execute.baseline_created` 并切到 Optimize mode；软目标只在可行 baseline 存在后优化。
+- Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - Baseline mode 有 1800 秒 wall-clock deadline；超时记录 `execute.baseline_timeout` 并结束 Execute，不继续无产物优化。
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。
 - 工具结果追加到 `state.archive`；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。

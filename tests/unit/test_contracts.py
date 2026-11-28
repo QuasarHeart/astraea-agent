@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from astraea_agent.config import load_settings
+from astraea_agent.config import Settings, load_settings
 from astraea_agent.ple import parse_task_message
 
 
@@ -70,6 +70,11 @@ def test_settings_validate_thresholds(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="skill_review_timeout_sec"):
         load_settings(invalid_skill_review_timeout)
 
+    invalid_phase_effort = tmp_path / "invalid-phase-effort.toml"
+    invalid_phase_effort.write_text("execute_reasoning_effort = \"extreme\"\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="execute_reasoning_effort"):
+        load_settings(invalid_phase_effort)
+
 
 def test_default_reasoning_caps() -> None:
     settings = load_settings(Path(__file__).parents[2] / "config" / "default.toml")
@@ -82,3 +87,23 @@ def test_default_reasoning_caps() -> None:
     assert settings.model_call_timeout_sec == 2700
     assert settings.skill_review_timeout_sec == 180
     assert settings.max_state_payload_chars == 20_000
+    assert settings.requirements_reasoning_effort == ""
+    assert settings.planning_reasoning_effort == ""
+    assert settings.execute_reasoning_effort == ""
+    assert settings.verify_reasoning_effort == ""
+    assert settings.repair_reasoning_effort == ""
+
+
+def test_phase_reasoning_effort_resolution() -> None:
+    settings = Settings(
+        reasoning_effort="max",
+        requirements_reasoning_effort="high",
+        planning_reasoning_effort="medium",
+        execute_reasoning_effort="low",
+        verify_reasoning_effort="xhigh",
+    )
+    assert settings.effort_for_phase("requirements") == "high"
+    assert settings.effort_for_phase("plan") == "medium"
+    assert settings.effort_for_phase("execute") == "low"
+    assert settings.effort_for_phase("verify") == "xhigh"
+    assert settings.effort_for_phase("repair") == "max"

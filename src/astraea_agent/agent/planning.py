@@ -125,7 +125,9 @@ class PlanningAgent:
                     messages,
                     tools,
                     self.context.budget,
-                    effort=None,
+                    effort=self.settings.effort_for_phase(
+                        "requirements" if prompt_name == "contract" else "plan"
+                    ),
                     cancel_event=self.context.transport.cancelled,
                     tool_choice="required" if force_tool and tools else None,
                     retry_timeouts=False,

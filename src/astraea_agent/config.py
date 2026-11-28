@@ -8,6 +8,15 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
+REASONING_EFFORT_LEVELS = frozenset({"", "low", "medium", "high", "xhigh", "max"})
+PHASE_REASONING_EFFORT_FIELDS = {
+    "requirements": "requirements_reasoning_effort",
+    "plan": "planning_reasoning_effort",
+    "execute": "execute_reasoning_effort",
+    "verify": "verify_reasoning_effort",
+    "repair": "repair_reasoning_effort",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -38,11 +47,20 @@ class Settings:
     max_tool_output_chars: int = 131072
     max_final_message_chars: int = 131072
     reasoning_effort: str = ""
+    requirements_reasoning_effort: str = ""
+    planning_reasoning_effort: str = ""
+    execute_reasoning_effort: str = ""
+    verify_reasoning_effort: str = ""
+    repair_reasoning_effort: str = ""
     structured_output_mode: str = "auto"
     max_structured_repairs: int = 2
     verification_enabled: bool = True
     audit_enabled: bool = False
     audit_raw_stream: bool = False
+
+    def effort_for_phase(self, phase: str) -> str:
+        field = PHASE_REASONING_EFFORT_FIELDS[phase]
+        return getattr(self, field) or self.reasoning_effort
 
 
 def _env_value(name: str, current: Any) -> Any:
@@ -103,6 +121,9 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("read cache limits must be positive")
     if merged["structured_output_mode"] not in {"auto", "strict", "off"}:
         raise ValueError("structured_output_mode must be auto, strict, or off")
+    for name in ("reasoning_effort", *PHASE_REASONING_EFFORT_FIELDS.values()):
+        if merged[name] not in REASONING_EFFORT_LEVELS:
+            raise ValueError(f"{name} must be empty, low, medium, high, xhigh, or max")
     if not 0 <= merged["max_structured_repairs"] <= 3:
         raise ValueError("max_structured_repairs must be between 0 and 3")
     return Settings(**merged)

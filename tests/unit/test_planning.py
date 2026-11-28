@@ -25,7 +25,11 @@ from tests.fakes import FakeStream, FakeTransport, ScriptedModelClient, tool_chu
 async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
     transport = FakeTransport()
     observer = Observer()
-    settings = Settings()
+    settings = Settings(
+        reasoning_effort="max",
+        requirements_reasoning_effort="high",
+        planning_reasoning_effort="medium",
+    )
     state = TaskState(
         session="s",
         workdir="/app",
@@ -78,7 +82,9 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
             ),
         ]
     )
-    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    gateway = ModelGateway(
+        settings, ModelProfile(supports_reasoning_effort=True), observer, client
+    )
     context = ToolContext(
         transport=transport,
         state=state,
@@ -104,6 +110,8 @@ async def test_planning_fallback_creates_bounded_contract_and_plan() -> None:
     assert "task contract" in client.calls[0]["messages"][1]["content"]
     assert "bounded, evidence-led plan" not in client.calls[0]["messages"][1]["content"]
     assert "bounded, evidence-led plan" in client.calls[1]["messages"][1]["content"]
+    assert client.calls[0]["reasoning_effort"] == "high"
+    assert client.calls[1]["reasoning_effort"] == "medium"
     assert len(client.calls) == 2  # no gate retries needed when state was written
     assert len(state.plan) == 1
     assert state.plan[0].title == "检查输入"
@@ -128,7 +136,9 @@ async def test_planning_gate_retries_then_falls_back_when_state_never_written() 
     client = ScriptedModelClient(
         [ModelTurn(text="no state written", finish_reason="stop")] * 6
     )
-    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    gateway = ModelGateway(
+        settings, ModelProfile(supports_reasoning_effort=True), observer, client
+    )
     context = ToolContext(
         transport=transport,
         state=state,
@@ -216,7 +226,9 @@ async def test_planning_timeout_forces_immediate_state_update() -> None:
             )
 
     client = TimeoutThenStateClient()
-    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    gateway = ModelGateway(
+        settings, ModelProfile(supports_reasoning_effort=True), observer, client
+    )
     context = ToolContext(
         transport=transport,
         state=state,
@@ -264,7 +276,9 @@ async def test_planning_repeated_timeouts_fall_back_to_minimum_state() -> None:
             raise TimeoutError
 
     client = TimeoutClient()
-    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    gateway = ModelGateway(
+        settings, ModelProfile(supports_reasoning_effort=True), observer, client
+    )
     context = ToolContext(
         transport=transport,
         state=state,
@@ -351,7 +365,9 @@ async def test_contract_gate_retry_reuses_previous_tool_history() -> None:
             ),
         ]
     )
-    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    gateway = ModelGateway(
+        settings, ModelProfile(supports_reasoning_effort=True), observer, client
+    )
     context = ToolContext(
         transport=transport,
         state=state,

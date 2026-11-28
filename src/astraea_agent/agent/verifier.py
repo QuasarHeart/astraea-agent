@@ -165,7 +165,7 @@ class Verifier:
                     messages,
                     tools,
                     self.context.budget,
-                    effort=None,
+                    effort=self.settings.effort_for_phase("verify"),
                     cancel_event=self.context.transport.cancelled,
                     tool_choice="none" if force_verdict else None,
                     retry_timeouts=False,
@@ -298,7 +298,7 @@ class Verifier:
                     repair_messages,
                     [],
                     self.context.budget,
-                    effort=None,
+                    effort=self.settings.effort_for_phase("verify"),
                     cancel_event=self.context.transport.cancelled,
                     response_format=response_format,
                 )

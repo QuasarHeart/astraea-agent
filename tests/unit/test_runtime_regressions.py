@@ -338,6 +338,48 @@ async def test_execute_baseline_deadline_stops_before_optimization() -> None:
 
 
 @pytest.mark.asyncio
+async def test_repair_loop_uses_repair_reasoning_effort() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(
+        max_model_calls=1,
+        reasoning_effort="max",
+        execute_reasoning_effort="low",
+        repair_reasoning_effort="high",
+    )
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="repair-write",
+                        name="write_file",
+                        arguments={"path": "/app/report.txt", "content": "fixed"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            )
+        ]
+    )
+    profile = ModelProfile(supports_reasoning_effort=True)
+    gateway = ModelGateway(settings, profile, observer, client)
+    envelope = TaskEnvelope(
+        session="s-repair-effort",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+
+    await runner._execute_loop(prompt_name="repair")
+
+    assert client.calls[0]["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
 async def test_execute_loop_stops_on_repeated_successful_reads() -> None:
     from astraea_agent.agent.loop import AgentRunner
 

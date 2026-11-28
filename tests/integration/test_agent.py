@@ -101,9 +101,17 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
         ),
     ]
     client = ScriptedModelClient(turns)
-    settings = Settings(verification_enabled=True, max_repair_rounds=0)
+    settings = Settings(
+        verification_enabled=True,
+        max_repair_rounds=0,
+        reasoning_effort="max",
+        execute_reasoning_effort="high",
+        verify_reasoning_effort="medium",
+    )
     observer = Observer()
-    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    gateway = ModelGateway(
+        settings, ModelProfile(supports_reasoning_effort=True), observer, client
+    )
     envelope = TaskEnvelope(
         session="session-test",
         instruction="请生成包含计算结果的工程报告",
@@ -127,6 +135,10 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert "[Baseline mode]" in execution_messages
     execution_tools = {item["function"]["name"] for item in client.calls[2]["tools"]}
     assert execution_tools == {"write_file", "run_command"}
+    assert client.calls[0]["reasoning_effort"] == "max"
+    assert client.calls[1]["reasoning_effort"] == "max"
+    assert [call["reasoning_effort"] for call in client.calls[2:4]] == ["high", "high"]
+    assert client.calls[-1]["reasoning_effort"] == "medium"
     assert "independent execution-armed reviewer" in json.dumps(
         client.calls[-1]["messages"], ensure_ascii=False
     )
