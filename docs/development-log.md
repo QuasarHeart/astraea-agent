@@ -614,7 +614,7 @@ run `45c8bbfe5968` 产生 81MB audit、84,032 条 stream chunk、203 次 model r
 
 - AuditLogger 改为有界后台队列，磁盘写入不再阻塞事件循环；提供 flush/close，服务退出和 harness-ui run 结束时收尾。
 - `model.request` 只记录最近 8 条消息、messages_total、messages_omitted 和全历史 SHA-256；大段工具 content/raw_content/output/arguments 保存长度、SHA-256 与预览。
-- TaskState archive 的单条工具结果限制为约 12,000 字符 head/tail，完整原文仍由审计保存。
+- TaskState archive 当时采用约 12,000 字符 head/tail 摘要；该有损投影已在第 27 节移除。
 - 增加异步 flush、增量 request、大内容摘要和 archive 有界性测试。
 
 ### 21.3 真实产物回归
@@ -718,3 +718,23 @@ run `70f214acd59f` 的 Execute 30 分钟内产生 76,101 字符隐藏推理、0 
 - 没有新增工具结果清理、历史摘要替换、消息删除或有损上下文压缩。
 - 既有 `TaskState`、requirements、evidence、decisions、archive 和审计全部保留；求解器只做追加。
 - 模型上下文仍只接收紧凑计算结果，完整原始输出留在审计，避免用丢信息换 Token。
+
+## 27. 2026-11-29：移除文件读取与上下文投影截断
+
+### 27.1 实验证据
+
+run `f92e1057502b` 的 `agent_view.json` 实际为 11,572 bytes、201 行，首次 `read_file` 原始返回完整包含 L1-L201；但下一次模型请求中，工具结果被 `_ARCHIVE_TOOL_RESULT_CHARS=12000` 做 head+tail 压缩，head 停在约 L145，中间内容丢失。模型因此误判文件只到 145 行，并反复用 `max_lines=145` 重读。
+
+### 27.2 修复
+
+- 删除 `_ARCHIVE_TOOL_RESULT_CHARS` 与 `_archive_tool_content` head/tail 截断，工具结果完整进入 archive。
+- 删除 ToolExecutor、run_command、run_verifier_command 的 `max_tool_output_chars` 二次截断；只保留 evaluator 协议自己的 `truncated` 标记。
+- 删除 TextParser 200k、PDF 200 页/12k 字符、Excel 50 sheet/500 row/100 column/30k 字符、Email 200k、容器提取 500k/80k 等内部截断。
+- `read_file` 默认 `max_bytes` 提升到协议上限 10 MB；`excerpt_complete` 按实际行覆盖判断，`max_lines` 超过总行数也标记完整。
+- `source_notes` 保存完整返回内容，不再有单条 50k、总 150k 或 2k preview 预算；`update_task_state` 回执改为不带正文的 `source_note_index`。
+- 请求级 compact 不再覆盖完整 `state.archive`；`read_file` 工具结果在请求压缩中不截断。
+
+### 27.3 无损失边界
+
+- 完整对话、文件证据、工具结果与审计继续保留；没有新增消息删除、摘要替换或有损压缩。
+- 只有 PLE 协议单次 10 MB 读取上限、模型显式分页参数和 evaluator 自身输出上限会形成边界。

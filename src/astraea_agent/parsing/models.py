@@ -31,7 +31,7 @@ class ArtifactSummary:
     quantities: list[Quantity] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
-    def render_text(self, limit: int = 20_000) -> str:
+    def render_text(self) -> str:
         lines = [
             f"artifact: {self.path}",
             f"kind: {self.kind}",
@@ -47,15 +47,13 @@ class ArtifactSummary:
                 + "; ".join(
                     f"{item.symbol or 'value'}={item.value:g} {item.unit} "
                     f"dim={item.dimension} source={item.source}"
-                    for item in self.quantities[:50]
+                    for item in self.quantities
                 )
             )
         for warning in self.warnings:
             lines.append(f"warning: {warning}")
         lines.append("--- content ---")
         body = "\n\n".join(f"[{chunk.source_ref}]\n{chunk.text}" for chunk in self.chunks)
-        if len(body) > limit:
-            body = body[:limit] + "\n...[content truncated]"
         lines.append(body)
         return "\n".join(lines)
 
@@ -69,7 +67,7 @@ class ArtifactSummary:
                 "sha256": self.sha256,
                 "metadata": self.metadata,
                 "chunk_count": len(self.chunks),
-                "quantities": [item.model_dump() for item in self.quantities[:100]],
+                "quantities": [item.model_dump() for item in self.quantities],
                 "warnings": self.warnings,
             }
         }

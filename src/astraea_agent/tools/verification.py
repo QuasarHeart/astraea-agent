@@ -95,15 +95,10 @@ async def run_verifier_command(
             f"[verification command exit_code={exit_code} "
             f"timed_out={result.get('timed_out', False)}]\n{output}"
         )
-    limit = ctx.settings.max_tool_output_chars
-    if len(output) > limit:
-        head = int(limit * 0.35)
-        tail = limit - head - 64
-        output = output[:head] + f"\n...[head {head} + tail {tail}]...\n" + output[-tail:]
     return output, {
         "exit_code": exit_code,
         "timed_out": bool(result.get("timed_out")),
-        "truncated": bool(result.get("truncated")) or len(output) > limit,
+        "truncated": bool(result.get("truncated")),
         "verification_command": True,
         "workspace_changed": bool(changed_paths),
         "changed_paths": changed_paths[:20],

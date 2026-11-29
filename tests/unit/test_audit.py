@@ -10,9 +10,10 @@ from typing import Any, cast
 
 import pytest
 
+from astraea_agent.agent.loop_helpers import append_tool_result
 from astraea_agent.audit import AuditLogger
 from astraea_agent.config import Settings, load_settings
-from astraea_agent.contracts import ModelTurn, ToolCall
+from astraea_agent.contracts import ModelTurn, ToolCall, ToolResult
 from astraea_agent.models import ModelGateway, ModelProfile
 from astraea_agent.observability import Observer
 from astraea_agent.runtime import Budget
@@ -120,19 +121,32 @@ async def test_tool_call_and_untruncated_result_are_audited(tmp_path: Path) -> N
             write_lock=asyncio.Lock(),
         ),
     )
-    executor = ToolExecutor(registry, Settings(max_tool_output_chars=5), observer)
+    executor = ToolExecutor(registry, Settings(), observer)
     result = await executor.execute(
         ToolCall(id="call-1", name="echo", arguments={"text": "abcdefghij"}), context
     )
 
-    assert result.content.startswith("abcde")
+    assert result.content == "abcdefghij"
     observer.audit.flush()
     records = _records(path)
     call = next(record["data"]["call"] for record in records if record["event"] == "tool.call")
     output = next(record["data"] for record in records if record["event"] == "tool.result")
     assert call["arguments"] == {"text": "abcdefghij"}
     assert output["raw_content"] == "abcdefghij"
-    assert output["result"]["metadata"]["truncated"] is True
+    assert output["result"]["metadata"].get("truncated") is not True
+
+
+def test_tool_result_archive_keeps_full_content() -> None:
+    content = "\n".join(f"L{index}: " + "x" * 80 for index in range(1, 202))
+    messages: list[dict[str, Any]] = []
+
+    append_tool_result(
+        messages,
+        ToolResult(tool_call_id="read-1", name="read_file", ok=True, content=content),
+    )
+
+    assert messages[0]["content"] == content
+    assert "L201:" in messages[0]["content"]
 
 
 def test_model_request_audit_keeps_full_history_and_hash(tmp_path: Path) -> None:

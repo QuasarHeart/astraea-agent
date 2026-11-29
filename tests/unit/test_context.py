@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from astraea_agent.config import Settings
@@ -156,6 +158,25 @@ def test_compaction_refuses_immutable_prompt_above_hard_budget() -> None:
     ]
     with pytest.raises(ContextBudgetExceeded):
         builder.compact(state, messages)
+
+
+@pytest.mark.asyncio
+async def test_build_does_not_replace_full_task_archive() -> None:
+    settings = Settings(context_soft_ratio=0.0001, context_emergency_ratio=0.0002)
+    builder = ContextBuilder(settings, ModelProfile(max_context_tokens=1000))
+    state = _state()
+    for index in range(8):
+        state.archive.extend(
+            [
+                {"role": "assistant", "content": f"step {index}"},
+                {"role": "user", "content": f"result {index}"},
+            ]
+        )
+    before = copy.deepcopy(state.archive)
+
+    builder.build(state, Budget(60), "Execute", tools=[])
+
+    assert state.archive == before
 
 
 def test_prompt_summary_preserves_early_hard_constraints() -> None:

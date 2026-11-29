@@ -59,9 +59,6 @@ class EmailParser(ArtifactParser):
                     if isinstance(payload, bytes):
                         body_parts.append(payload.decode("utf-8", errors="replace"))
         text = "\n".join(body_parts)
-        if len(text) > 200_000:
-            warnings.append("Email body exceeds 200000 chars; truncated")
-            text = text[:200_000]
         chunks = [
             EvidenceChunk(
                 id=f"{path}:headers",

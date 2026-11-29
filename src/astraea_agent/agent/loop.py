@@ -642,7 +642,6 @@ class AgentRunner:
                 ),
             )
             self.model_calls += 1
-            self.context_builder.persist_projection(self.state, messages)
             self.context_builder.note_usage(turn.usage.input_tokens)
             await self._report_usage(turn)
             if turn.finish_reason in {"length", "max_tokens"}:

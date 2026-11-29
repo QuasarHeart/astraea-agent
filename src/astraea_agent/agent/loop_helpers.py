@@ -15,19 +15,10 @@ if TYPE_CHECKING:
     from ..tools.registry import ToolContext, ToolRegistry
 
 MAX_TOOL_CALLS_PER_TURN = 20
-_ARCHIVE_TOOL_RESULT_CHARS = 12000
 
 
 def _archive_tool_content(content: str) -> str:
-    if len(content) <= _ARCHIVE_TOOL_RESULT_CHARS:
-        return content
-    head = int(_ARCHIVE_TOOL_RESULT_CHARS * 0.35)
-    tail = _ARCHIVE_TOOL_RESULT_CHARS - head - 96
-    return (
-        content[:head]
-        + f"\n...[archive compacted {len(content)} chars; head {head} + tail {tail}]...\n"
-        + content[-tail:]
-    )
+    return content
 
 
 def append_assistant_turn(archive: list[dict], turn: ModelTurn) -> None:
@@ -55,27 +46,7 @@ def _metadata_preview(metadata: dict) -> str:
     # Vision payloads are projected as separate multimodal blocks; never
     # inline megabytes of base64 into the text preview.
     cleaned.pop("image_b64", None)
-    artifact = cleaned.get("artifact")
-    if isinstance(artifact, dict):
-        cleaned["artifact"] = {
-            key: artifact.get(key)
-            for key in (
-                "path",
-                "kind",
-                "status",
-                "size",
-                "sha256",
-                "chunk_count",
-                "quantities",
-                "warnings",
-            )
-            if key in artifact
-        }
-        quantities = cleaned["artifact"].get("quantities")
-        if isinstance(quantities, list):
-            cleaned["artifact"]["quantities"] = quantities[:20]
-    text = json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
-    return text[:4000] + "...[metadata truncated]" if len(text) > 4000 else text
+    return json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
 
 
 def _vision_block(result: ToolResult) -> dict | None:

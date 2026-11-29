@@ -13,12 +13,12 @@ from typing import Any
 
 from ..parsing import ArtifactParsingService
 from ..security import CommandPolicy
-from ..state.task import SOURCE_EXCERPT_LIMIT
 from ..structured import StructuredOutputError
 from .registry import CachedRead, ToolContext
 
 _CHUNK_BYTES = 8 * 1024 * 1024
 _PARSING = ArtifactParsingService()
+_READ_LIMIT_BYTES = 10 * 1024 * 1024
 
 _TEXT_LIKE = {
     "txt",
@@ -94,6 +94,37 @@ def _number_lines(text: str, offset_line: int, max_lines: int | None) -> str:
     return "\n".join(f"L{index + 1}: {lines[index]}" for index in range(start, end))
 
 
+def _coverage_metadata(
+    text: str,
+    *,
+    offset_line: int,
+    max_lines: int | None,
+    clipped: bool,
+    truncated_remote: bool,
+    raw: bool = False,
+) -> dict[str, Any]:
+    total_lines = len(text.splitlines())
+    if raw:
+        complete = not clipped and not truncated_remote
+        return {
+            "excerpt_complete": complete,
+            "total_lines": total_lines,
+            "returned_from_line": 1,
+            "returned_through_line": total_lines if complete else None,
+            "preview_only": False,
+        }
+    start = max(1, offset_line)
+    end = total_lines if max_lines is None else min(total_lines, start + max_lines - 1)
+    complete = start == 1 and end >= total_lines and not clipped and not truncated_remote
+    return {
+        "excerpt_complete": complete,
+        "total_lines": total_lines,
+        "returned_from_line": start,
+        "returned_through_line": end if start <= total_lines else None,
+        "preview_only": False,
+    }
+
+
 _CONTAINER_EXTRACT_SCRIPT = r"""
 import hashlib, json, sys
 path = {PATH!r}
@@ -160,7 +191,7 @@ try:
                 continue
             cws = cached[ws.title]
             lines = [f"[sheet {ws.title}]"]
-            for row in ws.iter_rows(max_row=1000, max_col=80):
+            for row in ws.iter_rows():
                 for cell in row:
                     if cell.value is None:
                         continue
@@ -236,14 +267,14 @@ try:
                 except Exception:
                     continue
                 chunks.append(f"===== {name} =====")
-                chunks.append(content[:80000])
+                chunks.append(content)
                 total += len(content)
         header = f"[archive listing: {len(entries)} entries]"
         listed = "\n".join(entries[:500])
         text = header + "\n" + listed + "\n" + "\n".join(chunks)
 except Exception as e:
     text = f"[container extraction failed: {type(e).__name__}: {e}]"
-print(json.dumps({"text": text[:500000], "sha256": digest, "size": size},
+print(json.dumps({"text": text, "sha256": digest, "size": size},
                  ensure_ascii=False))
 """
 
@@ -291,7 +322,7 @@ async def _container_extract(
 
 
 def _read_cache_key(path: str, args: dict[str, Any]) -> str:
-    max_bytes = max(1, min(int(args.get("max_bytes", 512 * 1024)), 10 * 1024 * 1024))
+    max_bytes = max(1, min(int(args.get("max_bytes", _READ_LIMIT_BYTES)), _READ_LIMIT_BYTES))
     max_lines_raw = args.get("max_lines")
     payload = {
         "path": path,
@@ -330,7 +361,7 @@ async def _read_file_uncached(
     args: dict[str, Any], ctx: ToolContext
 ) -> tuple[str, dict[str, Any]]:
     path = ctx.path_policy.normalize(str(args["path"]))
-    max_bytes = max(1, min(int(args.get("max_bytes", 512 * 1024)), 10 * 1024 * 1024))
+    max_bytes = max(1, min(int(args.get("max_bytes", _READ_LIMIT_BYTES)), _READ_LIMIT_BYTES))
     offset_line = int(args.get("offset_line", 1) or 1)
     max_lines_raw = args.get("max_lines")
     max_lines = int(max_lines_raw) if max_lines_raw is not None else None
@@ -345,12 +376,23 @@ async def _read_file_uncached(
             path, str(pages) if pages else None, str(sheet) if sheet else None, ctx
         )
         if probed is not None:
-            text, fingerprint = probed
+            full_text, fingerprint = probed
             digest = fingerprint.get("sha256", "")
-            size = fingerprint.get("size", len(text))
-            if max_lines is not None or offset_line != 1:
-                text = _number_lines(text, offset_line, max_lines)
-            text = text[:max_bytes]
+            size = fingerprint.get("size", len(full_text))
+            rendered = (
+                _number_lines(full_text, offset_line, max_lines)
+                if max_lines is not None or offset_line != 1
+                else full_text
+            )
+            was_clipped = len(rendered.encode("utf-8")) > max_bytes
+            text = rendered[:max_bytes] if was_clipped else rendered
+            coverage = _coverage_metadata(
+                full_text,
+                offset_line=offset_line,
+                max_lines=max_lines,
+                clipped=was_clipped,
+                truncated_remote=False,
+            )
             evidence = ctx.state.add_evidence(
                 "file",
                 path,
@@ -360,7 +402,9 @@ async def _read_file_uncached(
                     "size": size,
                     "sha256": digest,
                     "via": "container_probe",
-                    "excerpt": text[:3000],
+                    "excerpt": text,
+                    "rendered_chars": len(text),
+                    **coverage,
                 },
             )
             evidence.sha256 = digest
@@ -368,10 +412,11 @@ async def _read_file_uncached(
                 "path": path,
                 "size": size,
                 "sha256": digest,
+                **coverage,
                 "artifact": {
                     "path": path,
                     "kind": suffix,
-                    "status": "complete",
+                    "status": "complete" if coverage["excerpt_complete"] else "partial",
                     "size": size,
                     "sha256": digest,
                     "metadata": {"via": "container_probe"},
@@ -398,47 +443,35 @@ async def _read_file_uncached(
         except UnicodeDecodeError:
             decoded = full_raw.decode("utf-8", errors="replace")
         if raw_mode:
-            was_clipped = len(decoded) > max_bytes
-            text = decoded[:max_bytes]
+            was_clipped = len(decoded.encode("utf-8")) > max_bytes
+            text = decoded.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
         else:
             rendered_lines = _number_lines(decoded, offset_line, max_lines)
             was_clipped = len(rendered_lines.encode("utf-8")) > max_bytes
-            text = rendered_lines[:max_bytes] if was_clipped else rendered_lines
-            # Preserve quantities evidence for state tracking on small files.
-        excerpt_complete = (
-            offset_line == 1
-            and max_lines is None
-            and not truncated_remote
-            and not was_clipped
-            and len(text) <= SOURCE_EXCERPT_LIMIT
+            text = (
+                rendered_lines.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
+                if was_clipped
+                else rendered_lines
+            )
+        coverage = _coverage_metadata(
+            decoded,
+            offset_line=offset_line,
+            max_lines=max_lines,
+            clipped=was_clipped,
+            truncated_remote=truncated_remote,
+            raw=raw_mode,
         )
-        artifact_metadata: dict[str, Any]
-        if len(full_raw) <= 200_000:
-            artifact = await _PARSING.parse_async(path, full_raw)
-            if truncated_remote:
-                artifact.status = "partial"
-                artifact.warnings.append(
-                    "PLE read result truncated; SHA256 covers only the returned prefix"
-                )
-                artifact.metadata["truncated"] = True
-                artifact.metadata["sha256_scope"] = "prefix"
-                artifact.metadata["remote_size"] = remote_size
-                artifact.size = int(remote_size or len(full_raw))
-            artifact_metadata = artifact.tool_metadata()
-        else:
-            artifact_metadata = {
-                "artifact": {
-                    "path": path,
-                    "kind": "text",
-                    "status": "partial" if truncated_remote else "complete",
-                    "size": int(remote_size or len(full_raw)),
-                    "sha256": digest,
-                    "metadata": {"truncated": truncated_remote},
-                    "chunk_count": 1,
-                    "quantities": [],
-                    "warnings": ["Large text: quantities indexing skipped"],
-                }
-            }
+        artifact = await _PARSING.parse_async(path, full_raw)
+        if truncated_remote:
+            artifact.status = "partial"
+            artifact.warnings.append(
+                "PLE read result truncated; SHA256 covers only the returned prefix"
+            )
+            artifact.metadata["truncated"] = True
+            artifact.metadata["sha256_scope"] = "prefix"
+            artifact.metadata["remote_size"] = remote_size
+            artifact.size = int(remote_size or len(full_raw))
+        artifact_metadata = artifact.tool_metadata()
         evidence = ctx.state.add_evidence(
             "file",
             path,
@@ -448,9 +481,9 @@ async def _read_file_uncached(
                 "size": remote_size,
                 "sha256": digest,
                 "artifact": artifact_metadata["artifact"],
-                "excerpt": text[:SOURCE_EXCERPT_LIMIT],
-                "excerpt_complete": excerpt_complete,
+                "excerpt": text,
                 "rendered_chars": len(text),
+                **coverage,
             },
         )
         evidence.sha256 = digest
@@ -458,6 +491,7 @@ async def _read_file_uncached(
             "path": path,
             "size": remote_size,
             "sha256": digest,
+            **coverage,
             **artifact_metadata,
         }
 
@@ -471,23 +505,32 @@ async def _read_file_uncached(
         artifact.metadata["sha256_scope"] = "prefix"
         artifact.metadata["remote_size"] = remote_size
         artifact.size = int(remote_size or len(full_raw))
-    full_rendered = artifact.render_text(limit=max(max_bytes + 1, 200_000))
+    full_rendered = artifact.render_text()
     if offset_line != 1 or max_lines is not None:
         # Paging over the rendered projection for binary kinds.
         paged = _number_lines(full_rendered, offset_line, max_lines)
-        was_clipped = len(paged) > max_bytes
-        text = paged[:max_bytes]
+        was_clipped = len(paged.encode("utf-8")) > max_bytes
+        text = (
+            paged.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
+            if was_clipped
+            else paged
+        )
     else:
-        was_clipped = len(full_rendered) > max_bytes
-        text = full_rendered[:max_bytes]
-    excerpt_complete = (
-        offset_line == 1
-        and max_lines is None
-        and not truncated_remote
-        and artifact.status == "complete"
-        and not was_clipped
-        and len(text) <= SOURCE_EXCERPT_LIMIT
+        was_clipped = len(full_rendered.encode("utf-8")) > max_bytes
+        text = (
+            full_rendered.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
+            if was_clipped
+            else full_rendered
+        )
+    coverage = _coverage_metadata(
+        full_rendered,
+        offset_line=offset_line,
+        max_lines=max_lines,
+        clipped=was_clipped,
+        truncated_remote=truncated_remote,
     )
+    if artifact.status != "complete":
+        coverage["excerpt_complete"] = False
     artifact_metadata = artifact.tool_metadata()
     evidence = ctx.state.add_evidence(
         "file",
@@ -499,9 +542,9 @@ async def _read_file_uncached(
             "size": remote_size,
             "sha256": digest,
             "artifact": artifact_metadata["artifact"],
-            "excerpt": text[:SOURCE_EXCERPT_LIMIT],
-            "excerpt_complete": excerpt_complete,
+            "excerpt": text,
             "rendered_chars": len(text),
+            **coverage,
         },
     )
     evidence.sha256 = digest
@@ -509,6 +552,7 @@ async def _read_file_uncached(
         "path": path,
         "size": remote_size,
         "sha256": digest,
+        **coverage,
         **artifact_metadata,
     }
 
@@ -851,19 +895,6 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
     return metadata
 
 
-def _truncate_head_tail(output: str, limit: int) -> str:
-    if len(output) <= limit:
-        return output
-    if limit < 1000:
-        return output[:limit] + "\n...[output truncated]"
-    head_len = int(limit * 0.35)
-    tail_len = limit - head_len - 64
-    head = output[:head_len]
-    tail = output[-tail_len:] if tail_len > 0 else ""
-    notice = f"head {head_len} + tail {tail_len} of {len(output)}"
-    return head + f"\n...[output truncated, showing {notice} chars]\n" + tail
-
-
 async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
     command = str(args["command"])
     CommandPolicy.check(command, ctx.path_policy)
@@ -892,7 +923,6 @@ async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict
     if exit_code != 0 or result.get("timed_out"):
         header = f"[command exit_code={exit_code} timed_out={result.get('timed_out', False)}]\n"
         output = header + output
-    output = _truncate_head_tail(output, ctx.settings.max_tool_output_chars)
     return output, {
         "exit_code": exit_code,
         "timed_out": result.get("timed_out", False),
@@ -1059,7 +1089,12 @@ async def update_task_state(args: dict[str, Any], ctx: ToolContext) -> tuple[str
 READ_SCHEMA = _object_schema(
     {
         "path": {"type": "string", "minLength": 1},
-        "max_bytes": {"type": "integer", "minimum": 1, "maximum": 10_485_760, "default": 524_288},
+        "max_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10_485_760,
+            "default": 10_485_760,
+        },
         "offset_line": {"type": "integer", "minimum": 1, "default": 1},
         "max_lines": {"type": "integer", "minimum": 1, "maximum": 100000},
         "pages": {"type": "string"},

@@ -27,13 +27,10 @@ class TextParser(ArtifactParser):
                     metadata["top_level_keys"] = list(payload)[:100]
             except json.JSONDecodeError as exc:
                 warnings.append(f"JSON parsing failed: {exc}")
-        if len(text) > 200_000:
-            warnings.append("Text exceeds 200000 chars; indexing only the first 200000")
-            text = text[:200_000]
         return summary(
             path,
             self.kind,
-            "partial" if warnings else "complete",
+            "complete",
             data,
             metadata=metadata,
             chunks=chunk_text(text, path),

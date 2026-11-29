@@ -30,7 +30,8 @@
 - `audit_raw_stream_interval_sec >= 0.1`；
 - `structured_output_mode` 必须是 `auto`、`strict` 或 `off`；
 - `max_structured_repairs` 必须在 0～3 之间；
-- `max_compute_output_chars >= 1000`，`solver_time_limit_sec` 必须为正数。
+- `max_compute_output_chars >= 1000`，`solver_time_limit_sec` 必须为正数；
+- `read_file` 默认 `max_bytes=10_485_760`，只受 PLE 协议单次 10 MB 上限约束；Harness 不再对工具结果、文本解析或 `source_notes` 施加额外字符截断。
 
 不满足直接抛错，不让坏配置跑起来。
 
@@ -66,7 +67,6 @@
 | `read_cache_max_entries` / `read_cache_max_chars` | 64 / 32000000 | 任务本地读取缓存上限 |
 | `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
 | `max_read_concurrency` | 6 | 读工具并发 |
-| `max_tool_output_chars` | 131072 | 工具输出上限 |
 | `max_compute_output_chars` | 20000 | `run_python` / `solve_constraints` 返回给模型的紧凑输出上限；完整输出仍进审计 |
 | `solver_time_limit_sec` | 120 | 任务容器内求解器的最大计算时间 |
 | `max_final_message_chars` | 131072 | 最终消息上限 |

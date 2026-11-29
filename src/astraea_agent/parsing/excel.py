@@ -31,18 +31,10 @@ class ExcelParser(ArtifactParser):
             chunks: list[EvidenceChunk] = []
             warnings: list[str] = []
             sheet_meta: list[dict[str, object]] = []
-            for sheet in workbook.worksheets[:50]:
+            for sheet in workbook.worksheets:
                 cached_sheet = cached[sheet.title]
                 lines: list[str] = []
-                max_row = int(sheet.max_row or 0)
-                max_column = int(sheet.max_column or 0)
-                if max_row > 500:
-                    warnings.append(f"{sheet.title} exceeds 500 rows; parsing only the first 500")
-                if max_column > 100:
-                    warnings.append(
-                        f"{sheet.title} exceeds 100 columns; parsing only the first 100"
-                    )
-                rows = sheet.iter_rows(max_row=min(max_row, 500), max_col=min(max_column, 100))
+                rows = sheet.iter_rows()
                 for row in rows:
                     for cell in row:
                         if cell.value is None:
@@ -63,9 +55,6 @@ class ExcelParser(ArtifactParser):
                 )
                 if lines:
                     text = "\n".join(lines)
-                    if len(text) > 30_000:
-                        warnings.append(f"{sheet.title} text exceeds 30000 chars; truncated")
-                        text = text[:30_000]
                     chunks.append(
                         EvidenceChunk(
                             id=f"{path}:sheet:{sheet.title}",
@@ -74,8 +63,6 @@ class ExcelParser(ArtifactParser):
                             metadata={"sheet": sheet.title},
                         )
                     )
-            if len(workbook.worksheets) > 50:
-                warnings.append("Workbook exceeds 50 sheets; parsing only the first 50")
             if getattr(workbook, "_external_links", []):
                 warnings.append("Workbook contains external links")
             metadata = {

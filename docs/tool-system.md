@@ -9,7 +9,7 @@ ToolDefinition（schema + mode + handler）
         │
 ToolRegistry（注册表）
         │
-ToolExecutor（校验、策略、并发、截断、回执）
+ToolExecutor（校验、策略、并发、完整回执）
         │
 ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、幂等回执、并发/写锁）
 ```
@@ -23,7 +23,7 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 | 工具 | mode | 用途 |
 |---|---|---|
 | `survey_repository` | read | 生成文件清单、类型分类、版本线索，写入 `state.repository` |
-| `read_file` | read | 按后缀自动选择解析：容器原生提取（PDF/XLSX/XLSM/DOCX/PPTX/EML）、文本分页、失败回退到统一解析服务 |
+| `read_file` | read | 按后缀自动选择解析：容器原生提取（PDF/XLSX/XLSM/DOCX/PPTX/EML）、文本分页、失败回退到统一解析服务；默认 10 MB，`excerpt_complete` 按实际覆盖行数判断 |
 | `view_image` | read | 把图像或 PDF 页渲染成多模态视口，支持 crop / grid / dpi |
 | `write_file` | write | 在任务容器内写入或原子替换文件 |
 | `edit_file` | write | 精确多块文本替换，不重写整文件 |
@@ -41,8 +41,8 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 
 - **没有 `inspect_workspace`**：目录粗图由 `BootstrapProbe` 零轮次给出，语义索引由 `survey_repository` 负责。
 - **没有独立 `record_lesson` / `add_lesson` / `add_evidence` 工具**：它们都是 `update_task_state` 的 operation。
-- `read_file` 的格式匹配是实现细节，模型只调用一个入口；DWG 和旧版 XLS 目前不支持。
 - `read_file` 使用任务本地、有界 LRU 缓存；键包含规范化路径和完整分页/提取参数，相同读取直接返回缓存并标记 `cache_hit`。相同 key 的并发读取通过 `lock_for()` 合并，避免同时重复解析。写入、编辑、原子替换和任意 `run_command` / `run_python` / `solve_constraints` 都会使相关缓存失效；写请求在可能修改文件之前失效，避免远端已写入但客户端超时时读到旧内容。
+- `read_file` 默认使用 PLE 协议允许的最大 10 MB；Harness 不再用 12k/50k/200k 等内部阈值截断已读取的文本、工具结果或 `source_notes`。只有任务声明的 `max_bytes` / `max_lines` 或 evaluator 的协议上限能形成分页边界。
 - **没有 provider-hosted code execution**：`run_python` 和 `solve_constraints` 都通过 PLE `write_file` + `exec` 在任务容器执行，不使用模型供应商的托管代码工具。
 - `run_python` 的临时脚本固定在 `/tmp/astraea_compute/`；该目录本身不算 Baseline 工件，脚本必须额外产生非空真实文件变化才能打开 Baseline。
 - `run_python` 返回最后一个单行 JSON 作为 `result`，原始输出保留在 `compute.execution` 审计事件；模型上下文只接收紧凑回执。
@@ -204,14 +204,14 @@ Verify 不暴露通用 `run_command`；只读性由 registry、`run_verifier_com
    - `read`：`read_semaphore` 并发（默认 6，由 `max_read_concurrency` 配置）；
    - `write`：`write_lock` 串行；
    - `state`：直接执行；
-8. 输出超过 `max_tool_output_chars`（默认 131072）时做 head+tail 截断，并标记 `truncated=true`；`run_python` 先返回紧凑 JSON，完整原始输出另记 `compute.execution` 审计；
+8. 工具结果完整进入 `ToolResult` 与 `state.archive`，不再做 head+tail 截断；`run_python` 仍返回紧凑 JSON，完整原始输出另记 `compute.execution` 审计；
 9. 统一以 `ToolResult` 返回，审计记 `tool.result`；成功的可幂等覆盖写保存回执供下一次连续重放。
 
 捕获规则：
 
 - `TaskCancelled` 和 `BudgetExceeded` 直接向上抛，不转成普通工具错误；
 - schema 校验失败、未知工具、handler 异常都转成失败回执给模型；
-- 截断后代码会把结果保存下来，后续 rounds 可以用分页参数重新读取，不要一次读全文件。
+- evaluator 协议返回 `truncated=true` 时，metadata 明确标记协议截断；Harness 不再追加自己的字符阈值。
 
 ## 5. MCP 按需暴露
 

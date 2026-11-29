@@ -97,7 +97,7 @@ def test_unknown_binary_is_unsupported() -> None:
     assert result.status == "unsupported"
 
 
-def test_excel_over_limit_is_partial() -> None:
+def test_excel_beyond_legacy_limits_is_complete() -> None:
     from openpyxl import Workbook
 
     workbook = Workbook()
@@ -107,8 +107,19 @@ def test_excel_over_limit_is_partial() -> None:
     stream = BytesIO()
     workbook.save(stream)
     result = _service().parse("/app/large.xlsx", stream.getvalue())
-    assert result.status == "partial"
-    assert any("exceeds 500 rows" in warning for warning in result.warnings)
+    assert result.status == "complete"
+    assert any("beyond limit" in chunk.text for chunk in result.chunks)
+    assert not any("exceeds 500 rows" in warning for warning in result.warnings)
+
+
+def test_text_parser_preserves_content_beyond_legacy_limit() -> None:
+    text = "head\n" + "x" * 250_000 + "\ntail"
+    result = _service().parse("/app/large.txt", text.encode("utf-8"))
+
+    assert result.status == "complete"
+    rendered = result.render_text()
+    assert "tail" in rendered
+    assert len(rendered) >= len(text)
 
 
 @pytest.mark.asyncio

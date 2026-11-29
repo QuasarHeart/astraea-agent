@@ -29,6 +29,7 @@ from astraea_agent.tools.workspace import (
     STATE_SCHEMA,
     read_file,
     run_command,
+    update_task_state,
     write_file,
 )
 from tests.fakes import FakeTransport
@@ -446,6 +447,58 @@ async def test_read_file_preserves_complete_medium_source_excerpt_and_invalidate
     assert all(
         item["source"] != "/app/agent_view.json" for item in summary_after_write["source_notes"]
     )
+
+
+@pytest.mark.asyncio
+async def test_read_file_marks_complete_when_requested_lines_exceed_total() -> None:
+    ctx = _context()
+    text = "\n".join(f'{{"row": {index}}}' for index in range(201))
+    ctx.transport.files["/app/agent_view.json"] = text.encode("utf-8")
+
+    content, metadata = await read_file(
+        {"path": "agent_view.json", "max_lines": 600}, ctx
+    )
+
+    assert "L201:" in content
+    assert metadata["excerpt_complete"] is True
+    assert metadata["total_lines"] == 201
+    assert metadata["returned_through_line"] == 201
+    note = json.loads(ctx.state.prompt_summary())["source_notes"][0]
+    assert note["excerpt_complete"] is True
+    assert "L201:" in note["excerpt"]
+
+
+@pytest.mark.asyncio
+async def test_source_notes_keep_full_large_excerpt_without_preview_budget() -> None:
+    ctx = _context()
+    text = "\n".join(f"L{index}:" + "x" * 40 for index in range(1, 3001))
+    ctx.transport.files["/app/large.txt"] = text.encode("utf-8")
+
+    await read_file({"path": "large.txt"}, ctx)
+    summary = json.loads(ctx.state.prompt_summary())
+    note = next(item for item in summary["source_notes"] if item["source"] == "/app/large.txt")
+
+    assert note["excerpt_complete"] is True
+    assert note["preview_only"] is False
+    assert len(note["excerpt"]) > 100_000
+    assert "L3000:" in note["excerpt"]
+
+
+@pytest.mark.asyncio
+async def test_state_receipt_source_index_has_descriptors_not_preview_content() -> None:
+    ctx = _context()
+    ctx.transport.files["/app/input.txt"] = b"first\nsecond\n"
+    await read_file({"path": "input.txt", "max_lines": 1}, ctx)
+
+    _content, metadata = await update_task_state(
+        {"operations": [{"op": "set_goal", "goal": "descriptor receipt"}]}, ctx
+    )
+
+    index = metadata["current_state"]["source_note_index"]
+    assert index[0]["excerpt_complete"] is False
+    assert index[0]["returned_through_line"] == 1
+    assert "excerpt" not in index[0]
+    assert metadata["current_state"]["contract"]["goal"] == "descriptor receipt"
 
 
 @pytest.mark.asyncio

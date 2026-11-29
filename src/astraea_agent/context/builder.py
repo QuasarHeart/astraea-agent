@@ -225,6 +225,10 @@ def _truncate_text(text: str, limit: int, role: str) -> str:
 
 
 def _compact_message(message: dict[str, Any], arg_limit: int, text_limit: int) -> None:
+    if message.get("role") == "tool" and message.get("name") == "read_file":
+        # File evidence is already retained in TaskState.source_notes. Never
+        # truncate the paired read result itself.
+        return
     _compact_tool_arguments(message, arg_limit)
     content = message.get("content")
     if isinstance(content, list):
@@ -388,7 +392,7 @@ class ContextBuilder:
             *copy.deepcopy(state.archive),
             {"role": "user", "content": reminder},
         ]
-        result = self.compact(state, messages, tools=tools, persist_task_archive=True)
+        result = self.compact(state, messages, tools=tools, persist_task_archive=False)
         self._last_built_estimate = estimate_request_tokens(result, tools)
         return result
 

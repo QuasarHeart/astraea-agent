@@ -30,7 +30,6 @@ max_inflight_requests = 6
 max_read_concurrency = 6
 read_cache_max_entries = 64
 read_cache_max_chars = 32000000
-max_tool_output_chars = 131072
 max_compute_output_chars = 20000
 solver_time_limit_sec = 120
 max_final_message_chars = 131072

@@ -24,7 +24,7 @@ class PDFParser(ArtifactParser):
             chunks: list[EvidenceChunk] = []
             warnings: list[str] = []
             empty_pages = 0
-            for index, page in enumerate(reader.pages[:200]):
+            for index, page in enumerate(reader.pages):
                 try:
                     text = page.extract_text() or ""
                 except Exception as exc:
@@ -36,15 +36,13 @@ class PDFParser(ArtifactParser):
                 chunks.append(
                     EvidenceChunk(
                         id=f"{path}:page:{index + 1}",
-                        text=text[:12000],
+                        text=text,
                         source_ref=f"page:{index + 1}",
                         metadata={"page": index + 1},
                     )
                 )
             if empty_pages:
                 warnings.append(f"{empty_pages} pages have no text; likely scans")
-            if len(reader.pages) > 200:
-                warnings.append("PDF exceeds 200 pages; parsing only the first 200")
             metadata = {
                 "pages": len(reader.pages),
                 "encrypted": reader.is_encrypted,

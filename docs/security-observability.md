@@ -72,7 +72,7 @@
 - 单文件约 200MB 时轮转，不设总大小上限；完整 trace 可能占用较多磁盘，需定期清理旧 run；
 - `model.request` 保留完整消息列表；
 - raw reasoning/content chunk 按 `audit_raw_stream_interval_sec=0.5` 合并写入，工具调用、finish_reason 和 usage chunk 仍立即记录，避免长推理产生数十万条同步审计事件。
-- TaskState archive 中的单条工具结果限制为约 12,000 字符 head/tail 摘要；完整原始输出仍由工具审计保留，后续需要时用分页/重新读取获取。
+- TaskState archive 保留完整工具结果，不做 12,000 字符 head/tail 摘要；请求级压缩不覆盖完整 archive。完整文件内容同时保留在 `TaskState.source_notes`，避免模型误判文件边界后反复分页。
 
 脱敏：`audit.redact()` 会把 `Authorization` / `api_key` / `password` / `token` 等敏感键以及 Bearer/sk- / AIza / GitHub token 模式替换为 `[REDACTED]`。
 

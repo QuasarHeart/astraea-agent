@@ -84,7 +84,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 - 首次真实工件硬截止为 `first_artifact_timeout_sec=1800`（30 分钟）。截止前仍未通过 Baseline 差分门禁时，记录 `execute.first_artifact_timeout` 并结束 Execute；当前模型请求的 timeout 会被压缩到剩余截止时间，从而取消在途请求。旧 `execute_baseline_timeout_sec=1800` 保留为兼容外层边界，两者同值，运行时先检查首次工件截止。
 - 首次行动使用独立 `first_action_timeout_sec=120` 累计上限：在第一次工具实际执行前，模型请求 timeout 取首次行动与首次工件 deadline 的较小值。超时后注入 `_FIRST_ACTION_NOTICE`，只给一次 `first_action_recovery_sec=60` 恢复窗口；仍无工具执行则记录 `execute.first_action_timeout` 并结束 Execute。首次行动门禁不删除消息历史，也不降低 reasoning effort。
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。模型请求默认允许并行工具调用，读操作由 `max_read_concurrency=6` 限制为最多 6 路同时执行；流式生成超过 `max_stream_tool_calls=20` 时提前取消，但保留前 20 个完整调用执行，避免“停止批量生成”变成“整轮无法行动”。
-- 工具结果追加到 `state.archive`；单条结果超过约 12,000 字符时保存 head/tail 摘要，完整原文仍进入审计。视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。每个主执行工具轮次完成后保存 durable checkpoint。
+- 工具结果完整追加到 `state.archive`，不再做 12,000 字符 head/tail 截断；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。每个主执行工具轮次完成后保存 durable checkpoint。
 - `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 是有界恢复：注入 runtime notice，要求下一轮立即调用一个有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。
@@ -93,6 +93,8 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 - 每 10 个主执行工具轮次，调度一次异步技能审查；审查只读深拷贝，失败不影响主循环。
 - Constraint Ledger 使用独立 `verification_status`（unknown/satisfied/violated/inferred）和 `evidence_ids`；模型通过 `set_requirement_status` 回写，Verifier finding 带 `requirement_id` 时也会自动生成证据并更新。
 - `solve_constraints` 将每个候选追加到 `TaskState.solver_candidates`，保存变量、约束状态、目标值、可行性和求解器元数据，并返回当前候选集的 Pareto ID；Pareto 过滤只计算非支配子集，不删除任何历史候选。
+- `ContextBuilder` 的请求级压缩不再把压缩投影写回 `state.archive`；完整对话保持 append-only。`read_file` 结果在请求压缩中不被截断，完整文件内容同时保留在 `TaskState.source_notes`。
+- `source_notes` 保存每个已读文件的完整返回内容，不再受单条 50k 或总 150k 预算限制；`excerpt_complete` 按实际行覆盖判断，`max_lines` 大于总行数也标记完整。`update_task_state` 回执只提供 `source_note_index` 描述符，不提供容易被误认为全文的预览。
 
 预算边界：`max_model_calls=400`、`max_tool_calls=1200`。感觉排不完时，循环返回现有结果并收尾，而不是无限追加。
 

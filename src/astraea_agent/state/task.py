@@ -25,10 +25,6 @@ ConstraintStatus = Literal["unknown", "satisfied", "violated", "inferred"]
 EvidenceKind = Literal["instruction", "file", "derived", "model_assertion"]
 StepStatus = Literal["pending", "running", "done", "failed", "skipped"]
 
-SOURCE_EXCERPT_LIMIT = 50_000
-_SOURCE_NOTES_BUDGET = 150_000
-_SNAPSHOT_NOTES_BUDGET = 12_000
-
 
 def _next_id(prefix: str, registry: dict[str, Any]) -> str:
     index = 1
@@ -490,10 +486,10 @@ class TaskState:
                     and existing.metadata.get("excerpt_complete")
                     and not incoming_meta.get("excerpt_complete")
                 ):
-                    # Keep a complete full-file cache when a later call inspects only
-                    # a paged slice of the same unchanged file.
-                    incoming_meta["excerpt"] = existing.metadata.get("excerpt", "")
-                    incoming_meta["excerpt_complete"] = True
+                    # A later paged inspection must never replace a complete
+                    # full-file evidence record with a partial slice.
+                    existing.summary = summary[:4000]
+                    return existing
                 existing.summary = summary[:4000]
                 if digest:
                     existing.sha256 = digest
@@ -1097,11 +1093,7 @@ class TaskState:
                 }
                 for item in self.plan[-24:]
             ],
-            "source_notes": self._render_source_notes(
-                max_items=6,
-                per_item_limit=3000,
-                total_budget=_SNAPSHOT_NOTES_BUDGET,
-            ),
+            "source_note_index": self._source_note_index(),
         }
         return {
             "counts": after,
@@ -1221,11 +1213,7 @@ class TaskState:
                 {"id": item.id, "source": item.source, "summary": item.summary}
                 for item in list(self.evidence.values())[-20:]
             ],
-            "source_notes": self._render_source_notes(
-                max_items=8,
-                per_item_limit=SOURCE_EXCERPT_LIMIT,
-                total_budget=_SOURCE_NOTES_BUDGET,
-            ),
+            "source_notes": self._render_source_notes(),
             "lessons": [
                 {
                     "id": item.id,
@@ -1285,44 +1273,41 @@ class TaskState:
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
-    def _render_source_notes(
-        self,
-        *,
-        max_items: int,
-        per_item_limit: int,
-        total_budget: int,
-    ) -> list[dict[str, Any]]:
+    def _source_note_index(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "source": item.source,
+                "sha256": item.sha256,
+                "size": item.metadata.get("size"),
+                "excerpt_available": bool(item.metadata.get("excerpt")),
+                "excerpt_chars": len(str(item.metadata.get("excerpt", ""))),
+                "excerpt_complete": bool(item.metadata.get("excerpt_complete")),
+                "total_lines": item.metadata.get("total_lines"),
+                "returned_from_line": item.metadata.get("returned_from_line"),
+                "returned_through_line": item.metadata.get("returned_through_line"),
+            }
+            for item in reversed(list(self.evidence.values()))
+            if item.kind == "file"
+        ]
+
+    def _render_source_notes(self) -> list[dict[str, Any]]:
         notes: list[dict[str, Any]] = []
-        used_chars = 0
         for item in reversed(list(self.evidence.values())):
             if item.kind != "file" or not item.metadata.get("excerpt"):
                 continue
-            raw_excerpt = str(item.metadata.get("excerpt", ""))
-            stored_complete = bool(item.metadata.get("excerpt_complete", False))
-            remaining = max(0, total_budget - used_chars)
-            if remaining <= 0:
-                break
-            item_cap = min(per_item_limit, remaining)
-            if len(raw_excerpt) > item_cap:
-                # Fall back to a compact preview once cumulative budget gets tight.
-                preview_cap = min(item_cap, 2000)
-                excerpt = raw_excerpt[:preview_cap]
-                complete = False
-            else:
-                excerpt = raw_excerpt
-                complete = stored_complete
-            used_chars += len(excerpt)
-            entry: dict[str, Any] = {
-                "source": item.source,
-                "sha256": item.sha256,
-                "excerpt_complete": complete,
-                "excerpt": excerpt,
-            }
-            if item.metadata.get("size") is not None:
-                entry["size"] = item.metadata["size"]
-            notes.append(entry)
-            if len(notes) >= max_items:
-                break
+            notes.append(
+                {
+                    "source": item.source,
+                    "sha256": item.sha256,
+                    "size": item.metadata.get("size"),
+                    "excerpt_complete": bool(item.metadata.get("excerpt_complete")),
+                    "excerpt": str(item.metadata.get("excerpt", "")),
+                    "total_lines": item.metadata.get("total_lines"),
+                    "returned_from_line": item.metadata.get("returned_from_line"),
+                    "returned_through_line": item.metadata.get("returned_through_line"),
+                    "preview_only": False,
+                }
+            )
         return notes
 
     def _recent_task_notes(self) -> list[dict[str, str]]:

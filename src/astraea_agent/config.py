@@ -52,7 +52,6 @@ class Settings:
     max_read_concurrency: int = 6
     read_cache_max_entries: int = 64
     read_cache_max_chars: int = 32_000_000
-    max_tool_output_chars: int = 131072
     max_compute_output_chars: int = 20000
     solver_time_limit_sec: int = 120
     max_final_message_chars: int = 131072

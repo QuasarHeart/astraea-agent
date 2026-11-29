@@ -91,7 +91,6 @@ soft deadline  = hard deadline - reserve
 | `summary_timeout_sec` | 120 | 摘要/收尾超时 |
 | `skill_review_timeout_sec` | 180 | 异步 Skill Review 总上限；主任务 soft budget 不足时进一步缩短 |
 | `max_read_concurrency` | 6 | 读工具并发 |
-| `max_tool_output_chars` | 131072 | 单次工具输出上限 |
 | `max_final_message_chars` | 131072 | 最终消息上限 |
 | `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
 | `max_inflight_requests` | 6（上限 8） | PLE 并发请求上限 |
