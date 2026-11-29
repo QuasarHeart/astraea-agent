@@ -1,8 +1,9 @@
 # 开发日志：重复读取与超长思考治理
 
-- 更新日期：2026-11-28
+- 更新日期：2026-11-29
 - 适用范围：`astraea-agent` 主执行、Planning、Verifier 与 `harness-ui` 本地运行
 - 核心约束：不通过降低 `reasoning_effort` 或缩小 `max_output_tokens` 解决问题；本地强模型测试保持 `max` 与 393,216 全局输出预算
+- 阅读说明：本文件按时间保留实验与修复记录；旧条目中的“当前值/已知边界”只代表当时状态，当前实现真值以 `architecture.md`、`runtime-workflow.md`、`tool-system.md` 和 `configuration-operations.md` 为准。
 
 ## 1. 问题一：重复读取同一文件
 
@@ -781,3 +782,22 @@ run `f92e1057502b` 的 `agent_view.json` 实际为 11,572 bytes、201 行，首�
 ### 29.3 边界
 
 DWG 转换器、FreeCAD、RAR 后端和动态浏览器属于可选外部能力；缺失时返回 warning/unsupported，不静默省略内容。未知归档二进制成员仍只保留条目/错误信息，不伪装为完整语义解析。
+
+## 30. 2026-11-29：执行环境审计、Docker 测试规范与文档图更新
+
+### 30.1 run `3ae09716de1c` 根因
+
+Plan 阶段 `read_file /app/files/...` 成功，Execute 阶段同一路径在 `run_python` 中 FileNotFound。后续探测显示 Python cwd 为 `/home/yys/astraea`，`/app` 不存在。代码核对确认：阶段切换只修改 `TaskKernel` 状态，不更换 transport 或 workdir；根因是 `LocalSandboxTransport.exec` 只在宿主 shell 命令字符串上替换虚拟根，`run_python` 脚本内容不翻译，且 subprocess 未设置容器 cwd。该 run 最后在途请求因 UI 重启被终止。
+
+### 30.2 本地测试规范
+
+- 正确性基准改为官方 `ple/eval/run.py`：harness serve 容器 + 官方 task 容器 + Harbor verifier。
+- `submission.yaml.install` 可在 harness 镜像构建时联网装库；task 容器运行时无互联网，依赖不能从 serve 镜像自动继承。
+- task 镜像按 `environment/` 内容 hash 缓存；每次 run 新建容器，结束后删除容器，不每次重建镜像。
+- harness-ui 当前 `LocalSandboxTransport` 明确标为 debug-only，不用于路径、cwd、依赖或 MCP 结论。
+
+### 30.3 文档修正
+
+- 更新 `PLE_LOCAL_TESTING.md` 的 Docker 状态、单题命令、镜像/容器生命周期和排错流程。
+- 修正 `context-state.md` 中“压缩投影写回 archive、丢弃旧轮次”的过时描述，改为请求投影与 append-only 权威 archive 分离。
+- 架构入口、README、harness-ui README 与七模块架构图统一使用 12 px Mermaid 主题，缩短节点标签并补充官方 Docker 执行链路。

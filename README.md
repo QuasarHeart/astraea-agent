@@ -10,46 +10,39 @@ Astraea Agent 是面向 PLE（Physical-Engineering's Last Exam）的长程工程
 - **独立验证与 Package preflight**：确定性检查、格式/Schema 校验、只读模型验证和 fresh 文件指纹共同决定能否进入 `DONE`。
 - **可靠模型接入**：OpenAI-compatible 流式调用、分阶段推理强度、结构化输出、provider 降级、有界恢复和完整审计。
 - **通用工具平面**：文件、搜索、视觉、命令、状态、MCP 与任务本地技能；任务差异来自输入和证据，不来自硬编码任务分支。
+- **完整文件解析**：PDF/OCR、Office、EML、HTML、CAD/BIM、图片与 ZIP/TAR/GZ/7z/RAR；可选 DWG 转换、FreeCAD 和动态浏览器能力明确降级。
+- **容器语义对齐**：官方 PLE 评测在真实 task 容器执行；镜像按内容缓存，容器按 run 创建和销毁。
 
 ## 架构
 
 ```mermaid
+%%{init: {"themeVariables": {"fontSize": "12px"}, "flowchart": {"htmlLabels": true, "nodeSpacing": 16, "rankSpacing": 26, "curve": "basis"}}}%%
 flowchart TB
-    Client["PLE Evaluator / Local Client"] --> Entry["WebSocket Entry"]
+    Client["PLE / Docker Evaluator"] --> Entry["WebSocket Entry"]
     Entry --> Runner["AgentRunner"]
+    Runner --> State["TaskState"]
+    Runner --> Plan["PlanningAgent"]
+    Runner --> Context["ContextBuilder"]
+    Context --> Gateway["ModelGateway"]
+    Gateway --> Provider["Model Provider"]
 
-    Runner --> Kernel["TaskKernel<br/>phases, budget, cancellation"]
-    Runner --> State["TaskState<br/>authoritative task state"]
-    Runner --> Planning["PlanningAgent<br/>requirements and plan"]
-    Runner --> Context["ContextBuilder<br/>policy, stage prompts, compaction"]
-    Context --> Gateway["ModelGateway<br/>profiles, streaming, structured outputs"]
-    Gateway --> Provider["OpenAI-compatible Provider"]
+    Runner --> Exec["Execute"]
+    Exec --> Gate["Artifact Delta"]
+    Gate -->|"accepted"| Feasible["Feasibility"]
+    Feasible -->|"resolved"| Optimize["Optimize"]
+    Exec --> Tools["ToolExecutor"]
+    Exec --> Compute["run_python / solver"]
+    Tools --> Transport["PLE Transport"]
+    Compute --> Transport
+    Transport --> World["Task Container"]
 
-    Runner --> Execute["Execute Loop"]
-    Execute --> Baseline["Baseline Gate<br/>real artifact delta"]
-    Baseline -->|"artifact accepted"| Feasibility["Feasibility<br/>Constraint Ledger and evidence"]
-    Feasibility -->|"hard constraints resolved"| Optimize["Optimize<br/>full execution tool set"]
-    Execute --> Tools["ToolExecutor<br/>schema, policy, concurrency, receipts"]
-    Execute --> Compute["run_python<br/>task-container scripts"]
-    Execute --> Solver["solve_constraints<br/>OR-Tools / SciPy adapter"]
-    Solver -.-> State
-    Compute --> Transport["PLE Transport"]
-    Tools --> Transport
-    Transport --> World["Task Environment"]
-
-    Runner --> Verify["Verification Gate<br/>deterministic + independent verifier"]
-    Verify -->|"needs repair"| Repair["Repair"]
+    Runner --> Verify["Verification"]
+    Verify -->|"repair"| Repair["Repair"]
     Repair --> Verify
-    Verify -->|"passed"| Package["Package Preflight<br/>fresh file and constraint checks"]
-    Package -->|"pass"| Done["done(final_message)"]
+    Verify -->|"passed"| Package["Package"]
+    Package -->|"pass"| Done["Done"]
     Package -->|"blocked"| Aborted["ABORTED"]
-
-    State -.-> Checkpoint["SQLite Checkpoint"]
-    State -.-> Brief["Brief / Skill Projections"]
-    Verify -.-> Snapshots["Deliverable Snapshots"]
-    Runner -.-> Audit["Observer / Full Audit"]
-    Gateway -.-> Audit
-    Tools -.-> Audit
+    State -.-> Audit["Full Audit / Checkpoint"]
 ```
 
 更详细的模块边界与阅读索引见 [docs/architecture.md](docs/architecture.md)。
@@ -66,6 +59,18 @@ python serve.py
 ```
 
 服务默认监听 `0.0.0.0:8000`，遵循 PLE WebSocket 任务协议。模型名、Base URL、API Key、推理强度和审计开关从环境变量或 `config/default.toml` 读取；凭据不要写入仓库。
+
+官方 Docker 单题评测（在 `ple/` 下执行）：
+
+```bash
+uv run python eval/run.py ../astraea-agent \
+  --env-file ../local.env \
+  --tasks-dir ../ple-dev-tasks/tasks \
+  --tasks data-center-site-model \
+  --trials 1 --attempts 1 --no-export
+```
+
+首次构建后镜像按内容缓存；后续测试只新建容器，不重复构建。
 
 ## 测试
 

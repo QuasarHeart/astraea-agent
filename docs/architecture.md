@@ -24,40 +24,37 @@ Astraea Harness 是面向 PLE（Physical-Engineering's Last Exam）任务的工�
 ## 2. 总体结构
 
 ```mermaid
+%%{init: {"themeVariables": {"fontSize": "12px"}, "flowchart": {"htmlLabels": true, "nodeSpacing": 16, "rankSpacing": 26, "curve": "basis"}}}%%
 flowchart TB
-    Entry["PLE WebSocket Entry"] --> Runner["AgentRunner"]
-    Runner --> Kernel["TaskKernel<br/>phases, budget, cancellation"]
-    Runner --> State["TaskState<br/>authoritative task state"]
-    Runner --> Planning["PlanningAgent<br/>requirements and plan"]
-    Runner --> Context["ContextBuilder<br/>policy, prompts, compaction"]
-    Context --> Gateway["ModelGateway<br/>profiles, streaming, structured outputs"]
-    Gateway --> Provider["OpenAI-compatible Provider"]
+    Entry["PLE Entry"] --> Runner["AgentRunner"]
+    Runner --> Kernel["TaskKernel"]
+    Runner --> State["TaskState"]
+    Runner --> Plan["PlanningAgent"]
+    Runner --> Context["ContextBuilder"]
+    Context --> Gateway["ModelGateway"]
+    Gateway --> Provider["Model Provider"]
 
-    Runner --> Execute["Execute Loop"]
-    Execute --> Baseline["Baseline Gate<br/>real artifact delta"]
-    Baseline -->|"artifact accepted"| Feasibility["Feasibility<br/>Constraint Ledger and evidence"]
-    Feasibility -->|"hard constraints resolved"| Optimize["Optimize<br/>full execution tool set"]
-    Execute --> Tools["ToolExecutor<br/>schema, permissions, concurrency"]
-    Execute --> Compute["run_python<br/>task-container scripts"]
-    Execute --> Solver["solve_constraints<br/>OR-Tools / SciPy adapter"]
-    Solver -.-> State
-    Compute --> Transport["PLE Transport"]
-    Tools --> Transport
-    Transport --> World["Task Environment"]
+    Runner --> Exec["Execute"]
+    Exec --> Baseline["Artifact Delta Gate"]
+    Baseline -->|"accepted"| Feasible["Feasibility"]
+    Feasible -->|"resolved"| Optimize["Optimize"]
+    Exec --> Tools["ToolExecutor"]
+    Exec --> Compute["run_python / solve_constraints"]
+    Tools --> Transport["PLE Transport"]
+    Compute --> Transport
+    Transport --> World["Task Container"]
 
-    Runner --> Verify["Verification Gate<br/>deterministic + independent verifier"]
-    Verify -->|"needs repair"| Repair["Repair"]
+    Runner --> Verify["Verification"]
+    Verify -->|"repair"| Repair["Repair"]
     Repair --> Verify
-    Verify -->|"passed"| Package["Package Preflight<br/>fresh file and constraint checks"]
+    Verify -->|"passed"| Package["Package Preflight"]
     Package -->|"pass"| Done["Done"]
     Package -->|"blocked"| Aborted["ABORTED"]
 
-    State -.-> Checkpoint["SQLite Checkpoint"]
-    State -.-> Brief["Brief / Skill Projections"]
-    Verify -.-> Snapshots["Deliverable Snapshots"]
-    Runner -.-> Audit["Observer / Full Audit"]
-    Gateway -.-> Audit
-    Tools -.-> Audit
+    State -.-> DB["SQLite Checkpoint"]
+    State -.-> Brief["Brief / Skill Views"]
+    Verify -.-> Snapshot["Delivery Snapshots"]
+    Runner -.-> Audit["Full Audit"]
 ```
 
 依赖边界：
@@ -67,6 +64,13 @@ flowchart TB
 - 解析器输出结构化证据，不直接修改任务状态。
 - 验证者使用独立状态副本，且没有写文件工具。
 - 观测层不能改变执行行为；观测失败被吞掉，不阻断主循环。
+
+### 2.1 执行环境与边界
+
+- **官方 PLE / 本地 Docker 评测**：`serve.py` 在 harness 容器运行，工具请求经 PLE 协议进入官方 task 容器；task 容器提供真实 cwd、虚拟根和任务依赖。
+- **harness-ui 本地调试**：当前使用 `LocalSandboxTransport`，文件 API 会映射虚拟路径，但 shell/Python 仍在宿主执行，且不设置容器 cwd。该模式适合界面和流程调试，不能用于证明容器路径或任务依赖行为。
+- **镜像与容器生命周期**：任务镜像按 `environment/` 内容 hash 缓存；每次 run 新建 task 容器，结束后删除容器。代码或任务环境未变化时不重建镜像。
+- **依赖安装边界**：`submission.yaml.install` 可在 harness 镜像构建时联网装库；task 容器运行时没有互联网，只能使用任务镜像预装库或离线 vendor 的包。
 
 ## 3. 核心不变量
 
@@ -82,8 +86,9 @@ flowchart TB
 8. **结构化输出分层**：provider 原生 strict / JSON Schema 与客户端解析、Schema 校验、有界修复同时存在；Auto 不支持时降级，Strict 不降级。
 9. **Prompt 与工具权限同源**：system prompt 由基础 policy、阶段指令和本轮真实工具动态生成；无工具审查和只读验证不注入写工具指南。
 10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command` / `run_python`，产生真实工件差分后才进入 Feasibility；全部 hard constraints 有证据满足后才进入 Optimize。未产生 baseline 时受独立 wall-clock deadline 约束。
-11. **计算外部化**：数值、几何、约束和优化优先通过任务容器内的 `run_python` / `solve_constraints` 执行；首次行动受独立 deadline 约束，完整脚本和原始输出进入审计。
-12. **文件证据无内部截断**：工具结果、文本解析和 `source_notes` 不做 12k/50k/200k 等 head+tail 或预览截断；只受 PLE 协议 10 MB 与显式分页参数约束，请求压缩不覆盖完整 archive。
+11. **计算外部化**：数值、几何、约束和优化优先通过任务容器内的 `run_python` / `solve_constraints` 执行；首次行动窗口为 1200 秒，恢复窗口为 600 秒，与 1800 秒首次工件截止对齐。完整脚本和原始输出进入审计。
+12. **文件证据无内部截断**：工具结果、文本解析和 `source_notes` 不做 head+tail 或预览截断；只受 PLE 协议 10 MB、显式分页与 parser worker 资源超时约束，请求压缩不覆盖完整 archive。
+13. **环境语义一致**：阶段切换不修改 transport、workdir 或任务世界；正确性验证必须使用官方 PLE task 容器，不能把宿主调试结果当作容器结果。
 
 ## 4. 文档索引
 
@@ -109,6 +114,8 @@ flowchart TB
 
 ## 6. 历史与外部文档说明
 
+- `ASTRAEA_ARCHITECTURE_MODULES.md`（工作区根目录）：当前架构的七模块拆分图，便于演示和评审。
+- `PLE_LOCAL_TESTING.md`（工作区根目录）：当前 Docker 单题评测操作手册，包含本机网关与排错信息，不随提交仓库发布。
 - `ASTRAEA_HARNESS_V2_DESIGN.md`（仓库根目录）：历史设计提案，不作为当前实现真值。
 - `PLE_AGENT_DESIGN.md`（仓库根目录）：更早的 v0.1 设计审核稿，已被当前实现替代。
 - `reference_docs/papers/2610.30537v2.pdf`：PLE 论文，说明被测基准背景，不是 Astraea 自身文档。

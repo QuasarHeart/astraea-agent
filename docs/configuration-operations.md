@@ -32,6 +32,7 @@
 - `max_structured_repairs` 必须在 0～3 之间；
 - `max_compute_output_chars >= 1000`，`solver_time_limit_sec` 必须为正数；
 - `read_file` 默认 `max_bytes=10_485_760`，只受 PLE 协议单次 10 MB 上限约束；Harness 不再对工具结果、文本解析或 `source_notes` 施加额外字符截断。
+- parser worker 默认 `ASTRAEA_PARSE_TIMEOUT_SEC=120`，内存上限由 `ASTRAEA_PARSE_WORKER_MEMORY` 控制（默认 1536 MiB）；超时/崩溃返回明确 failed，不返回静默残缺内容。
 
 不满足直接抛错，不让坏配置跑起来。
 
@@ -115,6 +116,7 @@
 ```bash
 PYTHONPATH=src python -m pytest tests -q
 python -m ruff check .
+python -m mypy src
 python -m compileall -q src
 git diff --check
 ```
@@ -129,14 +131,34 @@ PYTHONPATH=src python tests/architecture/test_prompt_surface.py --render
 
 ## 5. 本地评测与脚本
 
-- 本地 Docker 评测操作手册在仓库外：`../PLE_LOCAL_TESTING.md`（含 `.env`、Compose、LiteLLM 自定义 endpoint 判断、Docker 状态检查）。
+### 5.1 官方 Docker 评测（正确性基准）
+
+在 `ple/` 下运行单题：
+
+```bash
+uv run python eval/run.py ../astraea-agent \
+  --env-file ../local.env \
+  --tasks-dir ../ple-dev-tasks/tasks \
+  --tasks data-center-site-model \
+  --trials 1 --attempts 1 --no-export
+```
+
+- harness serve 镜像通过 `submission.yaml.install` 在构建时联网安装依赖；
+- task 容器使用官方任务镜像，运行时没有互联网；
+- 任务镜像按 `environment/` 内容 hash 缓存，代码/环境不变时复用；
+- 每次 run 新建 task 容器，结束后删除容器；
+- `--no-export` 避免改写提交仓库的正式 `artifacts/`。
+
+### 5.2 本地脚本与 UI 调试
+
+- 本地 Docker 评测操作手册：`../PLE_LOCAL_TESTING.md`。
 - `scripts/run_local_smoke.sh`：冒烟评测入口；
 - `scripts/check_local.sh`：本地检查入口；
-- `scripts/diagnose_run.py`：对已有 run 目录做诊断（轮次/工具分布/缓存/截断/交付漂移）；
-- `scripts/audit_view.py`：浏览审计日志。
-- `../astraea-harness-ui/README.md`：独立的本地测试台、三栏 AI IDE 时间线和本地沙箱说明。
+- `scripts/diagnose_run.py`：对已有 run 目录做诊断；
+- `scripts/audit_view.py`：浏览审计日志；
+- `../astraea-harness-ui/README.md`：三栏 UI 和本地沙箱说明。
 
-本地沙箱让 `python3` 使用 UI server 所在的 Python 环境，因此可能包含官方任务镜像没有的包。`solve_constraints` 会在任务容器内实际探测 OR-Tools/SciPy；缺失时返回 `unavailable`，不会把本地包存在误报为官方可解。原始任务的环境声明与本地包探测冲突时，本地行为不等于官方容器行为；涉及环境依赖的结论必须在干净任务镜像中复核。
+harness-ui 的 `LocalSandboxTransport` 只用于快速调试：文件 API 会映射虚拟路径，但 shell/Python 仍在宿主执行，且不设置官方 cwd。凡涉及 `/app`、`/filesystem`、任务依赖或 MCP 的结论，都必须用官方 Docker 评测复核。
 
 ## 6. 变更节奏建议
 

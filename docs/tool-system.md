@@ -204,6 +204,8 @@ PLE 论文 Figure 6/7 的 16 个具体后缀与 `archives` 类别对应当前能
 
 可选外部能力：动态 HTML 可安装 `.[web]` 后执行 `playwright install chromium`，或提供系统 Chromium；DWG 需要 `ODAFileConverter`/`dwg2dxf`；RAR 需要 `unrar`、`7z/7zz` 或 `bsdtar`；FCStd 的完整 Shape 语义需要 FreeCAD Python 模块。缺少这些依赖时返回明确 warning/unsupported，不伪造完整解析。
 
+解析器在 harness serve 进程的独立 worker 中运行，默认超时 120 秒；因此解析依赖应装在 harness 镜像。`run_python` / `solve_constraints` 则通过 PLE 协议在 task 容器执行，使用任务镜像的 Python 和依赖，两者环境不能混为一谈。
+
 
 ## 3. 阶段可见性
 

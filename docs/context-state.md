@@ -72,23 +72,27 @@ system（policy.md + 本轮真实工具动态指南）
 | target | 0.45 | 压缩后希望落到的目标 |
 | hard | 上下文 - 输出预留 | 超过则拒绝发出超大请求 |
 
-压缩策略：
+压缩只作用于**单次模型请求的投影**，不回写权威 archive：
 
-1. 先对历史工具参数和文本做低风险折叠（长字符串 → 长度提示）；
-2. 图片载荷从历史里驱逐为“重新读取”的提示；
-3. 还不够时，用当前任务状态生成一个任务本地 checkpoint，替换旧轮次；
-4. 保留最近的完整交互组；再不够就从最旧完整组开始丢；
-5. 如果不可变内容（系统提示 + 原始指令 + 任务状态 + 工具 schemas + 输出预留）本身就超窗，直接抛 `ContextBudgetExceeded`，不发出超大请求。
+1. 先折叠历史工具参数和普通文本；
+2. 图片载荷从请求投影中移除并保留引用；
+3. 请求投影仍超限时，用当前任务状态生成任务本地 checkpoint，替换投影中的旧轮次；
+4. 保留最近完整交互组，并从最旧完整组开始收缩投影；
+5. `read_file` 工具结果不在请求压缩中截断；
+6. 不可变内容本身超窗时抛 `ContextBudgetExceeded`，不发出超大请求。
 
 不变量：
 
-- `assistant(tool_calls)` 和它的 `tool` 结果永远成组保留或成组丢弃；
-- 不出现“有 call 没有 result”的孤儿消息；
-- provider 上报的实际 token 偏差会校准一个 `usage_scale`（夹在 0.75–2.5 之间），避免估算长期失真。
+- `state.archive` 保持 append-only，完整工具结果不会被请求投影覆盖；
+- `assistant(tool_calls)` 与 `tool` 结果在投影中成组保留或成组收缩；
+- `source_notes` 保存每个已读文件的完整返回内容，`source_note_index` 只提供描述符；
+- provider 上报的实际 token 偏差会校准 `usage_scale`（夹在 0.75–2.5 之间）。
 
 ### 3.3 归档持久化
 
-模型调用后，`persist_projection()` 把请求投影（去掉 system 和当轮的合成 reminder）存回 `state.archive`。这样下一轮的历史是“已验证过的干净投影”，不是任意拼接的临时消息。
+`ContextBuilder.build()` 使用 `persist_task_archive=False`。单次请求的 compact 结果只用于本次模型调用，不会覆盖 `state.archive`。完整对话由工具执行链路持续追加，阶段切换、请求压缩和 checkpoint 都不删除历史工具结果。
+
+`update_task_state` 回执只返回 `source_note_index`，模型需要正文时从 `source_notes` 获取完整内容；后续 partial read 也不会覆盖已有的 complete evidence。
 
 ## 4. 快照与变更审计
 

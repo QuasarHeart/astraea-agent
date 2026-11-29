@@ -14,7 +14,15 @@
 
 此时的 `TaskState.archive` 只保留不可变的任务指令；真正的大型工作区地图不会钉在每一次后续请求里，而是通过 `repository.workspace_summary` 提供给需求分析阶段。Bootstrap 地图只包含环境数据，不再包含工具命令。
 
-每次模型请求的 system prompt 由 `policy.md` 和本轮真实工具动态生成；不再全局注入静态 `tools.md`。Verifier 只看到只读工具，Skill Review 明确无工具。
+每次模型请求的 system prompt 由 `policy.md` 和本轮真实工具生成；不再全局注入静态 `tools.md`。Verifier 只看到只读工具，Skill Review 明确无工具。
+
+### 1.1 执行环境
+
+- **官方 PLE**：harness 通过 WebSocket 接收任务，`exec` / `read_file` / `write_file` / MCP 请求由 evaluator 在真实 task 容器执行。`workdir`、虚拟根和任务依赖都由容器提供。
+- **本地 Docker 评测**：`ple/eval/run.py` 复用同一协议和官方 task 镜像，是路径、cwd、依赖和 MCP 的正确性基准。
+- **harness-ui 本地调试**：`LocalSandboxTransport` 用宿主目录和子进程模拟协议；它只翻译文件 API 与 shell 命令字符串，不隔离 Python 脚本内部的虚拟路径，也不设置容器 cwd。
+
+Plan→Execute 只切换阶段状态和工具权限，不更换 transport、workdir 或任务世界。如果同一路径在 Plan 可读而 Execute 的 `run_python` 不可读，应首先检查执行环境，而不是怀疑阶段切换移动了文件。
 
 ## 2. 阶段机
 

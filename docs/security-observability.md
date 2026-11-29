@@ -91,7 +91,24 @@ SQLite checkpoint 保存完整 `TaskState`（含 archive、evidence 和 delivery
 
 `harness-ui` 使用复制后的任务世界和宿主 Python 环境，不用硬链接，并过滤沙箱子进程中的凭据类环境变量。它仍运行在宿主用户权限下，不是安全隔离边界。
 
-本地沙箱的 `python3` 使用 UI server 所在的 Python 环境，包集合可能比官方任务镜像更丰富；依赖环境事实的测试必须在干净镜像中复核。
+`LocalSandboxTransport` 当前只保证：
+
+- `read_file` / `write_file` 的虚拟根映射；
+- shell 命令字符串中出现的虚拟根替换；
+- 输出中的宿主路径回显为虚拟路径。
+
+它**不保证**：
+
+- `run_python` 脚本内部的 `/app`、`/workspace` 等路径映射；
+- 子进程 cwd 等于 PLE `workdir`；
+- 宿主 Python 包集合等于官方 task 镜像；
+- MCP 服务与官方容器一致。
+
+因此 UI 本地模式只用于流程调试。路径、cwd、依赖和 MCP 的正确性验证必须使用官方 PLE task 容器。
+
+### 5.6 依赖安装边界
+
+`submission.yaml.install` 在 harness serve 镜像构建时以 root 身份运行，可联网安装 Agent 依赖。task 容器运行时没有互联网，只能使用任务镜像预装库或离线 vendor 的包；harness 镜像装库不会自动让 task 容器获得同一依赖。
 
 ## 6. 审计不等于行为保证
 
