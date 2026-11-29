@@ -16,7 +16,13 @@ dependencies = [
   "openai>=1.40,<3",
   "jsonschema>=4.23,<5",
   "pypdf>=5,<7",
+  "PyMuPDF>=1.24,<3",
   "openpyxl>=3.1,<4",
+  "python-docx>=1.1,<2",
+  "beautifulsoup4>=4.12,<5",
+  "charset-normalizer>=3.3,<4",
+  "py7zr>=0.20,<1",
+  "rarfile>=4,<5",
   "ifcopenshell>=0.8,<1",
   "ezdxf>=1.3,<2",
   "Pillow>=10,<14",
@@ -32,6 +38,9 @@ dev = [
   "ruff>=0.8,<1",
   "mypy>=1.11,<2",
   "respx>=0.21,<1",
+]
+web = [
+  "playwright>=1.45,<2",
 ]
 
 [tool.setuptools.packages.find]

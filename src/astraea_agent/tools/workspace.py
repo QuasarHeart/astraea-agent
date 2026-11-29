@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from ..parsing import ArtifactParsingService
+from ..parsing.text import decode_text
 from ..security import CommandPolicy
 from ..structured import StructuredOutputError
 from .registry import CachedRead, ToolContext
@@ -28,7 +29,6 @@ _TEXT_LIKE = {
     "yaml",
     "yml",
     "xml",
-    "html",
     "py",
     "ifc",
     "dxf",
@@ -69,7 +69,7 @@ _TEXT_LIKE = {
     "tsv",
     "rst",
 }
-_CONTAINER_PROBE_KINDS = {"pdf", "xlsx", "xlsm", "docx", "pptx", "eml", "zip", "fcstd"}
+_CONTAINER_PROBE_KINDS = {"pptx"}
 
 
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -126,161 +126,34 @@ def _coverage_metadata(
 
 
 _CONTAINER_EXTRACT_SCRIPT = r"""
-import hashlib, json, sys
+import hashlib, json
 path = {PATH!r}
-pages = {PAGES!r}
-sheet = {SHEET!r}
-suffix = path.lower().rsplit(".", 1)[-1] if "." in path else ""
 data = open(path, "rb").read()
 digest = hashlib.sha256(data).hexdigest()
 size = len(data)
-text = ""
 try:
-    if suffix == "pdf":
-        try:
-            import fitz
-            doc = fitz.open(path)
-            total = len(doc)
-            start, end = 1, total
-            if pages:
-                if "-" in pages:
-                    a, b = pages.split("-", 1)
-                    start = int(a) if a.strip() else 1
-                    end = int(b) if b.strip() else total
-                else:
-                    start = end = int(pages)
-            parts = []
-            for i in range(max(0, start-1), min(total, end)):
-                page = doc[i]
-                parts.append(f"[page {i+1}]\n" + page.get_text())
-                try:
-                    for annot in page.annots() or []:
-                        parts.append(f"[annotation page {i+1}] author={getattr(annot, 'info', {})}")
-                except Exception:
-                    pass
-            text = "\n".join(parts)
-            doc.close()
-        except ImportError:
-            from pypdf import PdfReader
-            from io import BytesIO
-            reader = PdfReader(BytesIO(data))
-            total = len(reader.pages)
-            start, end = 1, total
-            if pages:
-                if "-" in pages:
-                    a, b = pages.split("-", 1)
-                    start = int(a) if a.strip() else 1
-                    end = int(b) if b.strip() else total
-                else:
-                    start = end = int(pages)
-            parts = []
-            for i in range(max(0, start-1), min(total, end)):
-                try:
-                    parts.append(f"[page {i+1}]\n" + (reader.pages[i].extract_text() or ""))
-                except Exception as e:
-                    parts.append(f"[page {i+1} failed: {e}]")
-            text = "\n".join(parts)
-    elif suffix in ("xlsx", "xlsm"):
-        from openpyxl import load_workbook
-        from io import BytesIO
-        wb = load_workbook(BytesIO(data), data_only=False, read_only=True)
-        cached = load_workbook(BytesIO(data), data_only=True, read_only=True)
-        parts = []
-        for ws in wb.worksheets:
-            if sheet and ws.title != sheet:
-                continue
-            cws = cached[ws.title]
-            lines = [f"[sheet {ws.title}]"]
-            for row in ws.iter_rows():
-                for cell in row:
-                    if cell.value is None:
-                        continue
-                    cv = cws.cell(cell.row, cell.column).value
-                    if isinstance(cell.value, str) and cell.value.startswith("="):
-                        lines.append(f"{cell.coordinate}={cv!r} [formula:{cell.value}]")
-                    else:
-                        lines.append(f"{cell.coordinate}={cell.value!r}")
-            parts.append("\n".join(lines))
-        wb.close(); cached.close()
-        text = "\n".join(parts)
-    elif suffix == "docx":
-        import docx
-        d = docx.Document(path)
-        parts = [p.text for p in d.paragraphs]
-        for table in d.tables:
-            for row in table.rows:
-                parts.append(" | ".join(c.text for c in row.cells))
-        text = "\n".join(parts)
-    elif suffix == "pptx":
-        from pptx import Presentation
-        prs = Presentation(path)
-        parts = []
-        for i, slide in enumerate(prs.slides, 1):
-            parts.append(f"[slide {i}]")
-            for shape in slide.shapes:
-                if shape.has_text_frame:
-                    parts.append(shape.text)
-                if shape.has_table:
-                    for row in shape.table.rows:
-                        parts.append(" | ".join(cell.text for cell in row.cells))
-        text = "\n".join(parts)
-    elif suffix == "eml":
-        from email import policy
-        from email.parser import BytesParser
-        msg = BytesParser(policy=policy.default).parsebytes(data)
-        parts = [
-            f"From: {msg.get('From','')}",
-            f"To: {msg.get('To','')}",
-            f"Subject: {msg.get('Subject','')}",
-        ]
-        for part in msg.walk():
-            if part.is_multipart():
-                continue
-            if part.get_content_type() == "text/plain":
-                try:
-                    parts.append(part.get_content())
-                except Exception:
-                    pass
-        text = "\n".join(parts)
-    elif suffix in ("zip", "fcstd"):
-        import zipfile
-        entries = []
-        chunks = []
-        entry_count = 0
-        with zipfile.ZipFile(path) as archive:
-            for info in archive.infolist():
-                name = info.filename
-                if info.is_dir():
-                    continue
-                entry_count += 1
-                entries.append(f"{name} ({info.file_size} bytes)")
-                try:
-                    content = archive.read(info).decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
-                except Exception as exc:
-                    entries.append(f"  read failed: {type(exc).__name__}: {exc}")
-                    continue
-                chunks.append(f"===== {name} =====")
-                chunks.append(content)
-        header = f"[archive listing: {entry_count} entries]"
-        listed = "\n".join(entries)
-        text = header + "\n" + listed + "\n" + "\n".join(chunks)
+    from pptx import Presentation
+    prs = Presentation(path)
+    parts = []
+    for i, slide in enumerate(prs.slides, 1):
+        parts.append(f"[slide {i}]")
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                parts.append(shape.text)
+            if shape.has_table:
+                for row in shape.table.rows:
+                    parts.append(" | ".join(cell.text for cell in row.cells))
+    text = "\n".join(parts)
 except Exception as e:
     text = f"[container extraction failed: {type(e).__name__}: {e}]"
-print(json.dumps({"text": text, "sha256": digest, "size": size},
-                 ensure_ascii=False))
+print(json.dumps({"text": text, "sha256": digest, "size": size}, ensure_ascii=False))
 """
 
 
 async def _container_extract(
-    path: str, pages: str | None, sheet: str | None, ctx: ToolContext
+    path: str, ctx: ToolContext
 ) -> tuple[str, dict[str, Any]] | None:
-    script = (
-        _CONTAINER_EXTRACT_SCRIPT.replace("{PATH!r}", repr(path))
-        .replace("{PAGES!r}", repr(pages))
-        .replace("{SHEET!r}", repr(sheet))
-    )
+    script = _CONTAINER_EXTRACT_SCRIPT.replace("{PATH!r}", repr(path))
     command = f"python3 <<'PYEOF'\n{script}\nPYEOF"
     try:
         result = await ctx.transport.request(
@@ -364,11 +237,10 @@ async def _read_file_uncached(
     raw_mode = bool(args.get("raw", False))
     suffix = _suffix(path)
 
-    # Container-native extraction for office/PDF kinds (richest fidelity).
+    # Container-native extraction remains only for PPTX; all other supported
+    # formats use the unified parser service so semantics and fallbacks agree.
     if suffix in _CONTAINER_PROBE_KINDS and not raw_mode:
-        probed = await _container_extract(
-            path, str(pages) if pages else None, str(sheet) if sheet else None, ctx
-        )
+        probed = await _container_extract(path, ctx)
         if probed is not None:
             full_text, fingerprint = probed
             digest = fingerprint.get("sha256", "")
@@ -434,12 +306,14 @@ async def _read_file_uncached(
     digest = hashlib.sha256(full_raw).hexdigest()
     truncated_remote = bool(result.get("truncated"))
     remote_size = result.get("size")
-    if suffix in _TEXT_LIKE or suffix == "":
+    if suffix in _TEXT_LIKE or suffix == "" or raw_mode:
         # Lossless line-paged text for every decodable kind (incl. CAD text).
         try:
-            decoded = full_raw.decode("utf-8")
-        except UnicodeDecodeError:
+            decoded, _ = decode_text(full_raw)
+            decode_warning = ""
+        except UnicodeDecodeError as exc:
             decoded = full_raw.decode("utf-8", errors="replace")
+            decode_warning = str(exc)
         if raw_mode:
             was_clipped = len(decoded.encode("utf-8")) > max_bytes
             text = decoded.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
@@ -459,7 +333,15 @@ async def _read_file_uncached(
             truncated_remote=truncated_remote,
             raw=raw_mode,
         )
-        artifact = await _PARSING.parse_async(path, full_raw)
+        artifact = await _PARSING.parse_async(
+            path,
+            full_raw,
+            pages=str(pages) if pages else None,
+            sheet=str(sheet) if sheet else None,
+        )
+        if decode_warning:
+            artifact.status = "failed"
+            artifact.warnings.append(decode_warning)
         if truncated_remote:
             artifact.status = "partial"
             artifact.warnings.append(
@@ -469,6 +351,8 @@ async def _read_file_uncached(
             artifact.metadata["sha256_scope"] = "prefix"
             artifact.metadata["remote_size"] = remote_size
             artifact.size = int(remote_size or len(full_raw))
+        if artifact.status != "complete":
+            coverage["excerpt_complete"] = False
         artifact_metadata = artifact.tool_metadata()
         evidence = ctx.state.add_evidence(
             "file",
@@ -493,7 +377,12 @@ async def _read_file_uncached(
             **artifact_metadata,
         }
 
-    artifact = await _PARSING.parse_async(path, full_raw)
+    artifact = await _PARSING.parse_async(
+        path,
+        full_raw,
+        pages=str(pages) if pages else None,
+        sheet=str(sheet) if sheet else None,
+    )
     if truncated_remote:
         artifact.status = "partial"
         artifact.warnings.append(

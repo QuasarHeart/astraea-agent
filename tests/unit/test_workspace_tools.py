@@ -192,6 +192,26 @@ async def test_read_cache_invalidates_when_atomic_move_times_out_after_replace()
 
 
 @pytest.mark.asyncio
+async def test_read_file_uses_unified_html_parser() -> None:
+    ctx = _context()
+    ctx.transport.files["/app/portal.html"] = (
+        b"<html><head><title>Portal</title></head>"
+        b"<body><h1>Engineering portal</h1></body></html>"
+    )
+
+    content, metadata = await read_file({"path": "portal.html"}, ctx)
+
+    assert metadata["artifact"]["kind"] == "html"
+    assert metadata["artifact"]["status"] == "complete"
+    assert "html:source" in content
+    assert "Engineering portal" in content
+
+    raw_content, _ = await read_file({"path": "portal.html", "raw": True}, ctx)
+    assert "<html>" in raw_content
+    assert "html:source" not in raw_content
+
+
+@pytest.mark.asyncio
 async def test_delivery_metadata_parses_files_beyond_legacy_one_megabyte_limit() -> None:
     ctx = _context()
     content = b"x" * 1_000_001 + b"\nend-of-file"

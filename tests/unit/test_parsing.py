@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
-import zipfile
 from email.message import EmailMessage
 from io import BytesIO, StringIO
-from pathlib import Path
 
 import pytest
 
 from astraea_agent.parsing import ArtifactParsingService
-from astraea_agent.tools.workspace import _CONTAINER_EXTRACT_SCRIPT
 
 
 def _service() -> ArtifactParsingService:
@@ -123,28 +119,6 @@ def test_email_parser_records_every_attachment() -> None:
     result = _service().parse("/app/mail.eml", message.as_bytes())
     assert result.status == "complete"
     assert len(result.metadata["attachments"]) == 101
-
-
-def test_archive_probe_preserves_all_entries_and_text(tmp_path: Path) -> None:
-    archive_path = tmp_path / "bundle.zip"
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        for index in range(501):
-            archive.writestr(f"file-{index}.txt", f"entry {index}")
-        archive.writestr("large.txt", "head" + "x" * 450_000 + "tail")
-
-    script = (
-        _CONTAINER_EXTRACT_SCRIPT.replace("{PATH!r}", repr(str(archive_path)))
-        .replace("{PAGES!r}", repr(None))
-        .replace("{SHEET!r}", repr(None))
-    )
-    output = StringIO()
-    with contextlib.redirect_stdout(output):
-        exec(compile(script, "<container-probe>", "exec"), {})
-    payload = json.loads(output.getvalue())
-
-    assert "file-500.txt" in payload["text"]
-    assert payload["text"].endswith("tail")
-    assert "entry 500" in payload["text"]
 
 
 def test_pdf_parser_handles_blank_page() -> None:

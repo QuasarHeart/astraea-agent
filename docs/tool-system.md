@@ -23,7 +23,7 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 | 工具 | mode | 用途 |
 |---|---|---|
 | `survey_repository` | read | 生成文件清单、类型分类、版本线索，写入 `state.repository` |
-| `read_file` | read | 按后缀自动选择解析：容器原生提取（PDF/XLSX/XLSM/DOCX/PPTX/EML/ZIP/FCStd）、文本分页、图片元数据/OCR、失败回退到统一解析服务；默认 10 MB，`excerpt_complete` 按实际覆盖行数判断 |
+| `read_file` | read | 统一解析 PDF/XLSX/DOCX/EML/HTML/archives/FCStd/CAD/图片，PPTX 使用容器原生探针；支持文本分页、PDF 页码和 Excel sheet 过滤；默认 10 MB，`excerpt_complete` 按实际覆盖判断 |
 | `view_image` | read | 把图像或 PDF 页渲染成多模态视口，支持 crop / grid / dpi |
 | `write_file` | write | 在任务容器内写入或原子替换文件 |
 | `edit_file` | write | 精确多块文本替换，不重写整文件 |
@@ -183,24 +183,26 @@ PLE 论文 Figure 6/7 的 16 个具体后缀与 `archives` 类别对应当前能
 
 | 后缀/类别 | 当前覆盖 | 已知边界 |
 |---|---|---|
-| `.pdf` | 容器内 PyMuPDF/pypdf 提取全部页面文本与注释；统一解析器提取页面元数据 | 扫描页没有文本层时标记 partial，尚未做 PDF 页 OCR |
+| `.pdf` | pypdf 提取全部页面文本、注释和元数据；无文本层时用 PyMuPDF 渲染并 OCR | OCR 依赖本机 Tesseract；加密 PDF 明确失败 |
 | `.xlsx` | openpyxl 读取全部 sheet、单元格、公式和缓存值；保留全部 defined names | 图表、宏和嵌入对象的语义不展开；`.xlsm` 同样支持 |
-| `.csv`、`.json` | 完整 UTF-8 文本；JSON 额外校验结构并保留全部顶层 key | 非 UTF-8 编码需要先转换 |
-| `.docx` | 容器内 python-docx 提取正文段落与表格 | 页眉、页脚、文本框和嵌入对象不展开；依赖容器安装 python-docx |
-| `.eml` | 关键头信息、plain-text 正文和全部附件元数据 | HTML-only 正文与附件内容不展开 |
-| `.md` | 完整 UTF-8 文本 | 无额外语义解析 |
-| `.dxf` | 原始文本完整返回；ezdxf 汇总 modelspace 实体、图层和单位 | paper space、块引用和几何关系不做完整语义重建 |
-| `.dwg` | 明确返回 unsupported | 需要外部转换器或任务提供的 DXF/IFC/MCP |
-| `.ifc` | 原始文本完整返回；ifcopenshell 汇总 schema、单位和实体 | 几何/关系校验仍由 `run_python` 或专用 verifier 执行 |
-| `.FCStd` | 作为 ZIP 容器列出全部条目并提取全部 UTF-8 成员 | 没有 FreeCAD 对象模型语义解析 |
+| `.csv`、`.json` | charset-normalizer 检测编码后完整解析；JSON 额外校验结构并保留全部顶层 key | 极短非 UTF-8 文本的编码判断可能不唯一 |
+| `.docx` | python-docx 提取正文、表格、页眉、页脚；XML 补文本框、批注、脚注、尾注和嵌入文件 | 嵌入对象仅在其格式受支持时递归展开 |
+| `.eml` | 关键头信息、plain/HTML 正文和全部附件；受支持附件递归解析内容 | 未知二进制附件只保留元数据并标记 partial |
+| `.md` | 编码检测后完整文本 | 无额外语义解析 |
+| `.dxf` | 原始文本完整返回；ezdxf 汇总 modelspace、paper space、块、尺寸、图层、单位和范围 | 不重建完整几何拓扑 |
+| `.dwg` | 自动探测 `ODAFileConverter` 或 `dwg2dxf`，转换后复用 DXF 解析器 | 未安装转换器时明确 unsupported，不静默返回空内容 |
+| `.ifc` | 原始文本完整返回；ifcopenshell 汇总 schema、单位、实体、关系、空间结构和几何类型 | 详细几何/关系校验仍由 `run_python` 或专用 verifier 执行 |
+| `.FCStd` | ZIP 全条目与 UTF-8 成员；Document.xml 对象元数据；FreeCAD 可用时追加对象树、Shape 有效性和包围盒 | 无 FreeCAD 时保留 XML/容器语义并标记 partial |
 | `.png`、`.gif` | Pillow 元数据、完整 OCR 文本；`view_image` 提供视觉查看 | OCR 失败/空文本会标记 partial；视觉理解仍走多模态工具 |
-| `.html` | 完整 UTF-8 源码 | 不执行 JavaScript，也不做浏览器渲染 |
-| `.py`、`.cc` | 完整 UTF-8 源码 | 无额外语义解析 |
-| `archives` | ZIP/FCStd 全条目列表与全量 UTF-8 成员提取 | TAR/GZ/7z/RAR 与嵌套二进制文档没有原生递归提取 |
+| `.html` | BeautifulSoup 静态正文、标题、链接、表单和表格；检测到脚本时尝试 Playwright 或系统 Chromium 动态渲染 | 动态渲染不可用时保留完整源码并标记 partial；渲染器离线运行 |
+| `.py`、`.cc` | 编码检测后完整源码 | 无额外语义解析 |
+| `archives` | ZIP/TAR/TGZ/GZ/7z/RAR 全条目列表；UTF-8 成员直接提取，受支持成员递归解析 | RAR 需要 `unrar`、`7z/7zz` 或 `bsdtar` 后端；未知二进制成员只列条目并标记 partial |
 
 输出端：`.md`、`.csv`、`.json`、`.html`、`.py`、`.ifc`、`.dxf` 等文本格式可由 `write_file` 直接生成；`.pdf`、`.xlsx`、`.docx`、`.png`、`.gif`、`.FCStd` 等二进制/容器格式通过 `run_python` 调用任务镜像中的库生成。运行时没有按论文输出类别重复实现专用生成器，Package 与官方 grader 只消费真实文件。
 
-冗余与误导项：旧 `.xls` 曾注册到 ExcelParser，但 handler 实际明确不支持；现改为在 dispatch 层返回清晰 unsupported，不再把 `.xls` 广告为可解析后缀。DWG 的 unsupported stub 则保留，用于给出可操作的错误提示。
+冗余与误导项：旧 `.xls` 曾注册到 ExcelParser，但 handler 实际不支持；现已在 dispatch 层明确返回 unsupported。除 PPTX 外，PDF、Office、EML、archives、FCStd 和 HTML 都使用统一解析服务，不再保留第二套容器提取实现。
+
+可选外部能力：动态 HTML 可安装 `.[web]` 后执行 `playwright install chromium`，或提供系统 Chromium；DWG 需要 `ODAFileConverter`/`dwg2dxf`；RAR 需要 `unrar`、`7z/7zz` 或 `bsdtar`；FCStd 的完整 Shape 语义需要 FreeCAD Python 模块。缺少这些依赖时返回明确 warning/unsupported，不伪造完整解析。
 
 
 ## 3. 阶段可见性

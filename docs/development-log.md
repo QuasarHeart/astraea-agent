@@ -757,3 +757,27 @@ run `f92e1057502b` 的 `agent_view.json` 实际为 11,572 bytes、201 行，首�
 ### 28.3 首次行动窗口
 
 按用户要求将 `first_action_timeout_sec` 从 120 秒调整为 1200 秒，将 `first_action_recovery_sec` 从 60 秒调整为 600 秒。1200+600 与 `first_artifact_timeout_sec=1800` 对齐：首次行动前给 20 分钟，超时后只恢复一次并给 10 分钟，总窗口仍不超过 30 分钟。配置默认值、契约测试、预算/流程/运维文档同步更新。
+
+## 29. 2026-11-29：补齐论文文件类型解析能力
+
+### 29.1 统一解析入口
+
+- PDF、XLSX、DOCX、EML、HTML、archives、FCStd、IFC、DXF、DWG 和图片统一走 `ArtifactParsingService`；只保留 PPTX 容器原生探针，删除其它重复容器提取分支。
+- `parse()` / `parse_async()` 支持 PDF `pages` 与 Excel `sheet` 过滤；重解析 worker 默认超时从 20 秒提高到 120 秒，避免 OCR、转换和递归归档被过早终止。
+- 新增 `python-docx`、`beautifulsoup4`、`charset-normalizer`、`py7zr`、`PyMuPDF` 运行依赖与 `playwright` 可选 Web extra。
+
+### 29.2 新增与深化能力
+
+- DWG：接入 ODA File Converter / LibreDWG `dwg2dxf`，转换失败或缺少转换器时明确回执。
+- PDF：无文本层页面使用 PyMuPDF 渲染和 Tesseract OCR；保留注释、页码和 OCR 元数据。
+- FCStd：解析 Document.xml 对象元数据；FreeCAD 可用时追加对象树、Shape 有效性和包围盒。
+- archives：支持 ZIP/TAR/TGZ/GZ/7z/RAR，完整列出条目并递归解析受支持成员；RAR 依赖 `unrar`、`7z/7zz` 或 `bsdtar` 后端。
+- DOCX：补页眉、页脚、文本框、批注、脚注、尾注和嵌入文件。
+- EML：解析 HTML 正文、全部头信息和受支持附件内容。
+- HTML：BeautifulSoup 静态语义提取；动态脚本页面尝试离线 Playwright 或系统 Chromium。
+- 文本：charset-normalizer 编码检测，非 UTF-8 CSV/JSON/MD 不再直接失败。
+- CAD：DXF 增加 paper space、块、尺寸和范围；IFC 增加关系、空间结构、几何类型和属性集统计。
+
+### 29.3 边界
+
+DWG 转换器、FreeCAD、RAR 后端和动态浏览器属于可选外部能力；缺失时返回 warning/unsupported，不静默省略内容。未知归档二进制成员仍只保留条目/错误信息，不伪装为完整语义解析。
