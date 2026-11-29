@@ -14,7 +14,7 @@
 - `open_questions`：尚未解决的问题，与 decisions 分开保存；
 - `lessons`：任务内踩坑清单（通过 `update_task_state` 维护）；
 - `deliveries`：交付清单及其状态/大小/SHA-256；
-- `archive`：当前对话归档（当前任务的 user 指令 + assistant/tool 历史）；
+- `archive`：当前对话归档（当前任务的 user 指令 + assistant/tool 历史）；工具调用轮的 assistant 消息可携带 provider 原生 `reasoning_content`；
 - `phase_status` / `current_phase`：运行时阶段状态。
 
 状态只在单个任务内有效，不跨任务读取，不读 Git 历史，不读 grader 或 artifacts。
@@ -54,7 +54,7 @@ system（policy.md + 本轮真实工具动态指南）
   + reminder（阶段指令 + 任务状态 + 剩余时间）
 ```
 
-工具指南由 `ContextBuilder.system_prompt(tools)` 根据本轮 registry 动态生成。Verifier 只看到只读工具，Skill Review 明确看到“无工具”，不再全局注入静态 `tools.md`。
+工具指南由 `ContextBuilder.system_prompt(tools)` 根据本轮 registry 动态生成。Verifier 只看到只读工具，Skill Review 明确看到“无工具”，不再全局注入静态 `tools.md`。Planning 的 Plan 阶段会预加载 Contract 结束时写入共享 archive 的 assistant/tool 历史，因此跨阶段的工具结论和 reasoning 不会只留在阶段局部消息中。
 
 状态不会在每个轮次都整篇重发：
 
@@ -79,12 +79,14 @@ system（policy.md + 本轮真实工具动态指南）
 3. 请求投影仍超限时，用当前任务状态生成任务本地 checkpoint，替换投影中的旧轮次；
 4. 保留最近完整交互组，并从最旧完整组开始收缩投影；
 5. `read_file` 工具结果不在请求压缩中截断；
-6. 不可变内容本身超窗时抛 `ContextBudgetExceeded`，不发出超大请求。
+6. provider 原生 reasoning 字段计入 token 估算；支持回传时按原样保留，不支持时只在请求投影中剥离；
+7. 不可变内容本身超窗时抛 `ContextBudgetExceeded`，不发出超大请求。
 
 不变量：
 
 - `state.archive` 保持 append-only，完整工具结果不会被请求投影覆盖；
 - `assistant(tool_calls)` 与 `tool` 结果在投影中成组保留或成组收缩；
+- 支持 reasoning passback 的 provider 在工具循环中接收上一轮 `reasoning_content`，不支持的 provider 不会收到未知字段；两种情况下权威 archive 都不被改写；
 - `source_notes` 保存每个已读文件的完整返回内容，`source_note_index` 只提供描述符；
 - provider 上报的实际 token 偏差会校准 `usage_scale`（夹在 0.75–2.5 之间）。
 

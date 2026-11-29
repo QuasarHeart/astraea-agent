@@ -811,3 +811,29 @@ run `9f00f124b25a` 在 Execute 1200 秒触发首次行动恢复、1800 秒触发
 - `execute_baseline_timeout_sec=1800`、`first_action_timeout_sec=1200`、`first_action_recovery_sec=600`、`first_artifact_timeout_sec=1800` 保留为可选配置，只有显式开启才生效；
 - 任务总预算、2700 秒模型调用、300 秒 stream idle、1800 秒 reasoning 时间上限、360,000 字符 reasoning 上限和轮次/无进展保护保持不变；
 - 增加“默认关闭不产生 Baseline deadline 事件”和“显式开启仍可恢复原门禁”的回归测试。
+
+## 32. 2026-11-29：Baseline 契约路径、本地沙箱世界与 reasoning 回传
+
+### 32.1 问题与根因
+
+run `9f00f124b25a` 暴露出三个相互放大的通用问题：
+
+1. Baseline 只检查“任意非空文件变化”，`/app/submission/_probe.txt` 这类 probe 文件可以假通过，真正的 contract deliverable 仍未生成；
+2. harness-ui 将 `/app/files` 与 `/filesystem` 复制成两份独立世界，Exec 未设置 `/app` cwd，`run_python` 脚本源码中的虚拟绝对路径也不翻译，导致模型在错误路径上反复探测；
+3. Gateway 已读取 `reasoning_content / thinking / reasoning`，但 `ModelTurn` 和 assistant archive 没有保存，工具循环下一轮无法回传，模型容易重新推导已有结论。Planning 的 Plan 阶段此前也没有预加载 Contract archive。
+
+### 32.2 通用修复
+
+- 新增 `is_explicit_contract_delivery()`：Baseline 只接受显式契约交付路径及其挂载别名，空 contract 不再通配任意文件；`write_file` 和 command/Python 的 workspace delta 都必须命中契约路径；
+- `_has_changed_artifact()` 同样忽略 probe、辅助脚本和非契约文件，避免 Repair 重启时继承假 Baseline；
+- harness-ui 只复制一份 canonical world 到 `sandbox/app/files`，`/filesystem` 与 `/workspace` 作为兼容别名共享该目录；transport 与官方 artifact 导出使用同一路径映射；
+- Exec 默认 cwd 为 `/app`，shell 命令与 `python3 script.py` 源码中的虚拟根会翻译到沙箱，输出宿主路径还原为虚拟路径；临时翻译脚本执行后清理；
+- `ModelTurn` 新增 `reasoning_content`，assistant 工具调用消息按 provider 能力回传；StepFun/DeepSeek 默认启用，其它 provider 默认剥离，provider 拒绝时记录 `model.reasoning_passback_fallback` 并自动降级；
+- token 估算计入 reasoning 字段；Plan 阶段把 Contract archive 作为独立 history 注入请求投影，阶段局部 `messages` 只保存新轮次，`_retain_turns()` 因此不会重复写回历史；
+
+### 32.3 验证
+
+- 新增跨任务回归：probe 写入不能打开 Baseline、非契约 workspace delta 不能打开 Baseline、已有 probe 不被识别为交付物、挂载别名可匹配契约路径；
+- 新增沙箱回归：三个世界别名共享同一文件、Exec cwd 为 `/app`、Python 源码虚拟路径可读写、stage_sandbox 只维护一份 world、官方导出使用同一映射；
+- 新增 reasoning 回归：返回与回传、不支持 provider 剥离、provider 400 后降级且不修改 archive、StepFun/DeepSeek 能力标记、Contract→Plan 端到端回传；
+- Prompt surface fixture 同步更新。全量测试与静态检查结果见本次提交记录。

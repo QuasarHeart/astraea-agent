@@ -86,13 +86,13 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 
 主执行循环是单连续时间线，不做子代理交接。关键机制：
 
-- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command` / `run_python`，强制产生最小可运行产物；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` / `run_python` 要求退出码为 0，并在执行前后工作区指纹中观察到至少一个非空文件新建或修改。`/tmp/astraea_compute/` 的临时脚本本身不算工件。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
+- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command` / `run_python`，强制产生最小可运行**契约交付物**；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 的路径必须匹配显式 contract deliverable（含工作区挂载别名），成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` / `run_python` 要求退出码为 0，并且执行前后指纹中至少有一个**契约交付物**非空新建或修改。`/tmp/astraea_compute/`、probe 文件、辅助脚本和临时输出不算工件；空 contract 也不再被当作任意文件都可通过的通配符。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
 - Baseline 成功后，若存在未解决的 hard requirements，进入 **Feasibility mode**：运行时注入 pending/violated 约束提示，要求用 `run_python` 构建/复用 checker，或用 `solve_constraints` 形式化变量、硬约束和目标；此时模型尝试无工具停止会被拦截。所有 hard requirements 变为 satisfied/inferred 且有有效 evidence 后才切 Optimize；`solver_loop_enabled=false` 可关闭该中间阶段。
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - Baseline 阶段时间门禁默认关闭（`baseline_deadline_enabled=false`）：不设置首次行动、首次恢复或首次工件 deadline，也不会用这些 deadline 压缩当前模型请求。`execute_baseline_timeout_sec`、`first_action_timeout_sec`、`first_action_recovery_sec`、`first_artifact_timeout_sec` 仅作为可选配置保留。
 - 关闭阶段门禁后，模型仍受任务总预算、`model_call_timeout_sec`、stream idle、reasoning 时间/字符上限、最大模型/工具轮次和无进展检测约束；Baseline 不再因 1200/600/1800 秒阶段上限主动打断思考。
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。模型请求默认允许并行工具调用，读操作由 `max_read_concurrency=6` 限制为最多 6 路同时执行；流式生成超过 `max_stream_tool_calls=20` 时提前取消，但保留前 20 个完整调用执行，避免“停止批量生成”变成“整轮无法行动”。
-- 工具结果完整追加到 `state.archive`，不再做 12,000 字符 head/tail 截断；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。每个主执行工具轮次完成后保存 durable checkpoint。
+- 工具结果完整追加到 `state.archive`，不再做 12,000 字符 head/tail 截断；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。对于声明支持 reasoning passback 的 provider，assistant 工具调用消息同时保留 `reasoning_content` 并在下一轮回传，避免模型重新推导已有结论；不支持的 provider 只剥离请求字段，不修改权威 archive。每个主执行工具轮次完成后保存 durable checkpoint。
 - `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 是有界恢复：注入 runtime notice，要求下一轮立即调用一个有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。

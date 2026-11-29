@@ -21,6 +21,7 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     transport = FakeTransport()
     turns = [
         ModelTurn(
+            reasoning_content="Contract reasoning retained for the tool loop.",
             tool_calls=[
                 ToolCall(
                     id="state-1",
@@ -137,7 +138,10 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     )
     observer = Observer()
     gateway = ModelGateway(
-        settings, ModelProfile(supports_reasoning_effort=True), observer, client
+        settings,
+        ModelProfile(supports_reasoning_effort=True, reasoning_passback=True),
+        observer,
+        client,
     )
     envelope = TaskEnvelope(
         session="session-test",
@@ -155,8 +159,17 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert runner.state.deliveries["/app/report.md"].status == "packaged"
     assert "报告存在且包含计算结果" in summary
     assert len(client.calls) == 6
+    assert "Contract reasoning retained for the tool loop." in json.dumps(
+        runner.state.archive, ensure_ascii=False
+    )
+    assert json.dumps(runner.state.archive, ensure_ascii=False).count(
+        "Contract reasoning retained for the tool loop."
+    ) == 1
     assert "task contract" in client.calls[0]["messages"][1]["content"]
     assert "bounded, evidence-led plan" in client.calls[1]["messages"][1]["content"]
+    assert "Contract reasoning retained for the tool loop." in json.dumps(
+        client.calls[1]["messages"], ensure_ascii=False
+    )
     execution_messages = json.dumps(client.calls[2]["messages"], ensure_ascii=False)
     assert "Execute the approved task plan" in execution_messages
     assert "[Baseline mode]" in execution_messages
@@ -211,10 +224,11 @@ async def test_execute_baseline_mode_rejects_survey_then_accepts_write(
                     arguments={
                         "update": {
                             "operations": [
+                                {"op": "set_contract", "deliverables": ["/app/report.md"]},
                                 {
                                     "op": "upsert_requirement",
                                     "statement": "生成工程报告",
-                                }
+                                },
                             ]
                         }
                     },

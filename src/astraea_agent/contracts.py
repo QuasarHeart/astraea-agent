@@ -72,6 +72,7 @@ class ModelTurn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str = ""
+    reasoning_content: str = ""
     tool_calls: list[ToolCall] = Field(default_factory=list)
     finish_reason: str | None = None
     usage: ModelUsage = Field(default_factory=ModelUsage)

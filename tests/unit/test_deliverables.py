@@ -5,6 +5,7 @@ from astraea_agent.deliverables import (
     delivery_path_candidates,
     delivery_spec_parts,
     is_contract_delivery,
+    is_explicit_contract_delivery,
 )
 from astraea_agent.runtime import WorkspaceSnapshot
 from astraea_agent.security import RemotePathPolicy
@@ -69,3 +70,45 @@ def test_delivery_candidates_use_workdir_and_workspace_tree() -> None:
 def test_empty_contract_keeps_legacy_delivery_grading() -> None:
     contract = TaskContract(goal="task")
     assert is_contract_delivery("/app/anything.txt", contract, "/app")
+
+
+def test_explicit_contract_delivery_rejects_empty_contract_and_probe_paths() -> None:
+    contract = TaskContract(goal="task", deliverables=["output/report.md"])
+    policy = RemotePathPolicy("/app")
+
+    assert is_explicit_contract_delivery(
+        "/app/output/report.md",
+        contract,
+        workdir="/app",
+        normalize=policy.normalize,
+    )
+    assert not is_explicit_contract_delivery(
+        "/app/output/_probe.txt",
+        contract,
+        workdir="/app",
+        normalize=policy.normalize,
+    )
+    assert not is_explicit_contract_delivery(
+        "/app/anything.txt",
+        TaskContract(goal="task"),
+        workdir="/app",
+        normalize=policy.normalize,
+    )
+
+
+def test_explicit_contract_delivery_accepts_mount_aliases() -> None:
+    contract = TaskContract(goal="task", deliverables=["/filesystem/report.md"])
+    snapshot = WorkspaceSnapshot(
+        workdir="/app",
+        real_workdir="/app",
+        mount_aliases={"/filesystem": "/app/files"},
+    )
+    policy = RemotePathPolicy("/app")
+
+    assert is_explicit_contract_delivery(
+        "/app/files/report.md",
+        contract,
+        workdir="/app",
+        snapshot=snapshot,
+        normalize=policy.normalize,
+    )

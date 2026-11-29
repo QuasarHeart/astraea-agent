@@ -130,7 +130,7 @@ def estimate_tokens(messages: list[dict[str, Any]]) -> int:
         total += 4  # role/message framing overhead
         total += _estimate_text_tokens(str(message.get("role", "")))
         total += _content_token_estimate(message.get("content"))
-        for key in ("name", "tool_call_id"):
+        for key in ("name", "tool_call_id", "reasoning_content", "reasoning", "thinking"):
             if message.get(key):
                 total += _estimate_text_tokens(str(message[key]))
         tool_calls = message.get("tool_calls") or []

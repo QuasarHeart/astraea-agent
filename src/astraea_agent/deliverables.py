@@ -47,6 +47,13 @@ def delivery_path_candidates(
             candidates.append(normalized)
 
     add(path)
+    aliases = getattr(snapshot, "mount_aliases", {}) or {}
+    for alias, real in aliases.items():
+        alias_text, real_text = str(alias), str(real)
+        if path == alias_text or path.startswith(alias_text + "/"):
+            add(real_text + path[len(alias_text) :])
+        if path == real_text or path.startswith(real_text + "/"):
+            add(alias_text + path[len(real_text) :])
     if path.startswith("/"):
         return candidates
 
@@ -92,4 +99,41 @@ def is_contract_delivery(path: str, contract: Any, workdir: str) -> bool:
             variants.add(canonical_delivery_path(str(PurePosixPath(workdir) / expected)))
         if candidate in variants:
             return True
+    return False
+
+
+def is_explicit_contract_delivery(
+    path: str,
+    contract: Any,
+    *,
+    workdir: str,
+    snapshot: Any | None = None,
+    normalize: Callable[[str], str] | None = None,
+) -> bool:
+    """Match only concrete declared deliveries, including workspace aliases.
+
+    Unlike :func:`is_contract_delivery`, an empty contract is not a wildcard.
+    Baseline acceptance uses this strict form so arbitrary probe or helper files
+    cannot satisfy the artifact gate.
+    """
+    declared = list(getattr(contract, "deliverables", []) or [])
+    if not declared:
+        return False
+    normalizer = normalize or canonical_delivery_path
+    try:
+        candidate = normalizer(path)
+    except (TypeError, ValueError):
+        return False
+    for raw in declared:
+        expected, _ = delivery_spec_parts(raw)
+        if not expected:
+            continue
+        for variant in delivery_path_candidates(
+            expected,
+            workdir=workdir,
+            snapshot=snapshot,
+            normalize=normalizer,
+        ):
+            if candidate == variant:
+                return True
     return False

@@ -68,7 +68,7 @@ flowchart TB
 ### 2.1 执行环境与边界
 
 - **官方 PLE / 本地 Docker 评测**：`serve.py` 在 harness 容器运行，工具请求经 PLE 协议进入官方 task 容器；task 容器提供真实 cwd、虚拟根和任务依赖。
-- **harness-ui 本地调试**：当前使用 `LocalSandboxTransport`，文件 API 会映射虚拟路径，但 shell/Python 仍在宿主执行，且不设置容器 cwd。该模式适合界面和流程调试，不能用于证明容器路径或任务依赖行为。
+- **harness-ui 本地调试**：`LocalSandboxTransport` 将 `/app/files`、`/filesystem`、`/workspace` 映射到同一份 canonical world，Exec 默认 cwd 为 `/app`，并翻译 Python 脚本源码中的虚拟绝对路径。它仍以宿主权限运行，不是安全隔离边界；MCP、依赖和完整容器语义的正确性基准仍是官方 PLE task 容器。
 - **镜像与容器生命周期**：任务镜像按 `environment/` 内容 hash 缓存；每次 run 新建 task 容器，结束后删除容器。代码或任务环境未变化时不重建镜像。
 - **依赖安装边界**：`submission.yaml.install` 可在 harness 镜像构建时联网装库；task 容器运行时没有互联网，只能使用任务镜像预装库或离线 vendor 的包。
 
@@ -85,7 +85,7 @@ flowchart TB
 7. **学习异步化**：技能审查不阻塞主流程；失败只影响学习效果，不影响任务完成。
 8. **结构化输出分层**：provider 原生 strict / JSON Schema 与客户端解析、Schema 校验、有界修复同时存在；Auto 不支持时降级，Strict 不降级。
 9. **Prompt 与工具权限同源**：system prompt 由基础 policy、阶段指令和本轮真实工具动态生成；无工具审查和只读验证不注入写工具指南。
-10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command` / `run_python`，产生真实工件差分后才进入 Feasibility；全部 hard constraints 有证据满足后才进入 Optimize。Baseline 专属时间门禁默认关闭，避免阶段 deadline 打断长推理。
+10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command` / `run_python`，只有显式契约交付物发生真实、非空、可解析的变化后才进入 Feasibility；probe/辅助文件不能打开门禁。全部 hard constraints 有证据满足后才进入 Optimize。Baseline 专属时间门禁默认关闭，避免阶段 deadline 打断长推理。
 11. **计算外部化**：数值、几何、约束和优化优先通过任务容器内的 `run_python` / `solve_constraints` 执行；模型调用和推理预算仍受独立上限约束，完整脚本和原始输出进入审计。
 12. **文件证据无内部截断**：工具结果、文本解析和 `source_notes` 不做 head+tail 或预览截断；只受 PLE 协议 10 MB、显式分页与 parser worker 资源超时约束，请求压缩不覆盖完整 archive。
 13. **环境语义一致**：阶段切换不修改 transport、workdir 或任务世界；正确性验证必须使用官方 PLE task 容器，不能把宿主调试结果当作容器结果。

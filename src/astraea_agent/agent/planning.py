@@ -88,13 +88,7 @@ class PlanningAgent:
         self.executor = ToolExecutor(self.registry, settings, observer)
 
     def _retain_turns(self, messages: list[dict[str, Any]]) -> None:
-        """Carry planning turns (assistant text, tool calls, results, vision
-        blocks) into the shared task archive so later phases keep the full
-        file contents instead of only JSON-embedded source excerpts.
-
-        messages[0] is the system policy and messages[1] is the phase prompt;
-        everything appended after that is genuine turn history and is kept.
-        """
+        """Carry newly generated planning turns into the shared archive."""
         if len(messages) > 2:
             self.state.archive.extend(copy.deepcopy(messages[2:]))
 
@@ -105,6 +99,7 @@ class PlanningAgent:
         max_calls: int = 6,
         messages: list[dict[str, Any]] | None = None,
         phase_deadline: float | None = None,
+        history: list[dict[str, Any]] | None = None,
     ) -> tuple[str, list[dict[str, Any]]]:
         if messages is None:
             messages = [
@@ -118,7 +113,8 @@ class PlanningAgent:
                 },
             ]
         else:
-            messages.append({"role": "user", "content": extra})
+            if extra:
+                messages.append({"role": "user", "content": extra})
         last_text = ""
         wrote_state = False
         output_recoveries = 0
@@ -131,11 +127,20 @@ class PlanningAgent:
                 break
             tools = self.registry.schemas()
             try:
-                messages = self.context_builder.compact(self.state, messages, tools=tools)
+                request_messages = list(messages)
+                if history:
+                    request_messages = [
+                        *messages[:2],
+                        *copy.deepcopy(history),
+                        *messages[2:],
+                    ]
+                request_messages = self.context_builder.compact(
+                    self.state, request_messages, tools=tools
+                )
                 if self.budget_check is not None:
                     self.budget_check()
                 turn = await self.gateway.call(
-                    messages,
+                    request_messages,
                     tools,
                     self.context.budget,
                     effort=self.settings.effort_for_phase(
@@ -377,6 +382,7 @@ class PlanningAgent:
                 f"Current task state:\n{self.state.prompt_summary()}"
             ),
             phase_deadline=phase_deadline,
+            history=self.state.archive,
         )
         for _ in range(2):
             fallback_only = (
@@ -394,6 +400,7 @@ class PlanningAgent:
                 "evidence.",
                 messages=messages,
                 phase_deadline=phase_deadline,
+                history=self.state.archive,
             )
         self._retain_turns(messages)
         if not self.state.plan:

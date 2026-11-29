@@ -17,6 +17,7 @@ class ModelProfile:
     # Only send reasoning_effort for models whose official docs explicitly support it,
     # Avoid 400s from unknown parameters on Gemma/Llama-style models.
     supports_reasoning_effort: bool = False
+    reasoning_passback: bool = False
     supports_vision: bool = True
     max_output_ceiling: int = 65_536
     output_context_ratio: float = 0.25
@@ -99,6 +100,7 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
             max_output_tokens=_output_budget(settings, 393_216),
             default_effort=_resolve_effort(settings),
             supports_reasoning_effort=True,
+            reasoning_passback=True,
             supports_vision=True,
             max_output_ceiling=393_216,
             output_context_ratio=0.5,
@@ -131,6 +133,16 @@ def profile_for(model_name: str, settings: Settings) -> ModelProfile:
             supports_reasoning_effort=False,
             supports_vision=True,
             max_output_ceiling=32_768,
+        )
+    if "stepfun" in name or "step-" in name:
+        return ModelProfile(
+            max_context_tokens=1_048_576,
+            max_output_tokens=_output_budget(settings, 65_536),
+            default_effort=_resolve_effort(settings),
+            supports_reasoning_effort=True,
+            reasoning_passback=True,
+            supports_vision=True,
+            max_output_ceiling=65_536,
         )
     if "openai-compatible" in name or "compatible" in name:
         ctx = _env_int("ASTRAEA_MAX_CONTEXT_TOKENS", 131_072)

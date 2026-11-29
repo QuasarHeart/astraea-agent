@@ -14,7 +14,11 @@ from ..audit import jsonable
 from ..config import Settings
 from ..context import ContextBudgetExceeded, ContextBuilder, load_prompt
 from ..contracts import TaskEnvelope, ToolCall, ToolResult
-from ..deliverables import delivery_path_candidates, delivery_spec_parts
+from ..deliverables import (
+    delivery_path_candidates,
+    delivery_spec_parts,
+    is_explicit_contract_delivery,
+)
 from ..mcp import MCPClient
 from ..models import ModelGateway, profile_for
 from ..observability import Observer
@@ -85,11 +89,12 @@ _TOOL_CALL_LIMIT_NOTICE = (
     "Do not batch repeated reads, searches, or state updates."
 )
 _BASELINE_ACTION_NOTICE = (
-    "[Baseline mode] Produce the smallest runnable artifact before optimizing. "
+    "[Baseline mode] Produce the smallest runnable declared deliverable before optimizing. "
     "Do not try to solve or optimize the whole task before the first tool call; a rough "
     "runnable baseline is preferred over a delayed perfect design. Use run_python to "
-    "write and execute a generator/checker script that creates a real artifact, use "
+    "write and execute a generator/checker script that creates a declared deliverable, use "
     "write_file for a baseline deliverable, or use run_command to create and verify it. "
+    "Probe files, helper scripts, and temporary outputs do not count as the baseline. "
     "Do not survey the repository, reread unchanged sources, update task state, or "
     "perform broad layout optimization in this mode."
 )
@@ -100,7 +105,7 @@ _FIRST_ACTION_NOTICE = (
     "boundaries, enumerate alternatives, or repeat the whole design in hidden reasoning."
 )
 _BASELINE_CREATED_NOTICE = (
-    "[Baseline accepted] A non-empty workspace artifact was created or changed and "
+    "[Baseline accepted] A non-empty declared deliverable was created or changed and "
     "re-read successfully. Continue from that artifact: verify it, then optimize "
     "incrementally. Do not restart broad analysis."
 )
@@ -381,8 +386,19 @@ class AgentRunner:
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+    def _is_baseline_delivery_path(self, path: str) -> bool:
+        return is_explicit_contract_delivery(
+            path,
+            self.state.contract,
+            workdir=self.state.workdir,
+            snapshot=self.snapshot,
+            normalize=self.tool_context.path_policy.normalize,
+        )
+
     def _has_changed_artifact(self) -> bool:
         for path, item in self.state.deliveries.items():
+            if not self._is_baseline_delivery_path(path):
+                continue
             if item.status not in {"written", "packaged", "verified"} or not (item.size or 0):
                 continue
             initial = self.snapshot.initial_hashes.get(path) if self.snapshot is not None else None
@@ -426,6 +442,8 @@ class AgentRunner:
             return False, "write returned no artifact path"
         if not result.ok:
             return False, "write tool reported failure"
+        if not self._is_baseline_delivery_path(path):
+            return False, "written path is not a declared contract deliverable"
         try:
             metadata = await refresh_delivery_metadata(path, self.tool_context)
         except TaskCancelled:
@@ -854,7 +872,12 @@ class AgentRunner:
                     )
                     if path != COMPUTE_ROOT and not path.startswith(COMPUTE_ROOT + "/")
                 ]
-                workspace_changed = bool(workspace_changed_paths)
+                baseline_changed_paths = [
+                    path
+                    for path in workspace_changed_paths
+                    if self._is_baseline_delivery_path(path)
+                ]
+                workspace_changed = bool(baseline_changed_paths)
                 for call, result in zip(executable, results, strict=True):
                     reason = ""
                     if call.name == "write_file":
@@ -864,8 +887,9 @@ class AgentRunner:
                     elif call.name in {"run_command", "run_python"}:
                         if not result.ok or result.metadata.get("exit_code") != 0:
                             reason = "command failed or returned non-zero exit code"
-                        elif workspace_changed:
+                        elif baseline_changed_paths:
                             accepted = (call, result)
+                            result.metadata["path"] = baseline_changed_paths[0]
                         else:
                             command_effect = (
                                 "python_script"
@@ -874,7 +898,10 @@ class AgentRunner:
                                     str(call.arguments.get("command", ""))
                                 )
                             )
-                            reason = f"no non-empty artifact change (effect={command_effect})"
+                            reason = (
+                                "no non-empty declared deliverable change "
+                                f"(effect={command_effect})"
+                            )
                     if accepted is not None:
                         result.metadata["baseline_effect"] = "accepted"
                         break
@@ -894,7 +921,7 @@ class AgentRunner:
                         model_calls=self.model_calls,
                         tool_calls=self.tool_calls,
                         workspace_changed=workspace_changed,
-                        changed_paths=workspace_changed_paths[:20],
+                        changed_paths=baseline_changed_paths[:20],
                     )
                     self.observer.audit_event(
                         "execute.mode_changed",

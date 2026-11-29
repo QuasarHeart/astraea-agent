@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from astraea_agent.agent.loop_helpers import append_assistant_turn
 from astraea_agent.config import Settings
 from astraea_agent.contracts import ModelTurn, ToolCall
 from astraea_agent.models import IncompleteStream, ModelGateway, ModelProfile, profile_for
@@ -36,6 +37,101 @@ async def test_streamed_tool_call_is_assembled() -> None:
     result = await gateway.call([], [], Budget(60))
     assert result.tool_calls[0].name == "read_file"
     assert result.tool_calls[0].arguments == {"path": "/app/a"}
+
+
+@pytest.mark.asyncio
+async def test_reasoning_content_is_returned_and_passed_back() -> None:
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                reasoning_content="Use the existing file evidence before acting.",
+                tool_calls=[
+                    ToolCall(id="call-1", name="read_file", arguments={"path": "/app/a"})
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="done", finish_reason="stop"),
+        ]
+    )
+    gateway = ModelGateway(
+        Settings(), ModelProfile(reasoning_passback=True), Observer(), client
+    )
+    messages: list[dict[str, Any]] = []
+
+    first = await gateway.call([], [], Budget(60))
+    append_assistant_turn(messages, first)
+    await gateway.call(messages, [], Budget(60))
+
+    assert first.reasoning_content == "Use the existing file evidence before acting."
+    assert messages[0]["reasoning_content"] == first.reasoning_content
+    assert client.calls[1]["messages"][0]["reasoning_content"] == first.reasoning_content
+
+
+@pytest.mark.asyncio
+async def test_reasoning_passback_is_stripped_for_unsupported_profiles() -> None:
+    client = ScriptedModelClient([ModelTurn(text="done", finish_reason="stop")])
+    gateway = ModelGateway(Settings(), ModelProfile(), Observer(), client)
+    messages = [
+        {
+            "role": "assistant",
+            "content": None,
+            "reasoning_content": "provider-private state",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                }
+            ],
+        }
+    ]
+
+    await gateway.call(messages, [], Budget(60))
+
+    assert "reasoning_content" not in client.calls[0]["messages"][0]
+    assert messages[0]["reasoning_content"] == "provider-private state"
+
+
+@pytest.mark.asyncio
+async def test_reasoning_passback_falls_back_without_mutating_archive() -> None:
+    class UnsupportedReasoningPassback(Exception):
+        status_code = 400
+
+    captured: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> FakeStream:
+            captured.append(kwargs)
+            if kwargs["messages"][0].get("reasoning_content"):
+                raise UnsupportedReasoningPassback(
+                    "Unsupported parameter: reasoning_content"
+                )
+            return FakeStream([text_chunk("done", "stop")])
+
+    gateway = ModelGateway(
+        Settings(),
+        ModelProfile(reasoning_passback=True, supports_reasoning_effort=True),
+        Observer(),
+        Client(),
+    )
+    messages = [{"role": "assistant", "content": "done", "reasoning_content": "state"}]
+
+    await gateway.call(messages, [], Budget(60), effort="high")
+
+    assert len(captured) == 2
+    assert captured[0]["messages"][0]["reasoning_content"] == "state"
+    assert "reasoning_content" not in captured[1]["messages"][0]
+    assert all(call["reasoning_effort"] == "high" for call in captured)
+    assert messages[0]["reasoning_content"] == "state"
+
+
+def test_reasoning_passback_profile_capabilities() -> None:
+    assert profile_for("stepfun-ai/step-5-preview", Settings()).reasoning_passback
+    assert profile_for("deepseek-flash", Settings()).reasoning_passback
+    assert not profile_for("unknown-model", Settings()).reasoning_passback
 
 
 @pytest.mark.asyncio

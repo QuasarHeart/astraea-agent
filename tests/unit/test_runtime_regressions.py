@@ -487,12 +487,13 @@ async def test_baseline_rejects_read_only_command_then_accepts_write() -> None:
         mcp_servers=[],
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.txt"]
 
     await runner._execute_loop()
 
     archive = json.dumps(runner.state.archive, ensure_ascii=False)
     assert "Rejected actions" in archive
-    assert "no non-empty artifact change" in archive
+    assert "no non-empty declared deliverable change" in archive
     assert "[Baseline accepted]" in archive
     assert len(client.calls) == 3
 
@@ -530,8 +531,9 @@ async def test_baseline_accepts_command_with_workspace_delta(
         mcp_servers=[],
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.txt"]
     snapshots = iter(
-        [{"/app/build.py": "8:1:before"}, {"/app/build.py": "8:2:after"}]
+        [{"/app/build.py": "8:1:before"}, {"/app/report.txt": "8:2:after"}]
     )
 
     async def fake_fingerprint(
@@ -545,6 +547,143 @@ async def test_baseline_accepts_command_with_workspace_delta(
 
     assert "[Baseline accepted]" in json.dumps(runner.state.archive, ensure_ascii=False)
     assert len(client.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_baseline_rejects_probe_write_then_accepts_declared_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    monkeypatch.setenv("MODEL_NAME", "fake-model")
+    transport = FakeTransport()
+    settings = Settings(max_model_calls=3, checkpoint_enabled=False)
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="probe",
+                        name="write_file",
+                        arguments={"path": "/app/_probe.txt", "content": "probe"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="delivery",
+                        name="write_file",
+                        arguments={
+                            "path": "/app/output/report.txt",
+                            "content": "report",
+                        },
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="done", finish_reason="stop"),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-baseline-probe",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/output/report.txt"]
+
+    await runner._execute_loop()
+
+    archive = json.dumps(runner.state.archive, ensure_ascii=False)
+    assert "written path is not a declared contract deliverable" in archive
+    assert "[Baseline accepted]" in archive
+    assert transport.files["/app/_probe.txt"] == b"probe"
+    assert len(client.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_baseline_command_rejects_non_delivery_workspace_delta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    monkeypatch.setenv("MODEL_NAME", "fake-model")
+    transport = FakeTransport()
+    settings = Settings(max_model_calls=1, checkpoint_enabled=False)
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="helper",
+                        name="run_command",
+                        arguments={"command": "python3 build.py", "workdir": "/app"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            )
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-baseline-helper-delta",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/output/report.txt"]
+    snapshots = iter(
+        [
+            {"/app/build.py": "8:1:before"},
+            {"/app/build.py": "8:2:after", "/app/helper.txt": "1:1:new"},
+        ]
+    )
+
+    async def fake_fingerprint(
+        _ctx: Any, _workdir: str, _extra_roots: list[str]
+    ) -> dict[str, str]:
+        return next(snapshots)
+
+    monkeypatch.setattr(runner._effect_probe, "fingerprint", fake_fingerprint)
+
+    await runner._execute_loop()
+
+    archive = json.dumps(runner.state.archive, ensure_ascii=False)
+    assert "no non-empty declared deliverable change" in archive
+    assert "[Baseline accepted]" not in archive
+
+
+@pytest.mark.asyncio
+async def test_has_changed_artifact_ignores_non_contract_files() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(checkpoint_enabled=False)
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, ScriptedModelClient([]))
+    envelope = TaskEnvelope(
+        session="s-baseline-existing-probe",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.txt"]
+    runner.state.mark_delivery(
+        "/app/_probe.txt", status="written", size=5, sha256="probe"
+    )
+
+    assert runner._has_changed_artifact() is False
 
 
 @pytest.mark.asyncio
@@ -583,6 +722,7 @@ async def test_repair_loop_uses_repair_reasoning_effort() -> None:
         mcp_servers=[],
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.txt"]
 
     await runner._execute_loop(prompt_name="repair")
 
@@ -617,6 +757,7 @@ async def test_execute_loop_stops_on_repeated_successful_reads() -> None:
         mcp_servers=[],
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/baseline.txt"]
     runner.state.mark_delivery(
         "/app/baseline.txt", status="written", size=1, sha256="baseline"
     )
@@ -828,6 +969,7 @@ async def test_baseline_rejects_unchanged_existing_artifact() -> None:
         mcp_servers=[],
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = [path]
     runner.snapshot = WorkspaceSnapshot(
         workdir="/app",
         real_workdir="/app",
@@ -1078,6 +1220,7 @@ async def test_solver_blocks_stop_until_constraint_evidence(
         mcp_servers=[],
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.md"]
     runner.state.add_requirement(
         "Report",
         "Report must exist",

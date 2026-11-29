@@ -72,6 +72,22 @@ def text_chunk(text: str, finish_reason: str | None = None) -> Any:
     )
 
 
+def reasoning_chunk(text: str, finish_reason: str | None = None) -> Any:
+    return SimpleNamespace(
+        usage=None,
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(
+                    content=None,
+                    tool_calls=None,
+                    reasoning_content=text,
+                ),
+                finish_reason=finish_reason,
+            )
+        ],
+    )
+
+
 def tool_chunk(
     call_id: str,
     name: str,
@@ -113,6 +129,8 @@ class ScriptedModelClient:
             raise AssertionError("假模型调用次数超出脚本")
         turn = self.turns.pop(0)
         chunks: list[Any] = []
+        if turn.reasoning_content:
+            chunks.append(reasoning_chunk(turn.reasoning_content))
         if turn.text:
             chunks.append(text_chunk(turn.text))
         for call_index, call in enumerate(turn.tool_calls):

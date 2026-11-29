@@ -27,6 +27,8 @@ def append_assistant_turn(archive: list[dict], turn: ModelTurn) -> None:
         "content": turn.text or (None if turn.tool_calls else ""),
     }
     if turn.tool_calls:
+        if turn.reasoning_content:
+            message["reasoning_content"] = turn.reasoning_content
         message["tool_calls"] = [
             {
                 "id": call.id,

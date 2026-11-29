@@ -132,9 +132,16 @@ class ModelGateway:
         self._response_format_unsupported = False
         self._parallel_tool_calls_unsupported = False
         self._no_vision = False
+        self._reasoning_passback_unsupported = False
 
     def _marked_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         marked = copy.deepcopy(messages)
+        if not self.profile.reasoning_passback or self._reasoning_passback_unsupported:
+            for message in marked:
+                if message.get("role") != "assistant":
+                    continue
+                for key in ("reasoning_content", "reasoning", "thinking"):
+                    message.pop(key, None)
         if not self.profile.explicit_cache:
             return marked
         # Stable-prefix breakpoints: system + frozen Turn-0 (+ last archive
@@ -237,6 +244,8 @@ class ModelGateway:
 
     @staticmethod
     def _is_reasoning_param_error(text: str) -> bool:
+        if "reasoning_content" in text or "reasoning field" in text:
+            return False
         markers = (
             "reasoning_effort",
             "reasoning.effort",
@@ -477,6 +486,25 @@ class ModelGateway:
                     if self._is_reasoning_param_error(text):
                         self._no_reasoning_effort = True
                         handled = True
+                    if (
+                        self.profile.reasoning_passback
+                        and not self._reasoning_passback_unsupported
+                        and any(
+                            marker in text
+                            for marker in (
+                                "reasoning_content",
+                                "unknown field reasoning",
+                                "reasoning field",
+                            )
+                        )
+                    ):
+                        self._reasoning_passback_unsupported = True
+                        handled = True
+                        self.observer.audit_event(
+                            "model.reasoning_passback_fallback",
+                            model=self.model,
+                            error=str(exc)[:800],
+                        )
                     if "tool_choice" in text and tool_choice:
                         self._unsupported_tool_choices.add(tool_choice)
                         handled = True
@@ -610,6 +638,7 @@ class ModelGateway:
         )
         turn = ModelTurn(
             text=text,
+            reasoning_content=reasoning_content,
             tool_calls=[],
             finish_reason="reasoning_cap",
             usage=usage,
@@ -650,6 +679,7 @@ class ModelGateway:
         )
         turn = ModelTurn(
             text=text,
+            reasoning_content=reasoning_content,
             tool_calls=retained,
             finish_reason="tool_calls" if retained else "tool_call_limit",
             usage=usage,
@@ -982,6 +1012,7 @@ class ModelGateway:
                 # prompt instead of treating the turn as a clean stop.
                 turn = ModelTurn(
                     text="".join(text_parts),
+                    reasoning_content="".join(reasoning_parts),
                     tool_calls=[],
                     finish_reason=finish_reason,
                     usage=usage,
@@ -999,6 +1030,7 @@ class ModelGateway:
 
         turn = ModelTurn(
             text="".join(text_parts),
+            reasoning_content="".join(reasoning_parts),
             tool_calls=tool_calls,
             finish_reason=finish_reason,
             usage=usage,
