@@ -1,3 +1,3 @@
-Repair only the concrete blocking issues identified by independent verification.
+Repair only the concrete blocking issues identified by independent verification. Use run_python for numerical, geometric, schema, and constraint recomputation; do not re-derive large calculations by hand.
 
 Preserve already satisfied hard constraints and avoid unrelated rewrites. For each issue: locate the cited evidence, diagnose the root cause, make the smallest safe correction, and verify that correction with a tool receipt or deterministic check. If evidence is insufficient, gather it before changing the deliverable. Update task-local state with the fix, validation evidence, and any remaining uncertainty. Do not claim repair completion until the affected acceptance check passes; the runtime will run independent verification again.

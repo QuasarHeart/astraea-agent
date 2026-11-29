@@ -1,7 +1,7 @@
 # Astraea Harness 架构说明（主入口）
 
 - 版本：`v2.0`（持续维护）
-- 状态：与 `astraea-agent` 主线代码对齐（2026-11-28）
+- 状态：与 `astraea-agent` 主线代码对齐（2026-11-29）
 - 读者：接入、维护、评测 Astraea Harness 的工程师
 - 说明约定：本文件只给概述、边界和索引，具体模块设计在子文档中
 
@@ -38,7 +38,11 @@ flowchart TB
     Baseline -->|"artifact accepted"| Feasibility["Feasibility<br/>Constraint Ledger and evidence"]
     Feasibility -->|"hard constraints resolved"| Optimize["Optimize<br/>full execution tool set"]
     Execute --> Tools["ToolExecutor<br/>schema, permissions, concurrency"]
-    Tools --> Transport["PLE Transport"]
+    Execute --> Compute["run_python<br/>task-container scripts"]
+    Execute --> Solver["solve_constraints<br/>OR-Tools / SciPy adapter"]
+    Solver -.-> State
+    Compute --> Transport["PLE Transport"]
+    Tools --> Transport
     Transport --> World["Task Environment"]
 
     Runner --> Verify["Verification Gate<br/>deterministic + independent verifier"]
@@ -77,7 +81,8 @@ flowchart TB
 7. **学习异步化**：技能审查不阻塞主流程；失败只影响学习效果，不影响任务完成。
 8. **结构化输出分层**：provider 原生 strict / JSON Schema 与客户端解析、Schema 校验、有界修复同时存在；Auto 不支持时降级，Strict 不降级。
 9. **Prompt 与工具权限同源**：system prompt 由基础 policy、阶段指令和本轮真实工具动态生成；无工具审查和只读验证不注入写工具指南。
-10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command`，产生真实工件差分后才进入 Feasibility；全部 hard constraints 有证据满足后才进入 Optimize。未产生 baseline 时受独立 wall-clock deadline 约束。
+10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command` / `run_python`，产生真实工件差分后才进入 Feasibility；全部 hard constraints 有证据满足后才进入 Optimize。未产生 baseline 时受独立 wall-clock deadline 约束。
+11. **计算外部化**：数值、几何、约束和优化优先通过任务容器内的 `run_python` / `solve_constraints` 执行；首次行动受独立短 deadline 约束，完整脚本和原始输出进入审计。
 
 ## 4. 文档索引
 

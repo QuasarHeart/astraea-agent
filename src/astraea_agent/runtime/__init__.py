@@ -7,6 +7,12 @@ from .constraints import ConstraintLedger, LedgerSummary
 from .effects import WorkspaceEffectProbe, changed_nonempty_paths, classify_command
 from .kernel import Phase, TaskKernel
 from .snapshots import DeliverableSnapshotManager, DeliverableTracker
+from .solver import (
+    SolverProblem,
+    compile_solver_script,
+    pareto_candidates,
+    problem_from_payload,
+)
 
 __all__ = [
     "BootstrapProbe",
@@ -17,10 +23,14 @@ __all__ = [
     "DeliverableSnapshotManager",
     "DeliverableTracker",
     "Phase",
+    "SolverProblem",
     "TaskCheckpointStore",
     "TaskKernel",
     "WorkspaceEffectProbe",
     "WorkspaceSnapshot",
-    "classify_command",
     "changed_nonempty_paths",
+    "classify_command",
+    "compile_solver_script",
+    "pareto_candidates",
+    "problem_from_payload",
 ]

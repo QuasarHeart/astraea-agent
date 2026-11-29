@@ -78,10 +78,11 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 
 主执行循环是单连续时间线，不做子代理交接。关键机制：
 
-- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command`，强制产生最小可运行产物；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` 要求退出码为 0，并在执行前后工作区指纹中观察到至少一个非空文件新建或修改。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
-- Baseline 成功后，若存在未解决的 hard requirements，进入 **Feasibility mode**：运行时注入 pending/violated 约束提示，要求构建/复用 checker、运行、记录证据并更新 ledger；此时模型尝试无工具停止会被拦截。所有 hard requirements 变为 satisfied/inferred 且有有效 evidence 后才切 Optimize；`solver_loop_enabled=false` 可关闭该中间阶段。
+- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command` / `run_python`，强制产生最小可运行产物；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` / `run_python` 要求退出码为 0，并在执行前后工作区指纹中观察到至少一个非空文件新建或修改。`/tmp/astraea_compute/` 的临时脚本本身不算工件。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
+- Baseline 成功后，若存在未解决的 hard requirements，进入 **Feasibility mode**：运行时注入 pending/violated 约束提示，要求用 `run_python` 构建/复用 checker，或用 `solve_constraints` 形式化变量、硬约束和目标；此时模型尝试无工具停止会被拦截。所有 hard requirements 变为 satisfied/inferred 且有有效 evidence 后才切 Optimize；`solver_loop_enabled=false` 可关闭该中间阶段。
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - 首次真实工件硬截止为 `first_artifact_timeout_sec=1800`（30 分钟）。截止前仍未通过 Baseline 差分门禁时，记录 `execute.first_artifact_timeout` 并结束 Execute；当前模型请求的 timeout 会被压缩到剩余截止时间，从而取消在途请求。旧 `execute_baseline_timeout_sec=1800` 保留为兼容外层边界，两者同值，运行时先检查首次工件截止。
+- 首次行动使用独立 `first_action_timeout_sec=120` 累计上限：在第一次工具实际执行前，模型请求 timeout 取首次行动与首次工件 deadline 的较小值。超时后注入 `_FIRST_ACTION_NOTICE`，只给一次 `first_action_recovery_sec=60` 恢复窗口；仍无工具执行则记录 `execute.first_action_timeout` 并结束 Execute。首次行动门禁不删除消息历史，也不降低 reasoning effort。
 - 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。模型请求默认允许并行工具调用，读操作由 `max_read_concurrency=6` 限制为最多 6 路同时执行；流式生成超过 `max_stream_tool_calls=20` 时提前取消，但保留前 20 个完整调用执行，避免“停止批量生成”变成“整轮无法行动”。
 - 工具结果追加到 `state.archive`；单条结果超过约 12,000 字符时保存 head/tail 摘要，完整原文仍进入审计。视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。每个主执行工具轮次完成后保存 durable checkpoint。
 - `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 是有界恢复：注入 runtime notice，要求下一轮立即调用一个有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
@@ -91,6 +92,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 - 精确重复失败会触发循环检测；无进展指纹由 `TaskState.prompt_summary()`、交付物路径/状态/大小/SHA-256、证据来源/哈希/完整性标记共同计算，不再把模型调用次数或成功读取次数当作进展。默认连续 12 轮无有效状态变化会停止扩张并整理已有结果。
 - 每 10 个主执行工具轮次，调度一次异步技能审查；审查只读深拷贝，失败不影响主循环。
 - Constraint Ledger 使用独立 `verification_status`（unknown/satisfied/violated/inferred）和 `evidence_ids`；模型通过 `set_requirement_status` 回写，Verifier finding 带 `requirement_id` 时也会自动生成证据并更新。
+- `solve_constraints` 将每个候选追加到 `TaskState.solver_candidates`，保存变量、约束状态、目标值、可行性和求解器元数据，并返回当前候选集的 Pareto ID；Pareto 过滤只计算非支配子集，不删除任何历史候选。
 
 预算边界：`max_model_calls=400`、`max_tool_calls=1200`。感觉排不完时，循环返回现有结果并收尾，而不是无限追加。
 
@@ -139,9 +141,9 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 
 ## 9. Durable checkpoint 与工具幂等
 
-`TaskCheckpointStore` 使用 SQLite 保存 `TaskState` JSON，文件位于 `ASTRAEA_CHECKPOINT_DIR`（默认系统临时目录）下的 `astraea-checkpoints/`，文件名是 session 的 SHA-256 前缀，最多保留最近 8 条。保存失败只记 `task.checkpoint_failed`，不阻塞主流程；run 结束时关闭连接。当前版本用于持久化诊断和后续恢复，不自动从 checkpoint 重建阶段继续执行。
+`TaskCheckpointStore` 使用 SQLite 保存 `TaskState` JSON，文件位于 `ASTRAEA_CHECKPOINT_DIR`（默认系统临时目录）下的 `astraea-checkpoints/`，文件名是 session 的 SHA-256 前缀，最多保留最近 8 条。保存失败只记 `task.checkpoint_failed`，不阻塞主流程；run 结束时关闭连接。当前版本用于持久化诊断和后续恢复，不自动从 checkpoint 重建阶段继续执行。`solver_candidates` 随 typed TaskState 一起 round-trip，不会因为求解器接入而丢失。
 
-幂等保护只覆盖**非 append 的 `write_file` 覆盖写**：相同 tool name + canonical arguments 会命中回执，标记 `idempotent_replay=true`，不再次写入；按 key 加锁避免并发重复写入。append、`run_command`、状态更新、MCP 写操作和任意穿插的其他 mutation 都不缓存，并会清掉旧回执。缓存仅在当前 `ToolContext` 内存中，不随 checkpoint 持久化。
+幂等保护只覆盖**非 append 的 `write_file` 覆盖写**：相同 tool name + canonical arguments 会命中回执，标记 `idempotent_replay=true`，不再次写入；按 key 加锁避免并发重复写入。append、`run_command`、`run_python`、`solve_constraints`、状态更新、MCP 写操作和任意穿插的其他 mutation 都不缓存，并会清掉旧回执。缓存仅在当前 `ToolContext` 内存中，不随 checkpoint 持久化。
 
 ## 10. 快照备份与恢复
 

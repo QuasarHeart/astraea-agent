@@ -18,7 +18,7 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 - `ToolExecutor` 是唯一执行入口，所有调用都经过它。
 - 工具 handler 接收 `(arguments, ctx)`，返回 `(content, metadata)`。
 
-## 2. 内置工具（当前 12 个）
+## 2. 内置工具（当前 14 个）
 
 | 工具 | mode | 用途 |
 |---|---|---|
@@ -29,6 +29,8 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 | `edit_file` | write | 精确多块文本替换，不重写整文件 |
 | `search_workspace` | read | 在工作区内搜索文本/代码，支持 PDF 和 Office 文档 |
 | `run_command` | write | 在任务容器内跑 shell 命令 |
+| `run_python` | write | 在任务容器内写临时 Python 脚本并执行，返回紧凑 JSON；完整脚本与原始输出进审计 |
+| `solve_constraints` | write | 将变量、硬约束和目标编译为任务容器内的 OR-Tools/SciPy 求解脚本，候选追加到 TaskState |
 | `update_task_state` | state | 通过扁平 `operations` 数组更新需求、标准、约束、证据、计算、计划、决策、lessons、交付清单 |
 | `task_skill_index` | read | 列出本任务已蒸馏出的技能索引 |
 | `read_task_skill` | read | 按 ID 读取单个技能笔记 |
@@ -40,8 +42,12 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 - **没有 `inspect_workspace`**：目录粗图由 `BootstrapProbe` 零轮次给出，语义索引由 `survey_repository` 负责。
 - **没有独立 `record_lesson` / `add_lesson` / `add_evidence` 工具**：它们都是 `update_task_state` 的 operation。
 - `read_file` 的格式匹配是实现细节，模型只调用一个入口；DWG 和旧版 XLS 目前不支持。
-- `read_file` 使用任务本地、有界 LRU 缓存；键包含规范化路径和完整分页/提取参数，相同读取直接返回缓存并标记 `cache_hit`。相同 key 的并发读取通过 `lock_for()` 合并，避免同时重复解析。写入、编辑、原子替换和任意 `run_command` 都会使相关缓存失效；写请求在可能修改文件之前失效，避免远端已写入但客户端超时时读到旧内容。
-- 幂等重放只覆盖非 append 的 `write_file` 覆盖写。相同 tool name + canonical arguments 的连续重复调用返回 `idempotent_replay=true`，不再次产生远端写副作用；append、`run_command`、状态更新、MCP 写操作和任何穿插的 mutation 都会清掉旧回执，不能把通用命令误当作幂等操作。
+- `read_file` 使用任务本地、有界 LRU 缓存；键包含规范化路径和完整分页/提取参数，相同读取直接返回缓存并标记 `cache_hit`。相同 key 的并发读取通过 `lock_for()` 合并，避免同时重复解析。写入、编辑、原子替换和任意 `run_command` / `run_python` / `solve_constraints` 都会使相关缓存失效；写请求在可能修改文件之前失效，避免远端已写入但客户端超时时读到旧内容。
+- **没有 provider-hosted code execution**：`run_python` 和 `solve_constraints` 都通过 PLE `write_file` + `exec` 在任务容器执行，不使用模型供应商的托管代码工具。
+- `run_python` 的临时脚本固定在 `/tmp/astraea_compute/`；该目录本身不算 Baseline 工件，脚本必须额外产生非空真实文件变化才能打开 Baseline。
+- `run_python` 返回最后一个单行 JSON 作为 `result`，原始输出保留在 `compute.execution` 审计事件；模型上下文只接收紧凑回执。
+- `solve_constraints` 不伪造分数：任务容器缺少求解器时返回 `status=unavailable` 和所需模块；候选、证据与 Pareto ID 只追加，不删除历史候选。
+- 幂等重放只覆盖非 append 的 `write_file` 覆盖写。相同 tool name + canonical arguments 的连续重复调用返回 `idempotent_replay=true`，不再次产生远端写副作用；append、`run_command`、`run_python`、`solve_constraints`、状态更新、MCP 写操作和任何穿插的 mutation 都会清掉旧回执，不能把通用命令误当作幂等操作。
 - 工具参数先做 JSON 解析，再做 JSON Schema 和业务语义校验。Strict 工具调用会把可选字段变成 required + nullable；本地校验前会递归把这些可选 `null` 归一化为省略，必填 `null` 仍保留并拒绝。Schema 失败返回 `INVALID_TOOL_ARGUMENTS`，metadata 包含 `error_category`、`schema_path`、`expected`、`received` 和 `retryable`，模型可据此精确修正。
 - `set_contract.deliverables` 接受路径字符串或 `{path, description}`；运行时把描述与路径分离，契约只保存路径。`DeliveryItem.graded` 区分正式交付物与辅助脚本，确定性门禁只检查 graded artifacts 和契约路径。
 - `set_requirement_status` 只更新验证状态和证据，不改变 requirement 的 active/superseded 生命周期；satisfied/inferred 必须关联真实存在的 evidence ID。
@@ -138,6 +144,38 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 
 `add_evidence` 不是工具名。未知 operation 名被当作工具调用时，执行器会返回明确提示，要求改用 `update_task_state`。
 
+### 2.3 代码执行与约束求解
+
+`run_python` 只接收脚本和可选超时：
+
+```json
+{
+  "script": "import json\nfrom pathlib import Path\nPath('/app/output/result.json').write_text(json.dumps({'value': 42}))\nprint(json.dumps({'value': 42, 'checks': ['write', 'json']}))",
+  "timeout_sec": 120
+}
+```
+
+脚本应把决定性结果打印为最后一个单行 JSON。工具返回 `ok`、`exit_code`、`timed_out`、`result` 和紧凑 `output_tail`；完整原始输出写入审计。
+
+`solve_constraints` 使用扁平数组描述变量、约束和目标：
+
+```json
+{
+  "variables": [
+    {"name": "x", "kind": "continuous", "lower_bound": 0, "upper_bound": 10},
+    {"name": "y", "kind": "integer", "lower_bound": 0, "upper_bound": 10}
+  ],
+  "constraints": [
+    {"id": "c1", "expression": "x + y <= 10", "hard": true}
+  ],
+  "objective": {"expression": "x + 2*y", "sense": "minimize"},
+  "solver": "auto",
+  "max_candidates": 5
+}
+```
+
+支持 `linprog`、`milp`、`cp_sat`、`scipy` 和 `auto`。`auto` 优先为整数线性问题选择 CP-SAT，其次 MILP，最后连续非线性问题使用 SciPy；模块缺失时返回 `unavailable`。候选保存 `variables`、`constraint_status`、`objective_value`、`violation_count` 和 `feasible`，并返回 `candidate_ids`、`pareto_candidate_ids`、`evidence_id`。线性问题不可行时返回删除式冲突检测得到的 `conflict_constraint_ids`；其它求解器返回 `conflict_candidates`，并生成 infeasible evidence。
+
 
 ## 3. 阶段可见性
 
@@ -146,8 +184,8 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 | 阶段 | 工具集 | 说明 |
 |---|---|---|
 | Requirements / Plan | `survey_repository`、`read_file`、`search_workspace`、`view_image`、`update_task_state`；仅在 MCP 初始化成功且有工具时额外暴露 `mcp_search`、`mcp_describe` | 只读 + 状态更新；不能写文件、不能跑命令 |
-| Execute / Repair | 非 MCP 内置工具 + 本轮动态暴露的 MCP 工具；无 MCP 时不暴露 `mcp_*` | 完整执行面 |
-| Verify | `read_file`、`search_workspace`、`view_image`、`run_verifier_command`；仅在 MCP 初始化成功且有工具时额外暴露 `mcp_search`、`mcp_describe` | 无 `write_file` / `edit_file` / `run_command` / 状态写工具；运行在独立状态副本上 |
+| Execute / Repair | 非 MCP 内置工具 + 本轮动态暴露的 MCP 工具；无 MCP 时不暴露 `mcp_*` | 完整执行面；Baseline 只接受 `write_file`、`run_command`、`run_python` |
+| Verify | `read_file`、`search_workspace`、`view_image`、`run_verifier_command`；仅在 MCP 初始化成功且有工具时额外暴露 `mcp_search`、`mcp_describe` | 无 `write_file` / `edit_file` / `run_command` / `run_python` / `solve_constraints` / 状态写工具；运行在独立状态副本上 |
 | 技能审查 | 无工具 | 结构化 JSON 输出，拒绝任何 tool call |
 
 Verify 不暴露通用 `run_command`；只读性由 registry、`run_verifier_command` 的Mutation/redirection denylist、远端 MCP 执行禁用共同保证。
@@ -166,7 +204,7 @@ Verify 不暴露通用 `run_command`；只读性由 registry、`run_verifier_com
    - `read`：`read_semaphore` 并发（默认 6，由 `max_read_concurrency` 配置）；
    - `write`：`write_lock` 串行；
    - `state`：直接执行；
-8. 输出超过 `max_tool_output_chars`（默认 131072）时做 head+tail 截断，并标记 `truncated=true`；
+8. 输出超过 `max_tool_output_chars`（默认 131072）时做 head+tail 截断，并标记 `truncated=true`；`run_python` 先返回紧凑 JSON，完整原始输出另记 `compute.execution` 审计；
 9. 统一以 `ToolResult` 返回，审计记 `tool.result`；成功的可幂等覆盖写保存回执供下一次连续重放。
 
 捕获规则：

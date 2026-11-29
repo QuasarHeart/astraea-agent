@@ -8,6 +8,7 @@ from ..state.task_skills import (
     read_task_skill,
     task_skill_index,
 )
+from .compute import RUN_PYTHON_SCHEMA, run_python
 from .mcp_tools import (
     MCP_DESCRIBE_SCHEMA,
     MCP_SEARCH_SCHEMA,
@@ -15,6 +16,7 @@ from .mcp_tools import (
     mcp_search,
 )
 from .registry import ToolDefinition, ToolRegistry
+from .solver import SOLVE_CONSTRAINTS_SCHEMA, solve_constraints
 from .survey import SURVEY_SCHEMA, survey_repository
 from .vision import VIEW_SCHEMA, view_image
 from .workspace import (
@@ -97,6 +99,28 @@ def build_registry() -> ToolRegistry:
             "Run a shell command with a timeout in the task container",
             COMMAND_SCHEMA,
             run_command,
+            "write",
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "run_python",
+            "Execute Python inside the task container for arithmetic, geometry, "
+            "optimization, checking, and artifact generation. End the script with "
+            "one compact JSON line. The full script and raw output are audited.",
+            RUN_PYTHON_SCHEMA,
+            run_python,
+            "write",
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "solve_constraints",
+            "Formalize variables, hard constraints, and an objective, then solve "
+            "inside the task container with OR-Tools, SciPy, or a clear unavailable "
+            "receipt. Candidates are appended to task state with Pareto IDs.",
+            SOLVE_CONSTRAINTS_SCHEMA,
+            solve_constraints,
             "write",
         )
     )

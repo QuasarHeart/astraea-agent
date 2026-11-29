@@ -10,7 +10,7 @@ from .registries import (
     StandardReference,
     VerificationStatus,
 )
-from .task import Constraint, Evidence, PlanStep, TaskContract, TaskState
+from .task import Constraint, Evidence, PlanStep, SolverCandidate, TaskContract, TaskState
 
 __all__ = [
     "Calculation",
@@ -22,6 +22,7 @@ __all__ = [
     "RepositoryEntry",
     "Requirement",
     "RequirementStatus",
+    "SolverCandidate",
     "StandardReference",
     "TaskContract",
     "TaskState",

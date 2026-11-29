@@ -30,7 +30,11 @@ flowchart TB
     Baseline -->|"artifact accepted"| Feasibility["Feasibility<br/>Constraint Ledger and evidence"]
     Feasibility -->|"hard constraints resolved"| Optimize["Optimize<br/>full execution tool set"]
     Execute --> Tools["ToolExecutor<br/>schema, policy, concurrency, receipts"]
-    Tools --> Transport["PLE Transport"]
+    Execute --> Compute["run_python<br/>task-container scripts"]
+    Execute --> Solver["solve_constraints<br/>OR-Tools / SciPy adapter"]
+    Solver -.-> State
+    Compute --> Transport["PLE Transport"]
+    Tools --> Transport
     Transport --> World["Task Environment"]
 
     Runner --> Verify["Verification Gate<br/>deterministic + independent verifier"]

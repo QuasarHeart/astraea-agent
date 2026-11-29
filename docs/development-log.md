@@ -692,3 +692,29 @@ run `70f214acd59f` 把 `add_evidence` / `add_lesson` 误当成独立工具。根
 - 扫描当前受控文件与全部历史 blob：没有真实凭据、超过 1 MiB 的历史 blob 或提交进版本的运行产物；测试中的密钥样式均为人工假值。
 - `astraea-harness-ui` 移除个人绝对路径；启动脚本支持 `ASTRAEA_UI_PYTHON`，沙箱子进程使用 UI server 的 `sys.executable` 所在环境。
 - 两个仓库扩展 `.gitignore`，排除 `.env*`、虚拟环境、artifacts、日志、SQLite/数据库和系统缓存；保留 `.env.example` 例外。
+
+## 26. 2026-11-29：P0/P1 代码优先执行与约束求解
+
+### 26.1 实验证据
+
+run `70f214acd59f` 的 Execute 30 分钟内产生 76,101 字符隐藏推理、0 个可见文本、0 个工具调用，最终触发首次工件超时。模型反复心算场地面积、hall count、wetland buffer、噪声距离与路由边界，没有进入“写脚本 → 执行 → 读取结果”的行动循环。
+
+### 26.2 P0：任务容器代码执行与首次行动门禁
+
+- 新增 `run_python`：通过 PLE `write_file` 把脚本写入 `/tmp/astraea_compute/`，再用 `exec` 在任务容器执行；返回最后一个单行 JSON 和紧凑 output tail，完整脚本与原始输出分别进入 `tool.call` / `compute.execution` 审计。
+- `run_python` 临时脚本不算 Baseline 工件；必须额外产生非空真实文件变化才能接受。执行后失效读缓存，不进入通用幂等缓存。
+- 新增 `first_action_timeout_sec=120` 与一次 `first_action_recovery_sec=60`：首次工具执行前压缩模型请求 timeout，超时注入立即行动 notice；仍无工具则结束 Execute。
+- Baseline 工具集加入 `run_python`，Policy/Execution/Planning/Repair Prompt 明确 code-first，禁止长时间心算边界和反复推演。
+
+### 26.3 P1：Constraint IR、求解器适配与候选存档
+
+- 新增 typed Constraint IR：变量、硬/软约束、目标、求解器和候选数；线性表达式在 harness 侧解析为系数矩阵，非线性表达式编译为任务容器内的 SciPy 约束函数。
+- 新增 `solve_constraints`：支持 `linprog`、`milp`、`cp_sat`、`scipy` 和 `auto`；在任务容器实际探测模块，缺失时返回 `unavailable`，不伪造可解或分数。线性不可行问题执行删除式冲突检测并返回 `conflict_constraint_ids`，其它求解器返回 `conflict_candidates`。
+- 候选追加到 `TaskState.solver_candidates`，保存变量、约束状态、目标值、violation count、feasible 和 metadata；自动生成 derived evidence。
+- Pareto 过滤只返回非支配子集，不删除任何候选；typed checkpoint round-trip 保留候选与原有 archive。
+
+### 26.4 无损失边界
+
+- 没有新增工具结果清理、历史摘要替换、消息删除或有损上下文压缩。
+- 既有 `TaskState`、requirements、evidence、decisions、archive 和审计全部保留；求解器只做追加。
+- 模型上下文仍只接收紧凑计算结果，完整原始输出留在审计，避免用丢信息换 Token。

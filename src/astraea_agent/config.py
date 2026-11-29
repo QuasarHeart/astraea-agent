@@ -31,6 +31,8 @@ class Settings:
     planning_phase_timeout_sec: int = 1800
     planning_read_rounds_before_force: int = 2
     execute_baseline_timeout_sec: int = 1800
+    first_action_timeout_sec: int = 120
+    first_action_recovery_sec: int = 60
     first_artifact_timeout_sec: int = 1800
     checkpoint_enabled: bool = True
     idempotency_enabled: bool = True
@@ -51,6 +53,8 @@ class Settings:
     read_cache_max_entries: int = 64
     read_cache_max_chars: int = 32_000_000
     max_tool_output_chars: int = 131072
+    max_compute_output_chars: int = 20000
+    solver_time_limit_sec: int = 120
     max_final_message_chars: int = 131072
     reasoning_effort: str = ""
     requirements_reasoning_effort: str = ""
@@ -124,6 +128,14 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("execute_baseline_timeout_sec must be positive")
     if merged["first_artifact_timeout_sec"] < 1:
         raise ValueError("first_artifact_timeout_sec must be positive")
+    if merged["first_action_timeout_sec"] < 1:
+        raise ValueError("first_action_timeout_sec must be positive")
+    if merged["first_action_recovery_sec"] < 1:
+        raise ValueError("first_action_recovery_sec must be positive")
+    if merged["max_compute_output_chars"] < 1000:
+        raise ValueError("max_compute_output_chars must be at least 1000")
+    if merged["solver_time_limit_sec"] < 1:
+        raise ValueError("solver_time_limit_sec must be positive")
     if merged["skill_review_timeout_sec"] < 1:
         raise ValueError("skill_review_timeout_sec must be positive")
     if merged["audit_raw_stream_interval_sec"] < 0.1:

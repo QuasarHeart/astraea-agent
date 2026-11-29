@@ -161,7 +161,7 @@ async def test_agent_completes_engineering_delivery(monkeypatch: pytest.MonkeyPa
     assert "Execute the approved task plan" in execution_messages
     assert "[Baseline mode]" in execution_messages
     execution_tools = {item["function"]["name"] for item in client.calls[2]["tools"]}
-    assert execution_tools == {"write_file", "run_command"}
+    assert execution_tools == {"write_file", "run_command", "run_python"}
     assert "tool_choice" not in client.calls[2]
     assert client.calls[0]["reasoning_effort"] == "max"
     assert client.calls[1]["reasoning_effort"] == "max"
@@ -303,14 +303,16 @@ async def test_execute_baseline_mode_rejects_survey_then_accepts_write(
     assert {item["function"]["name"] for item in client.calls[2]["tools"]} == {
         "write_file",
         "run_command",
+        "run_python",
     }
     assert {item["function"]["name"] for item in client.calls[3]["tools"]} == {
         "write_file",
         "run_command",
+        "run_python",
     }
     assert "read_file" in {item["function"]["name"] for item in client.calls[4]["tools"]}
     archive = json.dumps(runner.state.archive, ensure_ascii=False)
-    assert "Baseline mode only accepts write_file or run_command" in archive
+    assert "Baseline mode only accepts write_file, run_command, or run_python" in archive
     assert "[Baseline accepted]" in archive
 
 

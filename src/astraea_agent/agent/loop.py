@@ -40,6 +40,7 @@ from ..state.brief import TaskBriefStore
 from ..state.task_skills import TaskSkillStore
 from ..tools import ReadCache, ToolBudget, ToolContext, ToolExecutor
 from ..tools.catalog import build_registry
+from ..tools.compute import COMPUTE_ROOT
 from ..tools.mcp_tools import register_exposed_mcp_tools
 from ..tools.workspace import refresh_delivery_metadata
 from ..verification import (
@@ -64,7 +65,8 @@ _LENGTH_NOTICE = (
     "(finish_reason=length) before emitting a complete tool call. Do NOT attempt to derive "
     "every equation or inline a massive file in a single response. Instead: (1) write a "
     "Python script in /tmp/astraea_work/ to compute/generate artifacts programmatically "
-    "via run_command, or (2) write/edit files incrementally with write_file/edit_file."
+    "via run_python or run_command, or (2) write/edit files incrementally with "
+    "write_file/edit_file."
 )
 _REASONING_NOTICE = (
     "[Runtime Notice] Your previous turn spent too long on hidden reasoning. Keep the "
@@ -85,21 +87,29 @@ _TOOL_CALL_LIMIT_NOTICE = (
 _BASELINE_ACTION_NOTICE = (
     "[Baseline mode] Produce the smallest runnable artifact before optimizing. "
     "Do not try to solve or optimize the whole task before the first tool call; a rough "
-    "runnable baseline is preferred over a delayed perfect design. Use write_file to create "
-    "a generator/check script or a baseline deliverable, or use run_command to create and "
-    "verify it. Do not survey the repository, reread unchanged sources, update task state, "
-    "or perform broad layout optimization in this mode."
+    "runnable baseline is preferred over a delayed perfect design. Use run_python to "
+    "write and execute a generator/checker script that creates a real artifact, use "
+    "write_file for a baseline deliverable, or use run_command to create and verify it. "
+    "Do not survey the repository, reread unchanged sources, update task state, or "
+    "perform broad layout optimization in this mode."
+)
+_FIRST_ACTION_NOTICE = (
+    "[First-action deadline] Stop deriving and emit one concrete tool call now. "
+    "Use run_python to create and run a minimal generator/checker script, write_file "
+    "to create the artifact, or run_command to produce it. Do not hand-compute "
+    "boundaries, enumerate alternatives, or repeat the whole design in hidden reasoning."
 )
 _BASELINE_CREATED_NOTICE = (
     "[Baseline accepted] A non-empty workspace artifact was created or changed and "
     "re-read successfully. Continue from that artifact: verify it, then optimize "
     "incrementally. Do not restart broad analysis."
 )
-_BASELINE_ACTION_TOOLS = {"write_file", "run_command"}
+_BASELINE_ACTION_TOOLS = {"write_file", "run_command", "run_python"}
 _FEASIBILITY_NOTICE = (
     "[Feasibility solver] Hard constraints are not yet resolved. Build or extend a "
-    "reusable checker, run it, record concrete evidence with an update_task_state "
-    "add_evidence operation, then call update_task_state with a set_requirement_status "
+    "reusable checker with run_python or solve_constraints, run it, record concrete "
+    "evidence with an update_task_state add_evidence operation, then call "
+    "update_task_state with a set_requirement_status "
     "operation. Do not optimize soft objectives until every hard requirement is satisfied "
     "or inferred with evidence. Pending requirements: {pending}"
 )
@@ -467,7 +477,12 @@ class AgentRunner:
         first_artifact_deadline = (
             execute_started_at + self.settings.first_artifact_timeout_sec
         )
+        first_action_deadline = (
+            execute_started_at + self.settings.first_action_timeout_sec
+        )
+        first_action_recovery_used = False
         baseline_created = self._has_changed_artifact()
+        first_action_done = baseline_created
         if not baseline_created:
             execute_mode = "baseline"
         elif self._feasibility_pending():
@@ -485,6 +500,36 @@ class AgentRunner:
         ):
             self.budget.ensure_soft_active()
             elapsed = asyncio.get_running_loop().time() - execute_started_at
+            now = asyncio.get_running_loop().time()
+            if (
+                not baseline_created
+                and not first_action_done
+                and now >= first_action_deadline
+            ):
+                if not first_action_recovery_used:
+                    first_action_recovery_used = True
+                    first_action_deadline = now + self.settings.first_action_recovery_sec
+                    self.state.archive.append(
+                        {"role": "user", "content": _FIRST_ACTION_NOTICE}
+                    )
+                    self.observer.audit_event(
+                        "execute.first_action_recovery",
+                        elapsed_sec=elapsed,
+                        recovery_sec=self.settings.first_action_recovery_sec,
+                        model_calls=self.model_calls,
+                        tool_calls=self.tool_calls,
+                    )
+                else:
+                    self.observer.audit_event(
+                        "execute.first_action_timeout",
+                        elapsed_sec=elapsed,
+                        model_calls=self.model_calls,
+                        tool_calls=self.tool_calls,
+                    )
+                    return (
+                        "First-action deadline reached before any tool executed; "
+                        "stop and organize existing results"
+                    )
             if not baseline_created and elapsed >= self.settings.first_artifact_timeout_sec:
                 self.observer.audit_event(
                     "execute.first_artifact_timeout",
@@ -578,7 +623,20 @@ class AgentRunner:
                 cancel_event=self.transport.cancelled,
                 retry_timeouts=False,
                 timeout_override=(
-                    max(0.1, first_artifact_deadline - asyncio.get_running_loop().time())
+                    max(
+                        0.1,
+                        min(
+                            [
+                                first_artifact_deadline,
+                                *(
+                                    [first_action_deadline]
+                                    if not first_action_done
+                                    else []
+                                ),
+                            ]
+                        )
+                        - asyncio.get_running_loop().time(),
+                    )
                     if not baseline_created
                     else None
                 ),
@@ -598,6 +656,14 @@ class AgentRunner:
                 last_text = turn.text
 
             if turn.finish_reason == "transport_timeout":
+                if (
+                    not baseline_created
+                    and not first_action_done
+                    and asyncio.get_running_loop().time() >= first_action_deadline
+                ):
+                    # Let the first-action gate emit its recovery/timeout event
+                    # before the generic transport-timeout limit is considered.
+                    continue
                 if (
                     not baseline_created
                     and asyncio.get_running_loop().time() >= first_artifact_deadline
@@ -719,7 +785,7 @@ class AgentRunner:
                 append_skipped_tool_results(
                     self.state.archive,
                     blocked,
-                    "Baseline mode only accepts write_file or run_command; "
+                    "Baseline mode only accepts write_file, run_command, or run_python; "
                     "produce a concrete artifact",
                 )
                 self.observer.audit_event(
@@ -747,6 +813,8 @@ class AgentRunner:
                 if executable
                 else []
             )
+            if executable:
+                first_action_done = True
             if self.tool_context.mcp_pending_tools is not None:
                 self.registry.unregister_prefix("mcp__")
                 register_exposed_mcp_tools(self.registry, self.tool_context)
@@ -761,9 +829,13 @@ class AgentRunner:
                     if baseline_workspace_before is not None
                     else None
                 )
-                workspace_changed_paths = changed_nonempty_paths(
-                    baseline_workspace_before, baseline_workspace_after
-                )
+                workspace_changed_paths = [
+                    path
+                    for path in changed_nonempty_paths(
+                        baseline_workspace_before, baseline_workspace_after
+                    )
+                    if path != COMPUTE_ROOT and not path.startswith(COMPUTE_ROOT + "/")
+                ]
                 workspace_changed = bool(workspace_changed_paths)
                 for call, result in zip(executable, results, strict=True):
                     reason = ""
@@ -771,14 +843,18 @@ class AgentRunner:
                         verified, reason = await self._verify_baseline_write(call, result)
                         if verified:
                             accepted = (call, result)
-                    elif call.name == "run_command":
+                    elif call.name in {"run_command", "run_python"}:
                         if not result.ok or result.metadata.get("exit_code") != 0:
                             reason = "command failed or returned non-zero exit code"
                         elif workspace_changed:
                             accepted = (call, result)
                         else:
-                            command_effect = classify_command(
-                                str(call.arguments.get("command", ""))
+                            command_effect = (
+                                "python_script"
+                                if call.name == "run_python"
+                                else classify_command(
+                                    str(call.arguments.get("command", ""))
+                                )
                             )
                             reason = f"no non-empty artifact change (effect={command_effect})"
                     if accepted is not None:

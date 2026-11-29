@@ -385,6 +385,20 @@ class DeliveryItem:
 
 
 @dataclass(slots=True)
+class SolverCandidate:
+    id: str
+    problem_hash: str
+    solver: str
+    feasible: bool
+    objective_value: float | None
+    violation_count: int
+    variables: dict[str, float] = field(default_factory=dict)
+    constraint_status: dict[str, bool] = field(default_factory=dict)
+    created_at: float = field(default_factory=time.time)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class TaskState:
     session: str
     workdir: str
@@ -403,6 +417,7 @@ class TaskState:
     decisions: list[str] = field(default_factory=list)
     open_questions: list[str] = field(default_factory=list)
     deliveries: dict[str, DeliveryItem] = field(default_factory=dict)
+    solver_candidates: list[SolverCandidate] = field(default_factory=list)
     archive: list[dict[str, Any]] = field(default_factory=list)
     final_summary: str = ""
     verifier_summary: str = ""
@@ -1106,6 +1121,32 @@ class TaskState:
             "current_state": current_state,
         }
 
+    def add_solver_candidate(
+        self,
+        *,
+        problem_hash: str,
+        solver: str,
+        feasible: bool,
+        objective_value: float | None,
+        violation_count: int,
+        variables: dict[str, float],
+        constraint_status: dict[str, bool],
+        metadata: dict[str, Any] | None = None,
+    ) -> SolverCandidate:
+        candidate = SolverCandidate(
+            id=f"sol{len(self.solver_candidates) + 1}",
+            problem_hash=problem_hash,
+            solver=solver,
+            feasible=feasible,
+            objective_value=objective_value,
+            violation_count=violation_count,
+            variables=dict(variables),
+            constraint_status=dict(constraint_status),
+            metadata=dict(metadata or {}),
+        )
+        self.solver_candidates.append(candidate)
+        return candidate
+
     def prompt_summary(self) -> str:
         # Hard constraints/deliveries/acceptance are never truncated; keep all hard
         # requirements, only the latest 30 soft ones;
@@ -1227,6 +1268,19 @@ class TaskState:
                     "note": item.note,
                 }
                 for item in list(self.deliveries.values())
+            ],
+            "solver_candidates": [
+                {
+                    "id": item.id,
+                    "problem_hash": item.problem_hash,
+                    "solver": item.solver,
+                    "feasible": item.feasible,
+                    "objective_value": item.objective_value,
+                    "violation_count": item.violation_count,
+                    "variables": dict(item.variables),
+                    "constraint_status": dict(item.constraint_status),
+                }
+                for item in self.solver_candidates
             ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)

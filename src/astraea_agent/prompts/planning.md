@@ -11,4 +11,4 @@ Persist 4-7 coarse milestones in one small `update_task_state` call. Use a flat 
   ]
 }
 ```
-Each operation needs only `title`, `verification`, and optional `id`/`status`. Include parsing, calculation/unit/dimension/formula checks, deliverable creation, and final independent verification. Mark the first milestone running and later milestones pending. Record substantial arithmetic as a formula here; execute scripts in the execution phase.
+Each operation needs only `title`, `verification`, and optional `id`/`status`. Include parsing, code-based calculation/unit/dimension/formula checks, deliverable creation, and final independent verification. Mark the first milestone running and later milestones pending. Record substantial arithmetic as a formula here; execute scripts and solvers in the execution phase. For quantifiable design work, identify the variables, hard constraints, and objective that will be passed to solve_constraints.

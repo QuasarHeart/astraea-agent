@@ -24,12 +24,13 @@
 - `reasoning_time_cap_sec >= 0`，0 表示禁用推理耗时上限；
 - `max_consecutive_output_recoveries >= 1`；
 - `max_transport_timeouts >= 1`；
-- `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `execute_baseline_timeout_sec` / `first_artifact_timeout_sec` / `skill_review_timeout_sec` / `max_state_payload_chars` 必须为正数；
+- `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `execute_baseline_timeout_sec` / `first_action_timeout_sec` / `first_action_recovery_sec` / `first_artifact_timeout_sec` / `skill_review_timeout_sec` / `max_state_payload_chars` 必须为正数；
 - `read_cache_max_entries` / `read_cache_max_chars` 必须为正数；
 - `reasoning_effort` 与所有 `*_reasoning_effort` 必须是空、`low`、`medium`、`high`、`xhigh` 或 `max`；
 - `audit_raw_stream_interval_sec >= 0.1`；
 - `structured_output_mode` 必须是 `auto`、`strict` 或 `off`；
-- `max_structured_repairs` 必须在 0～3 之间。
+- `max_structured_repairs` 必须在 0～3 之间；
+- `max_compute_output_chars >= 1000`，`solver_time_limit_sec` 必须为正数。
 
 不满足直接抛错，不让坏配置跑起来。
 
@@ -48,6 +49,8 @@
 | `planning_phase_timeout_sec` | 1800 | Requirements/Plan 单阶段墙钟上限 |
 | `planning_read_rounds_before_force` | 2 | 只读未写状态的轮次阈值，之后强制下一次工具调用 |
 | `execute_baseline_timeout_sec` | 1800 | 旧 Baseline 动作外层 wall-clock 上限 |
+| `first_action_timeout_sec` | 120 | Execute 首次工具执行前的累计推理上限；超时进入一次有界恢复 |
+| `first_action_recovery_sec` | 60 | 首次行动超时后的恢复请求上限；仍无工具则结束 Execute |
 | `first_artifact_timeout_sec` | 1800 | 首次非空且真实变化工件的 30 分钟硬截止；会压缩当前模型请求 timeout |
 | `checkpoint_enabled` | true | 保存 SQLite TaskState checkpoint |
 | `idempotency_enabled` | true | 非 append `write_file` 的连续重复回执重放 |
@@ -64,6 +67,8 @@
 | `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
 | `max_read_concurrency` | 6 | 读工具并发 |
 | `max_tool_output_chars` | 131072 | 工具输出上限 |
+| `max_compute_output_chars` | 20000 | `run_python` / `solve_constraints` 返回给模型的紧凑输出上限；完整输出仍进审计 |
+| `solver_time_limit_sec` | 120 | 任务容器内求解器的最大计算时间 |
 | `max_final_message_chars` | 131072 | 最终消息上限 |
 | `reasoning_effort` | `""` | 全局回退强度；阶段值为空时继承 |
 | `requirements_reasoning_effort` | `""` | Requirements 独立强度；空=继承全局 |
@@ -131,7 +136,7 @@ PYTHONPATH=src python tests/architecture/test_prompt_surface.py --render
 - `scripts/audit_view.py`：浏览审计日志。
 - `../astraea-harness-ui/README.md`：独立的本地测试台、三栏 AI IDE 时间线和本地沙箱说明。
 
-本地沙箱让 `python3` 使用 UI server 所在的 Python 环境，因此可能包含官方任务镜像没有的包。原始任务的环境声明与本地包探测冲突时，本地行为不等于官方容器行为；涉及环境依赖的结论必须在干净任务镜像中复核。
+本地沙箱让 `python3` 使用 UI server 所在的 Python 环境，因此可能包含官方任务镜像没有的包。`solve_constraints` 会在任务容器内实际探测 OR-Tools/SciPy；缺失时返回 `unavailable`，不会把本地包存在误报为官方可解。原始任务的环境声明与本地包探测冲突时，本地行为不等于官方容器行为；涉及环境依赖的结论必须在干净任务镜像中复核。
 
 ## 6. 变更节奏建议
 
