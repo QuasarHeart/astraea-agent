@@ -244,33 +244,27 @@ try:
         text = "\n".join(parts)
     elif suffix in ("zip", "fcstd"):
         import zipfile
-        text_exts = (
-            ".txt", ".md", ".json", ".xml", ".csv",
-            ".htm", ".html", ".py", ".yaml", ".yml",
-        )
         entries = []
         chunks = []
-        total = 0
+        entry_count = 0
         with zipfile.ZipFile(path) as archive:
             for info in archive.infolist():
                 name = info.filename
                 if info.is_dir():
                     continue
+                entry_count += 1
                 entries.append(f"{name} ({info.file_size} bytes)")
-                low = name.lower()
-                if not low.endswith(text_exts):
-                    continue
-                if total >= 400000:
-                    continue
                 try:
-                    content = archive.read(info).decode("utf-8", errors="replace")
-                except Exception:
+                    content = archive.read(info).decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                except Exception as exc:
+                    entries.append(f"  read failed: {type(exc).__name__}: {exc}")
                     continue
                 chunks.append(f"===== {name} =====")
                 chunks.append(content)
-                total += len(content)
-        header = f"[archive listing: {len(entries)} entries]"
-        listed = "\n".join(entries[:500])
+        header = f"[archive listing: {entry_count} entries]"
+        listed = "\n".join(entries)
         text = header + "\n" + listed + "\n" + "\n".join(chunks)
 except Exception as e:
     text = f"[container extraction failed: {type(e).__name__}: {e}]"
@@ -385,7 +379,11 @@ async def _read_file_uncached(
                 else full_text
             )
             was_clipped = len(rendered.encode("utf-8")) > max_bytes
-            text = rendered[:max_bytes] if was_clipped else rendered
+            text = (
+                rendered.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
+                if was_clipped
+                else rendered
+            )
             coverage = _coverage_metadata(
                 full_text,
                 offset_line=offset_line,
@@ -763,7 +761,7 @@ for root, dirs, files in os.walk(base, followlinks=True):
                 from openpyxl import load_workbook
                 wb = load_workbook(fp, data_only=True, read_only=True)
                 for ws in wb.worksheets:
-                    for row in ws.iter_rows(max_row=500, max_col=60):
+                    for row in ws.iter_rows():
                         for cell in row:
                             if isinstance(cell.value, str) and matches(cell.value):
                                 hits.append(f"{fp}:sheet:{ws.title}!{cell.coordinate}:{cell.value[:120]}")
@@ -845,37 +843,28 @@ async def refresh_delivery_metadata(path: str, ctx: ToolContext) -> dict[str, An
     except ValueError as exc:
         raise RuntimeError("Delivery file size is not an integer") from exc
     remote_hash = str(hash_result.get("output", "")).strip().split()[0]
-    if remote_size <= 1_000_000:
-        read_result = await ctx.transport.request(
-            {"type": "read_file", "path": path},
-            timeout_sec=ctx.budget.clipped_timeout(120),
-        )
-        if read_result.get("ok"):
-            raw = base64.b64decode(read_result.get("content_b64", ""))
-            artifact = await _PARSING.parse_async(path, raw)
-            if read_result.get("truncated"):
-                artifact.status = "partial"
-                artifact.warnings.append("Full-file read truncated; parsing covers only the prefix")
-                artifact.metadata["truncated"] = True
-                artifact.metadata["sha256_scope"] = "prefix"
-            else:
-                artifact.sha256 = remote_hash
-            artifact.size = remote_size
+    read_result = await ctx.transport.request(
+        {"type": "read_file", "path": path},
+        timeout_sec=ctx.budget.clipped_timeout(120),
+    )
+    if read_result.get("ok"):
+        raw = base64.b64decode(read_result.get("content_b64", ""))
+        artifact = await _PARSING.parse_async(path, raw)
+        if read_result.get("truncated"):
+            artifact.status = "partial"
+            artifact.warnings.append("Full-file read truncated; parsing covers only the prefix")
+            artifact.metadata["truncated"] = True
+            artifact.metadata["sha256_scope"] = "prefix"
         else:
-            artifact = _PARSING.parse(path, b"")
-            artifact.path = path
-            artifact.status = "failed"
-            artifact.size = remote_size
             artifact.sha256 = remote_hash
-            artifact.warnings.append("File fingerprint obtained but content read failed")
+        artifact.size = remote_size
     else:
-        # Large artifacts: fingerprint only, avoid a heavyweight parse.
         artifact = _PARSING.parse(path, b"")
         artifact.path = path
-        artifact.status = "partial"
+        artifact.status = "failed"
         artifact.size = remote_size
         artifact.sha256 = remote_hash
-        artifact.warnings.append("Large file: fingerprint only, content parsing skipped")
+        artifact.warnings.append("File fingerprint obtained but content read failed")
 
     metadata = {
         "path": path,

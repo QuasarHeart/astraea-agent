@@ -18,7 +18,6 @@ from .models import ArtifactSummary
 from .pdf import PDFParser
 from .text import TextParser
 
-_MAX_PARSE_BYTES = int(os.environ.get("ASTRAEA_MAX_PARSE_BYTES", 25 * 1024 * 1024))
 _PARSE_TIMEOUT_SEC = float(os.environ.get("ASTRAEA_PARSE_TIMEOUT_SEC", 20))
 _WORKER_MEMORY_BYTES = int(os.environ.get("ASTRAEA_PARSE_WORKER_MEMORY", 1536 * 1024 * 1024))
 _TEXT_EXTENSIONS = {
@@ -88,27 +87,18 @@ class ArtifactParsingService:
         }
 
     def _precheck(self, path: str, data: bytes) -> ArtifactSummary | None:
-        if len(data) > _MAX_PARSE_BYTES:
+        if suffix(path) == "xls":
             return summary(
                 path,
-                "unknown",
-                "partial",
+                "excel",
+                "unsupported",
                 data,
-                warnings=[f"File exceeds parse limit {_MAX_PARSE_BYTES} bytes; skipped"],
+                warnings=["Legacy .xls must be converted to .xlsx first"],
             )
         if suffix(path) in {"xlsx", "xlsm"}:
             try:
-                with zipfile.ZipFile(BytesIO(data)) as archive:
-                    total = sum(item.file_size for item in archive.infolist())
-                    compressed = max(1, len(data))
-                    if total > 120 * 1024 * 1024 or total / compressed > 250:
-                        return summary(
-                            path,
-                            "excel",
-                            "partial",
-                            data,
-                            warnings=["Excel size/ratio exceeds safety limits; parsing skipped"],
-                        )
+                with zipfile.ZipFile(BytesIO(data)):
+                    pass
             except zipfile.BadZipFile:
                 return summary(
                     path, "excel", "failed", data, warnings=["Excel is not a valid ZIP container"]

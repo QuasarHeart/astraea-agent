@@ -10,21 +10,13 @@ from .models import ArtifactSummary, EvidenceChunk
 
 class ExcelParser(ArtifactParser):
     kind = "excel"
-    extensions = ("xlsx", "xlsm", "xls")
+    extensions = ("xlsx", "xlsm")
 
     def parse(self, path: str, data: bytes) -> ArtifactSummary:
         try:
             from openpyxl import load_workbook  # type: ignore[import-untyped]
         except ImportError:
             return summary(path, self.kind, "unsupported", data, warnings=["Missing openpyxl"])
-        if path.lower().endswith(".xls"):
-            return summary(
-                path,
-                self.kind,
-                "unsupported",
-                data,
-                warnings=["Legacy .xls must be converted to .xlsx first"],
-            )
         try:
             workbook = load_workbook(BytesIO(data), data_only=False, read_only=True)
             cached = load_workbook(BytesIO(data), data_only=True, read_only=True)
@@ -67,7 +59,7 @@ class ExcelParser(ArtifactParser):
                 warnings.append("Workbook contains external links")
             metadata = {
                 "sheets": sheet_meta,
-                "defined_names": list(workbook.defined_names)[:100],
+                "defined_names": list(workbook.defined_names),
             }
             workbook.close()
             cached.close()

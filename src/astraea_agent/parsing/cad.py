@@ -37,7 +37,7 @@ class IFCParser(ArtifactParser):
                 "IfcCableCarrierSegment",
             }
             units: list[dict[str, str]] = []
-            for unit in model.by_type("IfcUnitAssignment")[:20]:
+            for unit in model.by_type("IfcUnitAssignment"):
                 for item in unit.Units:
                     unit_type = item.is_a()
                     name = getattr(item, "Name", "")
@@ -46,11 +46,8 @@ class IFCParser(ArtifactParser):
             sample: list[dict[str, str]] = []
             for entity in model:
                 scanned += 1
-                if scanned > 200_000:
-                    warnings.append("IFC entities exceed 200000; counting only the first 200000")
-                    break
                 counts[entity.is_a()] += 1
-                if len(sample) < 300 and entity.is_a() in structural_types:
+                if entity.is_a() in structural_types:
                     sample.append(
                         {
                             "type": entity.is_a(),
@@ -78,7 +75,7 @@ class IFCParser(ArtifactParser):
                     "schema": model.schema,
                     "entity_count": scanned,
                     "entity_count_truncated": bool(warnings),
-                    "entity_types": dict(counts.most_common(50)),
+                    "entity_types": dict(counts),
                     "units": units,
                 },
                 chunks=chunks,
@@ -114,22 +111,16 @@ class DXFParser(ArtifactParser):
             scanned = 0
             for entity in document.modelspace():
                 scanned += 1
-                if scanned > 200_000:
-                    warnings.append("DXF entities exceed 200000; counting only the first 200000")
-                    break
                 counts[entity.dxftype()] += 1
             layers = [
                 {"name": layer.dxf.name, "color": layer.dxf.color, "linetype": layer.dxf.linetype}
                 for layer in document.layers
             ]
-            if len(layers) > 500:
-                warnings.append("DXF layers exceed 500; recording only the first 500")
-                layers = layers[:500]
             units = document.header.get("$INSUNITS")
             chunks = [
                 EvidenceChunk(
                     id=f"{path}:modelspace",
-                    text="\n".join(f"{name}: {count}" for name, count in counts.most_common(100)),
+                    text="\n".join(f"{name}: {count}" for name, count in counts.most_common()),
                     source_ref="dxf:modelspace",
                     metadata={"entity_counts": dict(counts)},
                 )
@@ -145,7 +136,7 @@ class DXFParser(ArtifactParser):
                     "layers": layers,
                     "entity_count": scanned,
                     "entity_count_truncated": bool(warnings),
-                    "entity_types": dict(counts.most_common(50)),
+                    "entity_types": dict(counts),
                 },
                 chunks=chunks,
                 warnings=warnings,

@@ -32,10 +32,7 @@ def summary(
 ) -> ArtifactSummary:
     quantities: list[Quantity] = []
     for chunk in chunks or []:
-        remaining = 500 - len(quantities)
-        if remaining <= 0:
-            break
-        quantities.extend(parse_quantities(chunk.text, chunk.source_ref, limit=remaining))
+        quantities.extend(parse_quantities(chunk.text, chunk.source_ref))
     return ArtifactSummary(
         path=path,
         kind=kind,
@@ -44,7 +41,7 @@ def summary(
         sha256=hashlib.sha256(data).hexdigest(),
         metadata=metadata or {},
         chunks=chunks or [],
-        quantities=quantities[:500],
+        quantities=quantities,
         warnings=warnings or [],
     )
 

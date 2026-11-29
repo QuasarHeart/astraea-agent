@@ -24,7 +24,7 @@ class TextParser(ArtifactParser):
                 payload = json.loads(text)
                 metadata["json_type"] = type(payload).__name__
                 if isinstance(payload, dict):
-                    metadata["top_level_keys"] = list(payload)[:100]
+                    metadata["top_level_keys"] = list(payload)
             except json.JSONDecodeError as exc:
                 warnings.append(f"JSON parsing failed: {exc}")
         return summary(

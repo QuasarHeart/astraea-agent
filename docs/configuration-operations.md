@@ -50,8 +50,8 @@
 | `planning_phase_timeout_sec` | 1800 | Requirements/Plan 单阶段墙钟上限 |
 | `planning_read_rounds_before_force` | 2 | 只读未写状态的轮次阈值，之后强制下一次工具调用 |
 | `execute_baseline_timeout_sec` | 1800 | 旧 Baseline 动作外层 wall-clock 上限 |
-| `first_action_timeout_sec` | 120 | Execute 首次工具执行前的累计推理上限；超时进入一次有界恢复 |
-| `first_action_recovery_sec` | 60 | 首次行动超时后的恢复请求上限；仍无工具则结束 Execute |
+| `first_action_timeout_sec` | 1200 | Execute 首次工具执行前的 20 分钟累计推理上限；超时进入一次有界恢复 |
+| `first_action_recovery_sec` | 600 | 首次行动超时后的 10 分钟恢复窗口；与首次工件截止合计仍为 30 分钟 |
 | `first_artifact_timeout_sec` | 1800 | 首次非空且真实变化工件的 30 分钟硬截止；会压缩当前模型请求 timeout |
 | `checkpoint_enabled` | true | 保存 SQLite TaskState checkpoint |
 | `idempotency_enabled` | true | 非 append `write_file` 的连续重复回执重放 |

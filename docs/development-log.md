@@ -738,3 +738,22 @@ run `f92e1057502b` 的 `agent_view.json` 实际为 11,572 bytes、201 行，首�
 
 - 完整对话、文件证据、工具结果与审计继续保留；没有新增消息删除、摘要替换或有损压缩。
 - 只有 PLE 协议单次 10 MB 读取上限、模型显式分页参数和 evaluator 自身输出上限会形成边界。
+
+## 28. 2026-11-29：论文文件类型覆盖审计与首次行动窗口调整
+
+### 28.1 原文核对
+
+核对论文第 3、4 节、第 10 页 Figure 6/7 与第 20 页附录 C：85 个任务包含 5,170 个环境文件和 249 个交付文件；Figure 6 为 8 类环境格式，Figure 7 为 5 类交付格式，合计 16 个具体后缀与 `archives` 类别。附录 C 的 LV Cable Sizing 示例确认 XLSX、DXF、PDF 输入和 XLSX、DXF、JSON 输出。
+
+### 28.2 覆盖审计与残留截断清理
+
+- 本地 transport 的读取上限仍为 4 MB，与 Agent 默认 10 MB 不一致；现统一为 10 MB，协议截断时返回原始文件大小。
+- ZIP/FCStd 容器提取仍跳过第 501 个之后条目和第 400,000 字符之后文本；现列出全部条目并提取全部可 UTF-8 解码成员。
+- GIF 未在 ImageParser 注册；现补充 GIF，并移除图片像素、缩略图与 OCR 文本截断。
+- 移除 EML 附件数量/大小、JSON 顶层 key、Excel defined names、工程 quantity、IFC/DXF 实体与图层、交付解析 1 MB、统一解析 25 MB 与 XLSX 解压 120 MB/压缩比阈值等隐藏上限；重解析仍受独立 worker 的资源与超时边界保护。
+- `.xls` 不再注册为可解析后缀，而是在 dispatch 层明确返回 unsupported；DWG 继续返回需要外部转换器的清晰错误。
+- 文件类型覆盖、输入/输出边界和冗余项记录在 `docs/tool-system.md` 第 2.4 节。
+
+### 28.3 首次行动窗口
+
+按用户要求将 `first_action_timeout_sec` 从 120 秒调整为 1200 秒，将 `first_action_recovery_sec` 从 60 秒调整为 600 秒。1200+600 与 `first_artifact_timeout_sec=1800` 对齐：首次行动前给 20 分钟，超时后只恢复一次并给 10 分钟，总窗口仍不超过 30 分钟。配置默认值、契约测试、预算/流程/运维文档同步更新。

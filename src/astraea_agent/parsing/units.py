@@ -165,7 +165,7 @@ def unit_spec(unit: str) -> UnitSpec | None:
     return _UNITS.get(normalized)
 
 
-def parse_quantities(text: str, source: str, limit: int = 200) -> list[Quantity]:
+def parse_quantities(text: str, source: str, limit: int | None = None) -> list[Quantity]:
     quantities: list[Quantity] = []
     for match in _PATTERN.finditer(text):
         start = match.start()
@@ -198,7 +198,7 @@ def parse_quantities(text: str, source: str, limit: int = 200) -> list[Quantity]
                 confidence="explicit",
             )
         )
-        if len(quantities) >= limit:
+        if limit is not None and len(quantities) >= limit:
             break
     return quantities
 

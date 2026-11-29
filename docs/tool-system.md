@@ -23,7 +23,7 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 | 工具 | mode | 用途 |
 |---|---|---|
 | `survey_repository` | read | 生成文件清单、类型分类、版本线索，写入 `state.repository` |
-| `read_file` | read | 按后缀自动选择解析：容器原生提取（PDF/XLSX/XLSM/DOCX/PPTX/EML）、文本分页、失败回退到统一解析服务；默认 10 MB，`excerpt_complete` 按实际覆盖行数判断 |
+| `read_file` | read | 按后缀自动选择解析：容器原生提取（PDF/XLSX/XLSM/DOCX/PPTX/EML/ZIP/FCStd）、文本分页、图片元数据/OCR、失败回退到统一解析服务；默认 10 MB，`excerpt_complete` 按实际覆盖行数判断 |
 | `view_image` | read | 把图像或 PDF 页渲染成多模态视口，支持 crop / grid / dpi |
 | `write_file` | write | 在任务容器内写入或原子替换文件 |
 | `edit_file` | write | 精确多块文本替换，不重写整文件 |
@@ -42,7 +42,7 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 - **没有 `inspect_workspace`**：目录粗图由 `BootstrapProbe` 零轮次给出，语义索引由 `survey_repository` 负责。
 - **没有独立 `record_lesson` / `add_lesson` / `add_evidence` 工具**：它们都是 `update_task_state` 的 operation。
 - `read_file` 使用任务本地、有界 LRU 缓存；键包含规范化路径和完整分页/提取参数，相同读取直接返回缓存并标记 `cache_hit`。相同 key 的并发读取通过 `lock_for()` 合并，避免同时重复解析。写入、编辑、原子替换和任意 `run_command` / `run_python` / `solve_constraints` 都会使相关缓存失效；写请求在可能修改文件之前失效，避免远端已写入但客户端超时时读到旧内容。
-- `read_file` 默认使用 PLE 协议允许的最大 10 MB；Harness 不再用 12k/50k/200k 等内部阈值截断已读取的文本、工具结果或 `source_notes`。只有任务声明的 `max_bytes` / `max_lines` 或 evaluator 的协议上限能形成分页边界。
+- `read_file` 默认使用 PLE 协议允许的最大 10 MB；本地 transport 与 Agent 使用同一上限，不再用 4 MB、12k/50k/200k、400k 归档文本或 500 个归档条目等内部阈值截断。只有任务声明的 `max_bytes` / `max_lines` 或 evaluator 的协议上限能形成分页边界。
 - **没有 provider-hosted code execution**：`run_python` 和 `solve_constraints` 都通过 PLE `write_file` + `exec` 在任务容器执行，不使用模型供应商的托管代码工具。
 - `run_python` 的临时脚本固定在 `/tmp/astraea_compute/`；该目录本身不算 Baseline 工件，脚本必须额外产生非空真实文件变化才能打开 Baseline。
 - `run_python` 返回最后一个单行 JSON 作为 `result`，原始输出保留在 `compute.execution` 审计事件；模型上下文只接收紧凑回执。
@@ -175,6 +175,32 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 ```
 
 支持 `linprog`、`milp`、`cp_sat`、`scipy` 和 `auto`。`auto` 优先为整数线性问题选择 CP-SAT，其次 MILP，最后连续非线性问题使用 SciPy；模块缺失时返回 `unavailable`。候选保存 `variables`、`constraint_status`、`objective_value`、`violation_count` 和 `feasible`，并返回 `candidate_ids`、`pareto_candidate_ids`、`evidence_id`。线性问题不可行时返回删除式冲突检测得到的 `conflict_constraint_ids`；其它求解器返回 `conflict_candidates`，并生成 infeasible evidence。
+
+
+### 2.4 论文文件类型覆盖
+
+PLE 论文 Figure 6/7 的 16 个具体后缀与 `archives` 类别对应当前能力如下。这里区分“能读到内容”与“具备完整语义解析”；输出验证复用同一读取/解析链，不再维护第二套输出格式解析器。
+
+| 后缀/类别 | 当前覆盖 | 已知边界 |
+|---|---|---|
+| `.pdf` | 容器内 PyMuPDF/pypdf 提取全部页面文本与注释；统一解析器提取页面元数据 | 扫描页没有文本层时标记 partial，尚未做 PDF 页 OCR |
+| `.xlsx` | openpyxl 读取全部 sheet、单元格、公式和缓存值；保留全部 defined names | 图表、宏和嵌入对象的语义不展开；`.xlsm` 同样支持 |
+| `.csv`、`.json` | 完整 UTF-8 文本；JSON 额外校验结构并保留全部顶层 key | 非 UTF-8 编码需要先转换 |
+| `.docx` | 容器内 python-docx 提取正文段落与表格 | 页眉、页脚、文本框和嵌入对象不展开；依赖容器安装 python-docx |
+| `.eml` | 关键头信息、plain-text 正文和全部附件元数据 | HTML-only 正文与附件内容不展开 |
+| `.md` | 完整 UTF-8 文本 | 无额外语义解析 |
+| `.dxf` | 原始文本完整返回；ezdxf 汇总 modelspace 实体、图层和单位 | paper space、块引用和几何关系不做完整语义重建 |
+| `.dwg` | 明确返回 unsupported | 需要外部转换器或任务提供的 DXF/IFC/MCP |
+| `.ifc` | 原始文本完整返回；ifcopenshell 汇总 schema、单位和实体 | 几何/关系校验仍由 `run_python` 或专用 verifier 执行 |
+| `.FCStd` | 作为 ZIP 容器列出全部条目并提取全部 UTF-8 成员 | 没有 FreeCAD 对象模型语义解析 |
+| `.png`、`.gif` | Pillow 元数据、完整 OCR 文本；`view_image` 提供视觉查看 | OCR 失败/空文本会标记 partial；视觉理解仍走多模态工具 |
+| `.html` | 完整 UTF-8 源码 | 不执行 JavaScript，也不做浏览器渲染 |
+| `.py`、`.cc` | 完整 UTF-8 源码 | 无额外语义解析 |
+| `archives` | ZIP/FCStd 全条目列表与全量 UTF-8 成员提取 | TAR/GZ/7z/RAR 与嵌套二进制文档没有原生递归提取 |
+
+输出端：`.md`、`.csv`、`.json`、`.html`、`.py`、`.ifc`、`.dxf` 等文本格式可由 `write_file` 直接生成；`.pdf`、`.xlsx`、`.docx`、`.png`、`.gif`、`.FCStd` 等二进制/容器格式通过 `run_python` 调用任务镜像中的库生成。运行时没有按论文输出类别重复实现专用生成器，Package 与官方 grader 只消费真实文件。
+
+冗余与误导项：旧 `.xls` 曾注册到 ExcelParser，但 handler 实际明确不支持；现改为在 dispatch 层返回清晰 unsupported，不再把 `.xls` 广告为可解析后缀。DWG 的 unsupported stub 则保留，用于给出可操作的错误提示。
 
 
 ## 3. 阶段可见性

@@ -25,24 +25,13 @@ class EmailParser(ArtifactParser):
         attachments: list[dict[str, object]] = []
         body_parts: list[str] = []
         warnings: list[str] = []
-        for part_index, part in enumerate(message.walk()):
-            if part_index >= 1000:
-                warnings.append("MIME parts exceed 1000; stopped traversal")
-                break
+        for part in message.walk():
             if part.is_multipart():
                 continue
             disposition = part.get_content_disposition()
             filename = part.get_filename()
             if disposition == "attachment" or filename:
-                if len(attachments) >= 100:
-                    warnings.append("Attachments exceed 100; recording only the first 100")
-                    continue
-                raw_payload = part.get_payload()
-                if isinstance(raw_payload, str) and len(raw_payload) > 14 * 1024 * 1024:
-                    size: int | None = None
-                    warnings.append(f"Attachment {filename} too large; not decoded")
-                else:
-                    size = len(part.get_payload(decode=True) or b"")
+                size = len(part.get_payload(decode=True) or b"")
                 attachments.append(
                     {
                         "filename": filename,

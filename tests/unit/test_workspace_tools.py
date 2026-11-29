@@ -28,6 +28,7 @@ from astraea_agent.tools.workspace import (
     READ_SCHEMA,
     STATE_SCHEMA,
     read_file,
+    refresh_delivery_metadata,
     run_command,
     update_task_state,
     write_file,
@@ -188,6 +189,22 @@ async def test_read_cache_invalidates_when_atomic_move_times_out_after_replace()
 
     assert "atomically replaced" in content
     assert metadata.get("cache_hit") is not True
+
+
+@pytest.mark.asyncio
+async def test_delivery_metadata_parses_files_beyond_legacy_one_megabyte_limit() -> None:
+    ctx = _context()
+    content = b"x" * 1_000_001 + b"\nend-of-file"
+    ctx.transport.files["/app/large.txt"] = content
+
+    metadata = await refresh_delivery_metadata("large.txt", ctx)
+
+    assert metadata["artifact"]["status"] == "complete"
+    assert metadata["artifact"]["chunk_count"] > 0
+    assert not any(
+        "fingerprint only" in warning
+        for warning in metadata["artifact"]["warnings"]
+    )
 
 
 @pytest.mark.asyncio

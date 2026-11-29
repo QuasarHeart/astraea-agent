@@ -31,8 +31,8 @@ class Settings:
     planning_phase_timeout_sec: int = 1800
     planning_read_rounds_before_force: int = 2
     execute_baseline_timeout_sec: int = 1800
-    first_action_timeout_sec: int = 120
-    first_action_recovery_sec: int = 60
+    first_action_timeout_sec: int = 1200
+    first_action_recovery_sec: int = 600
     first_artifact_timeout_sec: int = 1800
     checkpoint_enabled: bool = True
     idempotency_enabled: bool = True
