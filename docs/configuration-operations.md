@@ -24,7 +24,8 @@
 - `reasoning_time_cap_sec >= 0`，0 表示禁用推理耗时上限；
 - `max_consecutive_output_recoveries >= 1`；
 - `max_transport_timeouts >= 1`；
-- `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `execute_baseline_timeout_sec` / `first_action_timeout_sec` / `first_action_recovery_sec` / `first_artifact_timeout_sec` / `skill_review_timeout_sec` / `max_state_payload_chars` 必须为正数；
+- `planning_phase_timeout_sec` / `planning_read_rounds_before_force` / `skill_review_timeout_sec` / `max_state_payload_chars` 必须为正数；
+- `execute_baseline_timeout_sec` / `first_action_timeout_sec` / `first_action_recovery_sec` / `first_artifact_timeout_sec` 保留为正数配置，但只有 `baseline_deadline_enabled=true` 时才生效；
 - `read_cache_max_entries` / `read_cache_max_chars` 必须为正数；
 - `reasoning_effort` 与所有 `*_reasoning_effort` 必须是空、`low`、`medium`、`high`、`xhigh` 或 `max`；
 - `audit_raw_stream_interval_sec >= 0.1`；
@@ -34,7 +35,9 @@
 - `read_file` 默认 `max_bytes=10_485_760`，只受 PLE 协议单次 10 MB 上限约束；Harness 不再对工具结果、文本解析或 `source_notes` 施加额外字符截断。
 - parser worker 默认 `ASTRAEA_PARSE_TIMEOUT_SEC=120`，内存上限由 `ASTRAEA_PARSE_WORKER_MEMORY` 控制（默认 1536 MiB）；超时/崩溃返回明确 failed，不返回静默残缺内容。
 
-不满足直接抛错，不让坏配置跑起来。
+关闭 Baseline deadline 后，仍保留任务总预算、模型调用总超时、stream idle、reasoning 时间/字符上限、最大调用轮次和无进展检测。它只移除 Baseline 专属的 20/10/30 分钟门禁，不会让请求无限脱离任务预算。
+
+其它配置不满足上述校验时直接抛错，不让坏配置跑起来。
 
 ## 2. 主要配置项
 
@@ -50,10 +53,11 @@
 | `max_transport_timeouts` | 2 | Planning/Execute/Verify 连续传输超时上限；达到后强制行动或兜底 |
 | `planning_phase_timeout_sec` | 1800 | Requirements/Plan 单阶段墙钟上限 |
 | `planning_read_rounds_before_force` | 2 | 只读未写状态的轮次阈值，之后强制下一次工具调用 |
-| `execute_baseline_timeout_sec` | 1800 | 旧 Baseline 动作外层 wall-clock 上限 |
-| `first_action_timeout_sec` | 1200 | Execute 首次工具执行前的 20 分钟累计推理上限；超时进入一次有界恢复 |
-| `first_action_recovery_sec` | 600 | 首次行动超时后的 10 分钟恢复窗口；与首次工件截止合计仍为 30 分钟 |
-| `first_artifact_timeout_sec` | 1800 | 首次非空且真实变化工件的 30 分钟硬截止；会压缩当前模型请求 timeout |
+| `execute_baseline_timeout_sec` | 1800 | 旧 Baseline 外层 deadline；仅 `baseline_deadline_enabled=true` 时生效 |
+| `baseline_deadline_enabled` | false | Baseline 阶段时间门禁总开关；默认关闭，不设置首次行动/首次工件 deadline |
+| `first_action_timeout_sec` | 1200 | 可选首次行动 deadline；默认不生效 |
+| `first_action_recovery_sec` | 600 | 可选首次行动恢复窗口；默认不生效 |
+| `first_artifact_timeout_sec` | 1800 | 可选首次工件 deadline；默认不生效 |
 | `checkpoint_enabled` | true | 保存 SQLite TaskState checkpoint |
 | `idempotency_enabled` | true | 非 append `write_file` 的连续重复回执重放 |
 | `solver_loop_enabled` | true | Baseline 后进入 Feasibility，hard constraints 解决后才 Optimize |

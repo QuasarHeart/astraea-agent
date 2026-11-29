@@ -284,12 +284,54 @@ class FirstActionTimeoutGateway:
 
 
 @pytest.mark.asyncio
+async def test_baseline_deadlines_disabled_do_not_override_model_timeout(
+    tmp_path,
+) -> None:
+    settings = Settings(
+        baseline_deadline_enabled=False,
+        max_transport_timeouts=1,
+        checkpoint_enabled=False,
+        verification_enabled=False,
+    )
+    gateway = FirstActionTimeoutGateway()
+    observer = Observer(audit_enabled=True, audit_path=tmp_path / "audit.jsonl")
+    runner = AgentRunner(
+        TaskEnvelope(
+            session="baseline-no-deadline",
+            instruction="Produce an engineering artifact",
+            workdir="/app",
+            limits={"agent_timeout_sec": 600},
+        ),
+        FakeTransport(),
+        settings,
+        observer,
+        gateway,
+    )
+
+    summary = await runner._execute_loop()
+
+    assert "Model transport timed out repeatedly" in summary
+    assert gateway.timeouts == [None]
+    observer.close()
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    event_names = {record["event"] for record in records}
+    assert "execute.first_action_recovery" not in event_names
+    assert "execute.first_action_timeout" not in event_names
+    assert "execute.first_artifact_timeout" not in event_names
+    assert "execute.baseline_timeout" not in event_names
+
+
+@pytest.mark.asyncio
 async def test_first_action_deadline_recovers_once_then_stops(
     tmp_path,
 ) -> None:
     settings = Settings(
         first_action_timeout_sec=1,
         first_action_recovery_sec=1,
+        baseline_deadline_enabled=True,
         max_transport_timeouts=2,
         checkpoint_enabled=False,
         verification_enabled=False,

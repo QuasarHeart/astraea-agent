@@ -383,6 +383,7 @@ async def test_execute_baseline_deadline_stops_before_optimization() -> None:
     transport = FakeTransport()
     settings = Settings(
         execute_baseline_timeout_sec=1,
+        baseline_deadline_enabled=True,
         model_call_timeout_sec=5,
         stream_idle_timeout_sec=5,
     )
@@ -422,6 +423,7 @@ async def test_first_artifact_deadline_cancels_inflight_request() -> None:
     settings = Settings(
         first_artifact_timeout_sec=1,
         execute_baseline_timeout_sec=5,
+        baseline_deadline_enabled=True,
         model_call_timeout_sec=5,
         stream_idle_timeout_sec=5,
         checkpoint_enabled=False,

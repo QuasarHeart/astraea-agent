@@ -801,3 +801,13 @@ Plan 阶段 `read_file /app/files/...` 成功，Execute 阶段同一路径在 `r
 - 更新 `PLE_LOCAL_TESTING.md` 的 Docker 状态、单题命令、镜像/容器生命周期和排错流程。
 - 修正 `context-state.md` 中“压缩投影写回 archive、丢弃旧轮次”的过时描述，改为请求投影与 append-only 权威 archive 分离。
 - 架构入口、README、harness-ui README 与七模块架构图统一使用 12 px Mermaid 主题，缩短节点标签并补充官方 Docker 执行链路。
+
+## 31. 2026-11-29：关闭 Baseline 专属时间门禁
+
+run `9f00f124b25a` 在 Execute 1200 秒触发首次行动恢复、1800 秒触发首次工件截止，随后 Verify 失败并进入 Repair。用户要求避免 Baseline deadline 打断长推理。
+
+- 新增 `baseline_deadline_enabled`，默认 `false`；
+- 关闭时不计算 first-action/first-artifact deadline，也不通过 `timeout_override` 压缩 Baseline 模型请求；
+- `execute_baseline_timeout_sec=1800`、`first_action_timeout_sec=1200`、`first_action_recovery_sec=600`、`first_artifact_timeout_sec=1800` 保留为可选配置，只有显式开启才生效；
+- 任务总预算、2700 秒模型调用、300 秒 stream idle、1800 秒 reasoning 时间上限、360,000 字符 reasoning 上限和轮次/无进展保护保持不变；
+- 增加“默认关闭不产生 Baseline deadline 事件”和“显式开启仍可恢复原门禁”的回归测试。

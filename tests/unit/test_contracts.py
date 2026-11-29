@@ -95,6 +95,7 @@ def test_default_reasoning_caps() -> None:
     assert settings.planning_phase_timeout_sec == 1800
     assert settings.planning_read_rounds_before_force == 2
     assert settings.execute_baseline_timeout_sec == 1800
+    assert settings.baseline_deadline_enabled is False
     assert settings.first_action_timeout_sec == 1200
     assert settings.first_action_recovery_sec == 600
     assert settings.first_artifact_timeout_sec == 1800

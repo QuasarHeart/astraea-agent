@@ -474,11 +474,16 @@ class AgentRunner:
         no_progress_turns = 0
         last_snapshot: str | None = None
         execute_started_at = asyncio.get_running_loop().time()
+        baseline_deadlines_enabled = self.settings.baseline_deadline_enabled
         first_artifact_deadline = (
             execute_started_at + self.settings.first_artifact_timeout_sec
+            if baseline_deadlines_enabled
+            else None
         )
         first_action_deadline = (
             execute_started_at + self.settings.first_action_timeout_sec
+            if baseline_deadlines_enabled
+            else None
         )
         first_action_recovery_used = False
         baseline_created = self._has_changed_artifact()
@@ -502,8 +507,10 @@ class AgentRunner:
             elapsed = asyncio.get_running_loop().time() - execute_started_at
             now = asyncio.get_running_loop().time()
             if (
-                not baseline_created
+                baseline_deadlines_enabled
+                and not baseline_created
                 and not first_action_done
+                and first_action_deadline is not None
                 and now >= first_action_deadline
             ):
                 if not first_action_recovery_used:
@@ -530,7 +537,12 @@ class AgentRunner:
                         "First-action deadline reached before any tool executed; "
                         "stop and organize existing results"
                     )
-            if not baseline_created and elapsed >= self.settings.first_artifact_timeout_sec:
+            if (
+                baseline_deadlines_enabled
+                and not baseline_created
+                and first_artifact_deadline is not None
+                and elapsed >= self.settings.first_artifact_timeout_sec
+            ):
                 self.observer.audit_event(
                     "execute.first_artifact_timeout",
                     elapsed_sec=elapsed,
@@ -542,7 +554,8 @@ class AgentRunner:
                     "stop and organize existing results"
                 )
             if (
-                not baseline_created
+                baseline_deadlines_enabled
+                and not baseline_created
                 and elapsed >= self.settings.execute_baseline_timeout_sec
             ):
                 self.observer.audit_event(
@@ -626,18 +639,20 @@ class AgentRunner:
                     max(
                         0.1,
                         min(
-                            [
+                            deadline
+                            for deadline in (
                                 first_artifact_deadline,
                                 *(
                                     [first_action_deadline]
                                     if not first_action_done
                                     else []
                                 ),
-                            ]
+                            )
+                            if deadline is not None
                         )
                         - asyncio.get_running_loop().time(),
                     )
-                    if not baseline_created
+                    if not baseline_created and baseline_deadlines_enabled
                     else None
                 ),
             )
@@ -656,15 +671,19 @@ class AgentRunner:
 
             if turn.finish_reason == "transport_timeout":
                 if (
-                    not baseline_created
+                    baseline_deadlines_enabled
+                    and not baseline_created
                     and not first_action_done
+                    and first_action_deadline is not None
                     and asyncio.get_running_loop().time() >= first_action_deadline
                 ):
                     # Let the first-action gate emit its recovery/timeout event
                     # before the generic transport-timeout limit is considered.
                     continue
                 if (
-                    not baseline_created
+                    baseline_deadlines_enabled
+                    and not baseline_created
+                    and first_artifact_deadline is not None
                     and asyncio.get_running_loop().time() >= first_artifact_deadline
                 ):
                     self.observer.audit_event(

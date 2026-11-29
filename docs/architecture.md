@@ -85,8 +85,8 @@ flowchart TB
 7. **学习异步化**：技能审查不阻塞主流程；失败只影响学习效果，不影响任务完成。
 8. **结构化输出分层**：provider 原生 strict / JSON Schema 与客户端解析、Schema 校验、有界修复同时存在；Auto 不支持时降级，Strict 不降级。
 9. **Prompt 与工具权限同源**：system prompt 由基础 policy、阶段指令和本轮真实工具动态生成；无工具审查和只读验证不注入写工具指南。
-10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command` / `run_python`，产生真实工件差分后才进入 Feasibility；全部 hard constraints 有证据满足后才进入 Optimize。未产生 baseline 时受独立 wall-clock deadline 约束。
-11. **计算外部化**：数值、几何、约束和优化优先通过任务容器内的 `run_python` / `solve_constraints` 执行；首次行动窗口为 1200 秒，恢复窗口为 600 秒，与 1800 秒首次工件截止对齐。完整脚本和原始输出进入审计。
+10. **先 baseline 后优化**：Execute 首次只暴露 `write_file` / `run_command` / `run_python`，产生真实工件差分后才进入 Feasibility；全部 hard constraints 有证据满足后才进入 Optimize。Baseline 专属时间门禁默认关闭，避免阶段 deadline 打断长推理。
+11. **计算外部化**：数值、几何、约束和优化优先通过任务容器内的 `run_python` / `solve_constraints` 执行；模型调用和推理预算仍受独立上限约束，完整脚本和原始输出进入审计。
 12. **文件证据无内部截断**：工具结果、文本解析和 `source_notes` 不做 head+tail 或预览截断；只受 PLE 协议 10 MB、显式分页与 parser worker 资源超时约束，请求压缩不覆盖完整 archive。
 13. **环境语义一致**：阶段切换不修改 transport、workdir 或任务世界；正确性验证必须使用官方 PLE task 容器，不能把宿主调试结果当作容器结果。
 
