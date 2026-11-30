@@ -1042,6 +1042,22 @@ _STATE_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "add_lesson": ("fix",),
     "register_delivery": ("path",),
 }
+_STATE_REQUIRED_SCHEMA = [
+    {
+        "if": {
+            "properties": {"op": {"const": kind}},
+            "required": ["op"],
+        },
+        "then": {"required": list(fields)},
+    }
+    for kind, fields in _STATE_REQUIRED_FIELDS.items()
+    if fields
+]
+_STATE_REQUIRED_DESCRIPTION = "; ".join(
+    f"{kind} requires {', '.join(fields)}"
+    for kind, fields in _STATE_REQUIRED_FIELDS.items()
+    if fields
+)
 _STATE_NONEMPTY_FIELDS: dict[str, tuple[str, ...]] = {
     "set_goal": ("goal",),
     "upsert_requirement": ("statement",),
@@ -1120,7 +1136,8 @@ STATE_SCHEMA = _object_schema(
             "description": (
                 "Flat task-state operations. There are no standalone add_evidence, "
                 "add_lesson, set_contract, or upsert_requirement tools; each is an "
-                "operation in this array. Include only fields used by the selected op."
+                "operation in this array. Include only fields used by the selected op. "
+                f"Required fields by op: {_STATE_REQUIRED_DESCRIPTION}."
             ),
             "items": {
                 "type": "object",
@@ -1130,6 +1147,7 @@ STATE_SCHEMA = _object_schema(
                 },
                 "required": ["op"],
                 "additionalProperties": False,
+                "allOf": _STATE_REQUIRED_SCHEMA,
             },
         }
     },

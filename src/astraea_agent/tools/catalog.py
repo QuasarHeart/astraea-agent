@@ -129,7 +129,9 @@ def build_registry() -> ToolRegistry:
             "update_task_state",
             "Persist task state with a flat operations array. There are no standalone "
             "add_evidence, add_lesson, set_contract, or upsert_requirement tools; each is "
-            "an operation. Example: {\"operations\":[{\"op\":\"add_evidence\","
+            "an operation. Required fields vary by op and are listed in the schema; "
+            "add_calculation requires formula, value, unit, and dimension. "
+            "Example: {\"operations\":[{\"op\":\"add_evidence\","
             "\"source\":\"file.md\",\"summary\":\"decisive receipt\"}]}",
             STATE_SCHEMA,
             update_task_state,

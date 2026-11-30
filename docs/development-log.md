@@ -902,3 +902,17 @@ run `39993de4b58a` 在 Feasibility 已完成并最终官方评分 1.0 后，仍�
 - 新增 Optimize 三轮后停止的回归；
 - 新增两次零工具 length 后第三次请求为 compact 两消息结构的回归；
 - Prompt surface fixture、配置文档、运行时流程和开发日志同步更新。
+
+## 36. State operation 必填字段的 Schema 契约统一
+
+### 36.1 实验证据
+
+run `aaab0edf2505` 的 Plan 阶段连续 5 次因 `add_calculation` 缺少 `value` 被拒绝。模型看到的扁平 Schema 只要求 `op`，代码却要求 `formula/value/unit/dimension`；Plan Prompt 又要求先记录公式，导致首次失败。随后模型在精确错误回执下仍重复遗漏 `value`，浪费约 158 秒。
+
+### 36.2 修复
+
+- 从 `_STATE_REQUIRED_FIELDS` 自动生成 `allOf` + `if/then` 条件必填约束，模型可见 Schema 现在直接表达每个 op 的必填字段；
+- Schema description 同步列出各 op 必填字段，工具 description 明确 `add_calculation` 需要 `formula/value/unit/dimension`；
+- handler 保留同一份规则作为语义兜底；
+- Plan Prompt 不再要求只记公式，而是禁止本阶段调用 `add_calculation`，公式放入 milestone verification 或 requirement acceptance，数值记录在 Execute 计算后写入；
+- 更新 Schema、工具错误分类和 Prompt surface 回归测试。

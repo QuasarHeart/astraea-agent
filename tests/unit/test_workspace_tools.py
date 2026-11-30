@@ -26,6 +26,7 @@ from astraea_agent.runtime import (
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
 from astraea_agent.structured import (
+    StructuredOutputError,
     normalize_optional_nulls,
     strictify_tool_schema,
     validate_structured,
@@ -419,6 +420,18 @@ def test_state_schema_uses_flat_operations() -> None:
     assert "oneOf" not in item
     assert item["required"] == ["op"]
     assert item["additionalProperties"] is False
+    calculation_rule = next(
+        rule
+        for rule in item["allOf"]
+        if rule["if"]["properties"]["op"]["const"] == "add_calculation"
+    )
+    assert calculation_rule["then"]["required"] == [
+        "formula",
+        "value",
+        "unit",
+        "dimension",
+    ]
+    assert "add_calculation requires formula, value, unit, dimension" in operations["description"]
     assert set(item["properties"]["op"]["enum"]) == {
         "set_goal",
         "set_contract",
@@ -656,6 +669,22 @@ async def test_update_task_state_uses_small_canonical_patch() -> None:
     assert result.metadata["payload_chars"] > 0
 
 
+def test_state_schema_rejects_calculation_without_value() -> None:
+    calculation = {
+        "op": "add_calculation",
+        "formula": "0.151 * 89600",
+        "unit": "m2",
+        "dimension": [2, 0, 0, 0, 0, 0, 0],
+    }
+    with pytest.raises(StructuredOutputError, match="value"):
+        validate_structured({"operations": [calculation]}, STATE_SCHEMA)
+
+    validate_structured(
+        {"operations": [{**calculation, "value": 13529.6}]},
+        STATE_SCHEMA,
+    )
+
+
 @pytest.mark.asyncio
 async def test_flat_state_operation_validates_required_fields() -> None:
     ctx = _context()
@@ -669,8 +698,8 @@ async def test_flat_state_operation_validates_required_fields() -> None:
         ctx,
     )
     assert result.ok is False
-    assert result.metadata["error_category"] == "SEMANTIC_VALIDATION"
-    assert result.metadata["schema_path"] == "operations[0].summary"
+    assert result.metadata["error_category"] == "SCHEMA_VALIDATION"
+    assert result.metadata["schema_path"] == "operations.0"
 
 
 @pytest.mark.asyncio

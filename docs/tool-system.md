@@ -68,9 +68,9 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 }
 ```
 
-每个 operation 都是扁平对象：`op` 必填，其它字段按操作类型选用。JSON Schema 校验公共字段、类型、枚举和数组长度；handler 再按 `op` 校验必填字段。
+每个 operation 都是扁平对象：`op` 必填，其它字段按操作类型选用。JSON Schema 通过 `allOf` + `if/then` 表达每个 op 的必填字段，并在 description 中列出；handler 保留同一份必填规则作为语义校验兜底。`add_calculation` 明确要求 `formula`、`value`、`unit`、`dimension`。
 
-`deliverables` 为兼容路径字符串和 `{path, description}` 对象，保留一个小型 `oneOf`；因此 Auto 仍会跳过 `update_task_state` 的 provider strict，改由扁平 Schema 与语义校验共同保证正确性。旧 `update.operations` 包装只在内部兼容层保留，不再发送给模型。
+`deliverables` 为兼容路径字符串和 `{path, description}` 对象，保留一个小型 `oneOf`；加上条件必填约束，Auto 仍会跳过 `update_task_state` 的 provider strict，改由扁平 Schema 与语义校验共同保证正确性。旧 `update.operations` 包装只在内部兼容层保留，不再发送给模型。Plan Prompt 明确本阶段不调用 `add_calculation`，公式写入 milestone verification 或 requirement acceptance，数值计算记录在 Execute 产生数值后再写入。
 
 | `op` | 必填字段 | 可选字段 |
 |---|---|---|

@@ -51,7 +51,7 @@ Persist 4-7 coarse milestones in one small `update_task_state` call. Use a flat 
   ]
 }
 ```
-Each operation needs only `title`, `verification`, and optional `id`/`status`. Include parsing, code-based calculation/unit/dimension/formula checks, deliverable creation, and final independent verification. Mark the first milestone running and later milestones pending. Record substantial arithmetic as a formula here; execute scripts and solvers in the execution phase. For quantifiable design work, identify the variables, hard constraints, and objective that will be passed to solve_constraints.
+Each operation needs only `title`, `verification`, and optional `id`/`status`. Include parsing, code-based calculation/unit/dimension/formula checks, deliverable creation, and final independent verification. Mark the first milestone running and later milestones pending. Do not call `add_calculation` in this phase: it requires `formula`, `value`, `unit`, and `dimension`. Record planned formulas in milestone `verification` or requirement `acceptance`, and write numeric calculation records only after the execution phase computes them. For quantifiable design work, identify the variables, hard constraints, and objective that will be passed to solve_constraints.
 
 ===== prompt:execution =====
 Execute the approved task plan and produce the registered deliverables.
@@ -509,15 +509,226 @@ Rules:
   },
   {
     "function": {
-      "description": "Persist task state with a flat operations array. There are no standalone add_evidence, add_lesson, set_contract, or upsert_requirement tools; each is an operation. Example: {\"operations\":[{\"op\":\"add_evidence\",\"source\":\"file.md\",\"summary\":\"decisive receipt\"}]}",
+      "description": "Persist task state with a flat operations array. There are no standalone add_evidence, add_lesson, set_contract, or upsert_requirement tools; each is an operation. Required fields vary by op and are listed in the schema; add_calculation requires formula, value, unit, and dimension. Example: {\"operations\":[{\"op\":\"add_evidence\",\"source\":\"file.md\",\"summary\":\"decisive receipt\"}]}",
       "name": "update_task_state",
       "parameters": {
         "additionalProperties": false,
         "properties": {
           "operations": {
-            "description": "Flat task-state operations. There are no standalone add_evidence, add_lesson, set_contract, or upsert_requirement tools; each is an operation in this array. Include only fields used by the selected op.",
+            "description": "Flat task-state operations. There are no standalone add_evidence, add_lesson, set_contract, or upsert_requirement tools; each is an operation in this array. Include only fields used by the selected op. Required fields by op: set_goal requires goal; upsert_requirement requires statement; set_requirement_status requires id, status; upsert_plan requires title; add_constraint requires text; add_evidence requires source, summary; add_standard requires code; add_calculation requires formula, value, unit, dimension; add_decision requires text; add_open_question requires text; add_lesson requires fix; register_delivery requires path.",
             "items": {
               "additionalProperties": false,
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "set_goal"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "goal"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "upsert_requirement"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "statement"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "set_requirement_status"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "id",
+                      "status"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "upsert_plan"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "title"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "add_constraint"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "text"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "add_evidence"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "source",
+                      "summary"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "add_standard"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "code"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "add_calculation"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "formula",
+                      "value",
+                      "unit",
+                      "dimension"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "add_decision"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "text"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "add_open_question"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "text"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "add_lesson"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "fix"
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "register_delivery"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ],
               "properties": {
                 "acceptance": {
                   "type": "string"
