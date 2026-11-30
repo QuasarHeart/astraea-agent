@@ -33,6 +33,7 @@ from astraea_agent.structured import (
 )
 from astraea_agent.tools import ToolBudget, ToolContext, ToolExecutor
 from astraea_agent.tools.catalog import build_registry
+from astraea_agent.tools.registry import ToolExecutionError
 from astraea_agent.tools.verification import run_verifier_command
 from astraea_agent.tools.workspace import (
     READ_SCHEMA,
@@ -935,6 +936,20 @@ async def test_verifier_command_allows_checks_but_rejects_mutation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_verifier_command_failure_is_not_reported_as_success() -> None:
+    ctx = _context()
+    ctx.transport = FailureExecTransport(
+        {"ok": False, "exit_code": 1, "output": "check failed", "timed_out": False}
+    )
+
+    with pytest.raises(ToolExecutionError) as excinfo:
+        await run_verifier_command({"command": "python3 check.py"}, ctx)
+
+    assert excinfo.value.metadata["exit_code"] == 1
+    assert "check failed" in excinfo.value.content
+
+
+@pytest.mark.asyncio
 async def test_verifier_command_detects_workspace_mutation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -949,11 +964,11 @@ async def test_verifier_command_detects_workspace_mutation(
         return next(snapshots)
 
     monkeypatch.setattr(WorkspaceEffectProbe, "fingerprint", fake_fingerprint)
-    _, metadata = await run_verifier_command(
-        {"command": "python3 -c 'print(1)'"}, ctx
-    )
-    assert metadata["verification_integrity"] == "failed"
-    assert metadata["changed_paths"] == ["/app/report.txt"]
+    with pytest.raises(ToolExecutionError) as excinfo:
+        await run_verifier_command({"command": "python3 -c 'print(1)'"}, ctx)
+
+    assert excinfo.value.metadata["verification_integrity"] == "failed"
+    assert excinfo.value.metadata["changed_paths"] == ["/app/report.txt"]
 
 
 @pytest.mark.asyncio

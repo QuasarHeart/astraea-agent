@@ -17,8 +17,8 @@
 
 两层确定性检查在模型审查之前运行：
 
-1. `DeterministicVerifier`：在进程内检查 graded artifacts 是否存在、是不是空壳、交付状态是否合法等；supporting files 不产生硬错误；
-2. `ContainerDeterministicGate`：在任务容器内跑物理检查脚本，覆盖存在性、非空、zip 结构、Excel 公式错误、IFC/DXF 头实体、IFC schema validation、schema 对齐、逐字 guard 等；相对契约路径优先匹配已解析的 graded delivery 候选，避免把 `/app/files/<task>/submission/model.ifc` 误判为 `/app/submission/model.ifc` 缺失。IFC `IfcGloballyUniqueId` / GUID 格式问题降级为 warning，与官方 verifier 的评分规则保持一致；其它 schema error 仍为 error。
+1. `DeterministicVerifier`：在进程内检查 graded artifacts 是否存在、是不是空壳、交付状态是否合法等；supporting files 不产生硬错误。运行前会根据 Bootstrap snapshot 的挂载别名与可写根刷新 `DeliveryItem.graded`，确保别名路径解析出的真实交付物不会落在 supporting 分类；
+2. `ContainerDeterministicGate`：在任务容器内跑物理检查脚本，覆盖存在性、非空、zip 结构、Excel 公式错误、IFC/DXF 头实体、IFC schema validation、schema 对齐、逐字 guard 等；相对契约路径优先匹配已解析 delivery 或 Bootstrap snapshot 中的候选路径。IFC `IfcGloballyUniqueId` / GUID 格式问题降级为 warning，与官方 verifier 的评分规则保持一致；其它 schema error 仍为 error。门禁非零退出、超时、无输出或非法 JSON 都返回 `container_gate_failed` / `container_gate_invalid_output` error，不会静默放行；
 
 检查结果统一成 `ValidationIssue(severity, ...)`。判定规则：
 
@@ -33,11 +33,12 @@
 
 - 使用 `copy.deepcopy(state)` 深拷贝后的独立状态，不共享主执行状态对象；
 - 工具注册表只包含 `read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe`、`run_verifier_command`；
-- `run_verifier_command` 是有界只读检查入口，拒绝 shell 重定向、命令替换和常见文件变更命令，用于 parser/schema/format 与独立复算；执行前后比对工作区指纹，意外文件变化会标记 `verification_integrity=failed`；
+- `run_verifier_command` 是有界只读检查入口，拒绝 shell 重定向、命令替换和常见文件变更命令，用于 parser/schema/format 与独立复算；执行前后比对工作区指纹，意外文件变化会标记 `verification_integrity=failed`。非零退出、超时、transport failure 或工作区变化统一返回 `ToolResult.ok=false`，并保留输出与 metadata；
 - `mcp_read_only_only=True`，且清空 `mcp_exposed_tools` / `mcp_pending_tools`，远端 MCP 执行由执行器拒绝；
 - `task_skills=None`，技能笔记不进审查上下文；
 - 最多 11 轮，最后一轮关掉工具，强制给出结论；
 - system prompt 根据本轮真实只读工具动态生成，最终无工具轮次明确要求只输出 verdict JSON；
+- 请求压缩使用验证器的独立状态副本，不把主执行状态重新注入审查上下文；
 - `reasoning_cap` / `length` 会触发有界恢复，下一轮用 `tool_choice=none` 要求直接给出 verdict；连续超限标记为 verification incomplete，不误判为交付物需要 repair；
 - `transport_timeout` 第一次强制立即给出 verdict，连续达到 `max_transport_timeouts=2` 后标记 incomplete；
 - 最终 verdict 使用 `response_format=json_schema` 请求 provider 约束，并在客户端用 `VERIFIER_SCHEMA` 完整校验；缺失或格式错误时最多进行 `max_structured_repairs` 次无工具 reformat retry；仍无 verdict 才按需要 repair 处理；

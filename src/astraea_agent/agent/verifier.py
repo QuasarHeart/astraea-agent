@@ -168,7 +168,7 @@ class Verifier:
             tools = self.registry.schemas() if round_index < 10 else []
             messages[0]["content"] = self.context_builder.system_prompt(tools)
             try:
-                messages = self.context_builder.compact(self.state, messages, tools=tools)
+                messages = self.context_builder.compact(self.context.state, messages, tools=tools)
                 turn = await self.gateway.call(
                     messages,
                     tools,

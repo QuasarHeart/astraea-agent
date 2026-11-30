@@ -939,3 +939,22 @@ run `aaab0edf2505` 暴露三类问题：Plan 的 `add_calculation` 契约不一�
 - `ruff check` 两个仓库全部通过；`mypy` 检查 69 个 Agent 源文件通过。
 - 新增回归覆盖：非零退出/超时工具回执、完整 lesson Schema、命令 Baseline 交付登记、Feasibility 证据门禁与 Optimize 分流、无哈希 evidence 绑定与后续失效、Python stdin 路径翻译、超时子进程组清理、符号链接逃逸、task_id 穿越和 run metadata 脱敏。
 - Prompt surface、工具系统、运行时流程、安全可观测性、配置运维、harness-ui README 与本地测试手册同步更新。
+
+## 38. 验证器交付物分类与只读命令回执修复
+
+### 38.1 实验证据
+
+run `8469853fec43` 的 Baseline 已接受 `/app/files/frontier__DCBim__p6_002/submission/model.ifc`，但 checkpoint 显示该 `DeliveryItem.graded=false`。Verify 因此报 `no_deliveries`，容器门禁又退回检查不存在的 `/app/submission/model.ifc`，触发错误 Repair。进一步审计还发现 `run_verifier_command` 在 `exit_code=1` 时仍返回 `ToolResult.ok=true`，且 Verifier 请求压缩使用主执行状态而非独立状态副本。
+
+### 38.2 修复
+
+- 新增 `AgentRunner._refresh_delivery_grades()`，在 Baseline 接受、Feasibility 证据门禁、预完成检查、Verify 和 Package 前按 Bootstrap snapshot 的挂载别名与可写根重新分类交付物；
+- `ContainerDeterministicGate` 优先匹配全部已知 delivery 与 snapshot 候选路径，避免把别名解析后的正式工件误判为未解析相对路径；
+- 容器门禁非零退出、超时、无输出或非法 JSON 返回明确 error，不再静默放行；
+- `run_verifier_command` 的非零退出、超时、transport failure 或工作区变化统一返回 `ToolResult.ok=false`，保留输出、退出码和完整性 metadata；
+- Verifier 请求压缩改用 `self.context.state` 独立副本，避免主执行状态重新进入审查上下文。
+
+### 38.3 验证
+
+- 新增回归：未分类别名交付物可被容器门禁解析、容器门禁失败返回 error、验证命令失败不报成功、工作区变化使验证命令失败、验证压缩使用独立状态、Verify/Package 前刷新 graded 分类；
+- 更新验证修复与运行时流程文档。

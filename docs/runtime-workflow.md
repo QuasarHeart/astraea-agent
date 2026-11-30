@@ -118,7 +118,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 验证闭环：
 
 1. 先把当前交付物备份到快照目录；
-2. 跑确定性检查（`DeterministicVerifier` + 容器物理门禁，包含 IFC schema validation）；
+2. 按 Bootstrap snapshot 刷新交付物 graded 分类，再跑确定性检查（`DeterministicVerifier` + 容器物理门禁，包含 IFC schema validation）；
 3. 跑独立模型审查（可使用只读验证命令，见 `verification-repair.md`）；
 4. 如果有 error 或模型 verdict 不是 PASS：进入 repair；
 5. repair 后重新验证，最多 `max_repair_rounds=2` 轮。

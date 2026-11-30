@@ -277,6 +277,7 @@ class AgentRunner:
 
     async def _pre_completion_check(self) -> str | None:
         """Return a blocking reason, or None when the stop may proceed."""
+        self._refresh_delivery_grades()
         audit = await self._tracker.audit(self.state, self.snapshot, self.tool_context)
         shells = self._tracker.empty_shells(self.state, self.snapshot)
         issues = DeterministicVerifier().run(self.state)
@@ -406,6 +407,13 @@ class AgentRunner:
             normalize=self.tool_context.path_policy.normalize,
         )
 
+    def _refresh_delivery_grades(self) -> None:
+        """Align DeliveryItem.graded with alias-aware contract resolution."""
+        if not self.state.contract.deliverables:
+            return
+        for item in self.state.deliveries.values():
+            item.graded = self._is_baseline_delivery_path(item.path)
+
     def _has_changed_artifact(self) -> bool:
         for path, item in self.state.deliveries.items():
             if not self._is_baseline_delivery_path(path):
@@ -449,6 +457,7 @@ class AgentRunner:
 
     async def _feasibility_evidence_blockers(self) -> list[str]:
         """Re-read deliveries and require current deterministic evidence."""
+        self._refresh_delivery_grades()
         blockers: list[str] = []
         for item in list(self.state.graded_deliveries()):
             try:
@@ -1026,6 +1035,7 @@ class AgentRunner:
                 if accepted is not None:
                     call, result = accepted
                     baseline_created = True
+                    self._refresh_delivery_grades()
                     execute_mode = "feasibility" if self._feasibility_pending() else "optimize"
                     self._early_baseline_sent = True
                     elapsed = asyncio.get_running_loop().time() - execute_started_at
@@ -1124,6 +1134,7 @@ class AgentRunner:
 
     async def _verify(self) -> None:
         await self._transition(Phase.VERIFY)
+        self._refresh_delivery_grades()
         await self._snapshots.backup(self.state, self.tool_context)
         self.last_issues = DeterministicVerifier().run(self.state)
         container_issues = await self._gate.check(self.state, self.tool_context, self.snapshot)
@@ -1181,6 +1192,7 @@ class AgentRunner:
     async def _package(self) -> list[str]:
         if self.kernel.phase != Phase.PACKAGE:
             await self._transition(Phase.PACKAGE)
+        self._refresh_delivery_grades()
         blockers: list[str] = []
         invalid: list[str] = []
 

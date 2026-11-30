@@ -702,6 +702,37 @@ async def test_has_changed_artifact_ignores_non_contract_files() -> None:
 
 
 @pytest.mark.asyncio
+async def test_refresh_delivery_grades_uses_snapshot_aliases() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(checkpoint_enabled=False)
+    observer = Observer()
+    gateway = ModelGateway(settings, ModelProfile(), observer, ScriptedModelClient([]))
+    envelope = TaskEnvelope(
+        session="s-delivery-grade",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    resolved = "/app/files/task/submission/model.ifc"
+    runner.state.contract.deliverables = ["submission/model.ifc"]
+    runner.state.mark_delivery(resolved, status="written", graded=False)
+    runner.snapshot = WorkspaceSnapshot(
+        workdir="/app",
+        real_workdir="/app",
+        writable_roots=["/app/files/task"],
+        tree_lines=[f"{resolved}\t10"],
+    )
+
+    runner._refresh_delivery_grades()
+
+    assert runner.state.deliveries[resolved].graded is True
+
+
+@pytest.mark.asyncio
 async def test_execute_stops_after_optimize_turn_budget() -> None:
     from astraea_agent.agent.loop import AgentRunner
 
@@ -1144,7 +1175,7 @@ async def test_package_blocks_empty_and_missing_contract_deliverables() -> None:
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
     runner.state.mark_delivery("/app/empty.md", size=0, graded=True)
-    runner.state.contract.deliverables = ["/app/missing.md"]
+    runner.state.contract.deliverables = ["/app/empty.md", "/app/missing.md"]
 
     blockers = await runner._package()
 
@@ -1253,6 +1284,33 @@ async def test_package_uses_fresh_checks_instead_of_stale_errors() -> None:
 
     assert blockers == []
     assert all(issue.code != "stale_error" for issue in runner.last_issues)
+
+
+@pytest.mark.asyncio
+async def test_verifier_compaction_uses_isolated_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verdict = json.dumps(
+        {"verdict": "PASS", "summary": "checked", "findings": []}
+    )
+    verifier, _ = _make_verifier(Settings(), [ModelTurn(text=verdict, finish_reason="stop")])
+    seen: dict[str, Any] = {}
+    original_compact = verifier.context_builder.compact
+
+    def compact(
+        state: TaskState,
+        messages: list[dict[str, Any]],
+        **kwargs: Any,
+    ) -> list[dict[str, Any]]:
+        seen["state"] = state
+        return original_compact(state, messages, **kwargs)
+
+    monkeypatch.setattr(verifier.context_builder, "compact", compact)
+
+    await verifier.run([])
+
+    assert seen["state"] is verifier.context.state
+    assert seen["state"] is not verifier.state
 
 
 @pytest.mark.asyncio

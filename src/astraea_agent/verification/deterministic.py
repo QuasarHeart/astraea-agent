@@ -416,12 +416,21 @@ class ContainerDeterministicGate:
         snapshot: Any | None = None,
     ) -> list[ValidationIssue]:
         resolved_paths: set[str] = set()
-        for item in state.graded_deliveries():
+        known_paths: set[str] = set()
+        for item in state.deliveries.values():
             try:
-                resolved_paths.add(ctx.path_policy.normalize(item.path))
+                normalized = ctx.path_policy.normalize(item.path)
             except ValueError:
                 continue
+            known_paths.add(normalized)
+            if item.graded:
+                resolved_paths.add(normalized)
         paths = set(resolved_paths)
+        snapshot_paths = {
+            str(line).split("\t", 1)[0]
+            for line in (getattr(snapshot, "tree_lines", None) or [])
+            if str(line).startswith("/")
+        }
         for raw in state.contract.deliverables:
             path, _ = delivery_spec_parts(raw)
             if not path:
@@ -433,6 +442,18 @@ class ContainerDeterministicGate:
                 normalize=ctx.path_policy.normalize,
             )
             if any(candidate in resolved_paths for candidate in candidates):
+                continue
+            matched = next(
+                (candidate for candidate in candidates if candidate in known_paths),
+                None,
+            )
+            if matched is None:
+                matched = next(
+                    (candidate for candidate in candidates if candidate in snapshot_paths),
+                    None,
+                )
+            if matched is not None:
+                paths.add(matched)
                 continue
             try:
                 paths.add(ctx.path_policy.normalize(path))
@@ -455,10 +476,36 @@ class ContainerDeterministicGate:
                 self.observer.audit_event(
                     "verification.container_gate_failed", error=type(exc).__name__
                 )
-            return []
+            return [
+                ValidationIssue(
+                    "error",
+                    "container_gate_failed",
+                    f"Container gate could not run: {type(exc).__name__}",
+                    "container_gate",
+                )
+            ]
+        if result.get("timed_out") or result.get("exit_code") != 0:
+            detail = str(result.get("output", ""))[-1000:]
+            return [
+                ValidationIssue(
+                    "error",
+                    "container_gate_failed",
+                    "Container gate exited unsuccessfully: " + detail,
+                    "container_gate",
+                )
+            ]
         output = str(result.get("output", "")).strip()
-        if not output or output == "ok":
+        if output == "ok":
             return []
+        if not output:
+            return [
+                ValidationIssue(
+                    "error",
+                    "container_gate_invalid_output",
+                    "Container gate returned no result",
+                    "container_gate",
+                )
+            ]
         # The gate prints a single JSON array on stdout; take the last line.
         line = output.splitlines()[-1] if output.splitlines() else output
         try:
@@ -466,11 +513,25 @@ class ContainerDeterministicGate:
         except json.JSONDecodeError:
             start = line.find("[")
             if start < 0:
-                return []
+                return [
+                    ValidationIssue(
+                        "error",
+                        "container_gate_invalid_output",
+                        "Container gate returned invalid JSON",
+                        "container_gate",
+                    )
+                ]
             try:
                 payload = json.loads(line[start:])
             except json.JSONDecodeError:
-                return []
+                return [
+                    ValidationIssue(
+                        "error",
+                        "container_gate_invalid_output",
+                        "Container gate returned invalid JSON",
+                        "container_gate",
+                    )
+                ]
         issues: list[ValidationIssue] = []
         if isinstance(payload, list):
             for item in payload:

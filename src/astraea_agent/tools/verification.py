@@ -6,7 +6,7 @@ from typing import Any
 
 from ..runtime import WorkspaceEffectProbe, changed_nonempty_paths
 from ..security import CommandPolicy
-from .registry import ToolContext
+from .registry import ToolContext, ToolExecutionError
 
 VERIFIER_COMMAND_SCHEMA = {
     "type": "object",
@@ -90,17 +90,29 @@ async def run_verifier_command(
     if result.get("truncated"):
         output += "\n...[verification command output truncated]"
     exit_code = result.get("exit_code")
-    if exit_code != 0 or result.get("timed_out"):
-        output = (
-            f"[verification command exit_code={exit_code} "
-            f"timed_out={result.get('timed_out', False)}]\n{output}"
-        )
-    return output, {
+    timed_out = bool(result.get("timed_out"))
+    metadata = {
         "exit_code": exit_code,
-        "timed_out": bool(result.get("timed_out")),
+        "timed_out": timed_out,
         "truncated": bool(result.get("truncated")),
         "verification_command": True,
         "workspace_changed": bool(changed_paths),
         "changed_paths": changed_paths[:20],
         "verification_integrity": "failed" if changed_paths else "ok",
     }
+    if (
+        exit_code != 0
+        or timed_out
+        or result.get("ok") is False
+        or bool(changed_paths)
+    ):
+        header = (
+            f"[verification command exit_code={exit_code} timed_out={timed_out} "
+            f"integrity={metadata['verification_integrity']}]\n"
+        )
+        raise ToolExecutionError(
+            header + output,
+            metadata=metadata,
+            error_name="VERIFIER_COMMAND_FAILED",
+        )
+    return output, metadata
