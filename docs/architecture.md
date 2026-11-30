@@ -112,19 +112,17 @@ flowchart TB
 - 排查重复读取、超长思考或输出恢复：先读 [development-log.md](development-log.md)。
 - 本地评测：读 [configuration-operations.md](configuration-operations.md)，外部操作手册见仓库外的 `PLE_LOCAL_TESTING.md`。
 
-## 6. 历史与外部文档说明
+## 6. 外部参考
 
 - `ASTRAEA_ARCHITECTURE_MODULES.md`（工作区根目录）：当前架构的七模块拆分图，便于演示和评审。
 - `PLE_LOCAL_TESTING.md`（工作区根目录）：当前 Docker 单题评测操作手册，包含本机网关与排错信息，不随提交仓库发布。
-- `ASTRAEA_HARNESS_V2_DESIGN.md`（仓库根目录）：历史设计提案，不作为当前实现真值。
-- `PLE_AGENT_DESIGN.md`（仓库根目录）：更早的 v0.1 设计审核稿，已被当前实现替代。
 - `reference_docs/papers/2610.30537v2.pdf`：PLE 论文，说明被测基准背景，不是 Astraea 自身文档。
 - `ple/` 下的 README 与 docs：上游 PLE benchmark 文档，不是 Astraea Harness 说明。
 
 ## 7. 维护约定
 
 - 模块行为变更时，更新对应子文档；本入口页只同步索引、不变量或阅读路径。
-- 删除工具、合并工具或改变阶段可见性时，必须同步更新工具表、阶段表和 prompt surface 测试 fixture。
+- 工具集合或阶段可见性变化时，同步更新工具表、阶段表和 prompt surface 测试 fixture。
 - 文档中不要写凭据、任务答案、grader 信息或未验证结论。
 - 新增子文档时，在第 4 节补一行索引，保持单入口跳转。
 - 影响可靠性、预算或恢复策略的调整，同步追加到 [development-log.md](development-log.md)。

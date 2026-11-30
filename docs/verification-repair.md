@@ -32,7 +32,7 @@
 `Verifier` 的隔离保证：
 
 - 使用 `copy.deepcopy(state)` 深拷贝后的独立状态，不共享主执行状态对象；
-- 工具注册表只有 6 个：`read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe`、`run_verifier_command`，没有 `write_file` / `edit_file` / `run_command` / 状态写工具；
+- 工具注册表只包含 `read_file`、`search_workspace`、`view_image`、`mcp_search`、`mcp_describe`、`run_verifier_command`；
 - `run_verifier_command` 是有界只读检查入口，拒绝 shell 重定向、命令替换和常见文件变更命令，用于 parser/schema/format 与独立复算；执行前后比对工作区指纹，意外文件变化会标记 `verification_integrity=failed`；
 - `mcp_read_only_only=True`，且清空 `mcp_exposed_tools` / `mcp_pending_tools`，远端 MCP 执行由执行器拒绝；
 - `task_skills=None`，技能笔记不进审查上下文；
@@ -47,8 +47,8 @@ verdict 解析优先级：
 
 1. 按出现顺序提取完整 JSON 候选，优先验证最后一个完整 verdict object；
 2. 候选必须通过 `VERIFIER_SCHEMA`：verdict 只能是 PASS/FAIL/NEEDS_REPAIR/APPROVED/REJECTED，summary 必须是字符串，findings 必须是完整对象数组；Prompt 与 Schema 使用同一 enum。
-3. 只要存在 JSON 候选但没有任何一个通过 Schema，就返回无结论，不再用旧版正则从残缺 JSON 中猜测 verdict；
-4. 完全没有 JSON 候选时，才回退到旧版 `"verdict"` 片段和 `Verdict:` / `Conclusion:` 行；
+3. 只要存在 JSON 候选但没有任何一个通过 Schema，就返回无结论；
+4. 完全没有 JSON 候选时，回退到 `"verdict"` 片段和 `Verdict:` / `Conclusion:` 行；
 5. `PASS` / `APPROVED` 算通过，其他合法 token 算需要修复；
 6. 验证正常结束但完全没有 verdict，先进行有界 reformat retry；仍失败才按需要修复处理；
 7. 验证因连续 reasoning/output limit 未能完成时记为 incomplete，不进入产品 repair，但运行中的计划步骤也不会被标记为验证通过。
@@ -64,7 +64,7 @@ repair 不是重跑一遍任务，而是**针对验证指出的具体阻塞问�
 - 用工具回执或确定性检查验证修正生效；
 - 把修复、验证证据、剩余不确定性写回任务状态。
 
-主循环修完后会重新跑一次完整验证，最多 `max_repair_rounds=2` 轮。两轮还修不好时，plan 步骤标记 failed，任务仍按已有交付物进入打包和收尾——评测按实际交付物打分，不无限等待“完美”。Package 会重新执行确定性门禁，避免旧相对路径错误继续阻断最终交付。
+主循环修完后会重新跑一次完整验证，最多 `max_repair_rounds=2` 轮。两轮还修不好时，plan 步骤标记 failed，任务仍按已有交付物进入打包和收尾——评测按实际交付物打分，不无限等待“完美”。Package 使用 fresh normalized paths 重新执行确定性门禁。
 
 ## 5. 证据分类
 

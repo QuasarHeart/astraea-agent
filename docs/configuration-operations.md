@@ -32,10 +32,10 @@
 - `structured_output_mode` 必须是 `auto`、`strict` 或 `off`；
 - `max_structured_repairs` 必须在 0～3 之间；
 - `max_compute_output_chars >= 1000`，`solver_time_limit_sec` 必须为正数；
-- `read_file` 默认 `max_bytes=10_485_760`，只受 PLE 协议单次 10 MB 上限约束；Harness 不再对工具结果、文本解析或 `source_notes` 施加额外字符截断。
+- `read_file` 默认 `max_bytes=10_485_760`，只受 PLE 协议单次 10 MB 上限约束；工具结果、文本解析和 `source_notes` 以完整内容为准。
 - parser worker 默认 `ASTRAEA_PARSE_TIMEOUT_SEC=120`，内存上限由 `ASTRAEA_PARSE_WORKER_MEMORY` 控制（默认 1536 MiB）；超时/崩溃返回明确 failed，不返回静默残缺内容。
 
-关闭 Baseline deadline 后，仍保留任务总预算、模型调用总超时、stream idle、reasoning 时间/字符上限、最大调用轮次和无进展检测。它只移除 Baseline 专属的 20/10/30 分钟门禁，不会让请求无限脱离任务预算。
+`baseline_deadline_enabled=false` 时，Baseline 不受阶段 deadline 限制；任务总预算、模型调用总超时、stream idle、reasoning 时间/字符上限、最大调用轮次和无进展检测仍然生效。
 
 其它配置不满足上述校验时直接抛错，不让坏配置跑起来。
 

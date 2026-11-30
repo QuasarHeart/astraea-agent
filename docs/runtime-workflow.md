@@ -12,9 +12,9 @@
 4. 创建任务本地临时目录：`TaskBriefStore` 和 `TaskSkillStore`（后者位于 brief 目录下的 `skill.md`）。
 5. 启用 `checkpoint_enabled` 时创建 SQLite `TaskCheckpointStore`；阶段切换和每个主执行工具轮次后保存 `TaskState`。
 
-此时的 `TaskState.archive` 只保留不可变的任务指令；真正的大型工作区地图不会钉在每一次后续请求里，而是通过 `repository.workspace_summary` 提供给需求分析阶段。Bootstrap 地图只包含环境数据，不再包含工具命令。
+此时的 `TaskState.archive` 以不可变任务指令为起点；大型工作区地图通过 `repository.workspace_summary` 提供给需求分析阶段。Bootstrap 地图包含环境数据。
 
-每次模型请求的 system prompt 由 `policy.md` 和本轮真实工具生成；不再全局注入静态 `tools.md`。Verifier 只看到只读工具，Skill Review 明确无工具。
+每次模型请求的 system prompt 由 `policy.md` 和本轮真实工具生成。Verifier 只看到只读工具，Skill Review 使用无工具配置。
 
 ### 1.1 执行环境
 
@@ -34,7 +34,7 @@ RECEIVED → SURVEY → REQUIREMENTS → PLAN → EXECUTE → VERIFY → PACKAGE
 
 补充状态：
 
-- `CONTRACT`：保留给旧观察者的兼容别名，当前主流程用 `REQUIREMENTS`。
+- `CONTRACT`：合同阶段枚举值；主流程使用 `REQUIREMENTS`，`TaskKernel` 接受 `SURVEY → CONTRACT` 与 `SURVEY → REQUIREMENTS` 两条入口。
 - `REPAIR`：主执行失败后由验证门禁触发，修完后重新进入 `VERIFY`。
 - `CANCELLED` / `ABORTED`：外部取消或致命中断路径。
 
@@ -86,24 +86,24 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 
 主执行循环是单连续时间线，不做子代理交接。关键机制：
 
-- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command` / `run_python`，强制产生最小可运行**契约交付物**；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 的路径必须匹配显式 contract deliverable（含工作区挂载别名），成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` / `run_python` 要求工具回执成功、退出码为 0，并且执行前后指纹中至少有一个**契约交付物**非空新建或修改。命令 Baseline 接受后还会重新读取并登记该交付物的大小、SHA-256 和解析 metadata，避免只切换局部 mode 却没有权威 DeliveryItem。`/tmp/astraea_compute/`、probe 文件、辅助脚本和临时输出不算工件；空 contract 也不再被当作任意文件都可通过的通配符。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
+- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command` / `run_python`，强制产生最小可运行**契约交付物**；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 的路径必须匹配显式 contract deliverable（含工作区挂载别名），成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` / `run_python` 要求工具回执成功、退出码为 0，并且执行前后指纹中至少有一个**契约交付物**非空新建或修改。命令 Baseline 接受后还会重新读取并登记该交付物的大小、SHA-256 和解析 metadata，避免只切换局部 mode 却没有权威 DeliveryItem。`/tmp/astraea_compute/`、probe 文件、辅助脚本和临时输出不算工件；空 contract 不作为任意文件都可通过的通配符。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
 - Baseline 成功后，若存在 hard requirements，进入 **Feasibility mode**：运行时注入 pending/violated 约束提示，要求用 `run_python` 构建/复用 checker，或用 `solve_constraints` 形式化变量、硬约束和目标；此时模型尝试无工具停止会被拦截。所有 hard requirements 变为 satisfied/inferred 且有有效、非陈旧 evidence 后，运行时还会重新读取全部 graded deliveries，并运行 `DeterministicVerifier(final=True)` 与 `ContainerDeterministicGate`。任一交付物缺失、不可解析、证据因写后变化而陈旧或确定性检查失败，都会记录 `execute.feasibility_evidence_blocked` 并继续要求修复。门禁全部通过后，有 soft objectives 才切 Optimize；没有 soft objectives 则直接返回执行阶段并进入 Verify。`solver_loop_enabled=false` 可关闭该中间阶段。
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - Baseline 阶段时间门禁默认关闭（`baseline_deadline_enabled=false`）：不设置首次行动、首次恢复或首次工件 deadline，也不会用这些 deadline 压缩当前模型请求。`execute_baseline_timeout_sec`、`first_action_timeout_sec`、`first_action_recovery_sec`、`first_artifact_timeout_sec` 仅作为可选配置保留。
-- 关闭阶段门禁后，模型仍受任务总预算、`model_call_timeout_sec`、stream idle、reasoning 时间/字符上限、最大模型/工具轮次和无进展检测约束；Baseline 不再因 1200/600/1800 秒阶段上限主动打断思考。
+- 关闭阶段门禁后，模型仍受任务总预算、`model_call_timeout_sec`、stream idle、reasoning 时间/字符上限、最大模型/工具轮次和无进展检测约束；Baseline 不受 1200/600/1800 秒阶段上限打断。
 - 每轮只执行前 10 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。模型请求默认允许并行工具调用，读操作由 `max_read_concurrency=6` 限制为最多 6 路同时执行；流式生成超过 `max_stream_tool_calls=10` 时提前取消，但保留前 10 个完整调用执行，避免“停止批量生成”变成“整轮无法行动”。
-- 工具结果完整追加到 `state.archive`，不再做 12,000 字符 head/tail 截断；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。对于声明支持 reasoning passback 的 provider，assistant 工具调用消息同时保留 `reasoning_content` 并在下一轮回传，避免模型重新推导已有结论；不支持的 provider 只剥离请求字段，不修改权威 archive。每个主执行工具轮次完成后保存 durable checkpoint。
-- `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 是有界恢复：注入 runtime notice，要求下一轮立即调用一个有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。连续两轮 `length` / `max_tokens` 且没有工具调用时，下一次请求切换为仅含阶段指令、原始任务和 TaskState 摘要的 compact focused recovery，完整 archive 仍保留。
+- 工具结果完整追加到 `state.archive`；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。对于声明支持 reasoning passback 的 provider，assistant 工具调用消息同时保留 `reasoning_content` 并在下一轮回传，避免模型重新推导已有结论；不支持的 provider 只剥离请求字段，不修改权威 archive。每个主执行工具轮次完成后保存 durable checkpoint。
+- `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 是有界恢复：注入 runtime notice，要求下一轮立即调用一个有用工具；阶段请求不发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。连续两轮 `length` / `max_tokens` 且没有工具调用时，下一次请求切换为仅含阶段指令、原始任务和 TaskState 摘要的 compact focused recovery，完整 archive 仍保留。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。
-- `run_command` / `run_python` 的非零退出、超时或 transport failure 统一返回 `ToolResult.ok=false`，完整输出/JSON 回执与 `exit_code`、`timed_out` metadata 保留；Baseline、循环检测和 UI 不再把失败命令误判为成功。
+- `run_command` / `run_python` 的非零退出、超时或 transport failure 统一返回 `ToolResult.ok=false`，完整输出/JSON 回执与 `exit_code`、`timed_out` metadata 保留；Baseline、循环检测和 UI 都以该失败回执为准。
 - 第 35 个模型调用后，如果还没有任何交付物落盘，只发一次早期基线提醒。
-- 精确重复失败会触发循环检测；无进展指纹由 `TaskState.prompt_summary()`、交付物路径/状态/大小/SHA-256、证据来源/哈希/完整性标记共同计算，不再把模型调用次数或成功读取次数当作进展。默认连续 12 轮无有效状态变化会停止扩张并整理已有结果。
+- 精确重复失败会触发循环检测；无进展指纹由 `TaskState.prompt_summary()`、交付物路径/状态/大小/SHA-256、证据来源/哈希/完整性标记共同计算，模型调用次数或成功读取次数不作为进展。默认连续 12 轮无有效状态变化会停止扩张并整理已有结果。
 - 每 10 个主执行工具轮次，调度一次异步技能审查；审查只读深拷贝，失败不影响主循环。
 - Constraint Ledger 使用独立 `verification_status`（unknown/satisfied/violated/inferred）和 `evidence_ids`；模型通过 `set_requirement_status` 回写，Verifier finding 带 `requirement_id` 时也会自动生成证据并更新。
-- `solve_constraints` 将每个候选追加到 `TaskState.solver_candidates`，保存变量、约束状态、目标值、可行性和求解器元数据，并返回当前候选集的 Pareto ID；Pareto 过滤只计算非支配子集，不删除任何历史候选。
-- `ContextBuilder` 的请求级压缩不再把压缩投影写回 `state.archive`；完整对话保持 append-only。`read_file` 结果在请求压缩中不被截断，完整文件内容同时保留在 `TaskState.source_notes`。
-- `source_notes` 保存每个已读文件的完整返回内容，不再受单条 50k 或总 150k 预算限制；`excerpt_complete` 按实际行覆盖判断，`max_lines` 大于总行数也标记完整。`update_task_state` 回执只提供 `source_note_index` 描述符，不提供容易被误认为全文的预览。
+- `solve_constraints` 将每个候选追加到 `TaskState.solver_candidates`，保存变量、约束状态、目标值、可行性和求解器元数据，并返回当前候选集的 Pareto ID；Pareto 过滤只计算非支配子集，候选集持续追加。
+- `ContextBuilder` 的请求级压缩只作用于单次请求投影，不写回 `state.archive`；完整对话保持 append-only。`read_file` 结果在请求压缩中不被截断，完整文件内容同时保留在 `TaskState.source_notes`。
+- `source_notes` 保存每个已读文件的完整返回内容，以文件实际内容为边界；`excerpt_complete` 按实际行覆盖判断，`max_lines` 大于总行数也标记完整。`update_task_state` 回执只提供 `source_note_index` 描述符，不提供容易被误认为全文的预览。
 
 预算边界：`max_model_calls=400`、`max_tool_calls=1200`。Optimize 每个 Execute/Repair 循环最多 `max_optimize_turns=3` 个模型轮次，达到后直接进入收尾，避免可行解后无限优化。感觉排不完时，循环返回现有结果并收尾，而不是无限追加。
 
@@ -134,7 +134,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 - 交付物分为 graded artifacts 与 supporting files；只有 graded artifacts 和契约路径参与硬门禁；
 - Package 重新运行 `DeterministicVerifier` 与 `ContainerDeterministicGate`，使用 fresh normalized issues，不使用上一轮 stale errors；
 - deterministic error、Constraint Ledger blocker、显式 `violated` 约束、验证 incomplete 或模型仍需 repair 都会形成 Package blocker；
-- 任一 blocker 存在时记录 `package.preflight_failed` / `task.package_blocked`，阶段进入 `ABORTED`，不再进入 `FINALIZE` / `DONE`；无 blocker 才标记 packaged 并继续。
+- 任一 blocker 存在时记录 `package.preflight_failed` / `task.package_blocked`，阶段终止于 `ABORTED`；无 blocker 才标记 packaged 并继续。
 
 最终摘要由 `_final_summary()` **程序化组装**（不是一次额外模型调用），内容包括：
 
@@ -155,7 +155,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 
 `TaskCheckpointStore` 使用 SQLite 保存 `TaskState` JSON，文件位于 `ASTRAEA_CHECKPOINT_DIR`（默认系统临时目录）下的 `astraea-checkpoints/`，文件名是 session 的 SHA-256 前缀，最多保留最近 8 条。保存失败只记 `task.checkpoint_failed`，不阻塞主流程；run 结束时关闭连接。当前版本用于持久化诊断和后续恢复，不自动从 checkpoint 重建阶段继续执行。`solver_candidates` 随 typed TaskState 一起 round-trip，不会因为求解器接入而丢失。
 
-幂等保护只覆盖**非 append 的 `write_file` 覆盖写**：相同 tool name + canonical arguments 会命中回执，标记 `idempotent_replay=true`，不再次写入；按 key 加锁避免并发重复写入。append、`run_command`、`run_python`、`solve_constraints`、状态更新、MCP 写操作和任意穿插的其他 mutation 都不缓存，并会清掉旧回执。缓存仅在当前 `ToolContext` 内存中，不随 checkpoint 持久化。
+幂等保护只覆盖**非 append 的 `write_file` 覆盖写**：相同 tool name + canonical arguments 会命中回执，标记 `idempotent_replay=true`，不再次写入；按 key 加锁避免并发重复写入。append、`run_command`、`run_python`、`solve_constraints`、状态更新、MCP 写操作和任意穿插的其他 mutation 都不缓存，并会清掉已有回执。缓存仅在当前 `ToolContext` 内存中，不随 checkpoint 持久化。
 
 ## 10. 快照备份与恢复
 

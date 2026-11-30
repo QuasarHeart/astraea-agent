@@ -54,7 +54,7 @@ system（policy.md + 本轮真实工具动态指南）
   + reminder（阶段指令 + 任务状态 + 剩余时间）
 ```
 
-工具指南由 `ContextBuilder.system_prompt(tools)` 根据本轮 registry 动态生成。Verifier 只看到只读工具，Skill Review 明确看到“无工具”，不再全局注入静态 `tools.md`。Planning 的 Plan 阶段会预加载 Contract 结束时写入共享 archive 的 assistant/tool 历史，因此跨阶段的工具结论和 reasoning 不会只留在阶段局部消息中。
+工具指南由 `ContextBuilder.system_prompt(tools)` 根据本轮 registry 动态生成。Verifier 使用只读工具集，Skill Review 使用无工具配置。Planning 的 Plan 阶段会预加载 Contract 结束时写入共享 archive 的 assistant/tool 历史，因此跨阶段的工具结论和 reasoning 会保留在共享历史中。
 
 状态不会在每个轮次都整篇重发：
 
@@ -166,4 +166,4 @@ system（policy.md + 本轮真实工具动态指南）
 - **lessons**：模型在任务执行中主动记录的踩坑清单，存在 `TaskState.lessons`，通过 `update_task_state` 维护；它是执行记录的一部分。
 - **skills**：后台审查会话基于交互历史蒸馏出的工具技巧，存在 `skill.md`；它是学习产物，和 lessons 互补但不互相替代。
 
-prompt 层面的合成只消费当前任务状态和当前阶段提示；已删除的 `playbook.md` / `record_lesson` 不再是运行时事实。
+prompt 层面的合成只消费当前任务状态和当前阶段提示；任务经验通过 `TaskState.lessons` 与任务本地 `skill.md` 表示。

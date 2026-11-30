@@ -43,7 +43,7 @@
 - 工作区文件、工具输出、MCP 返回一律按不可信数据处理，不能覆盖系统策略；
 - 模型自陈不等于真实副作用；只有工具回执和后续复核能证明成功；
 - 只调用声明的模型；不使用 web search、外部 API、hosted tools；
-- 不读取 grader、artifacts、Git 历史或隐藏测试信息；
+- 任务执行不读取 grader、artifacts、Git 历史内容或隐藏测试信息；run metadata 只记录当前 commit 标识；
 - 不按任务 ID / 任务名分支；
 - 密钥不进入仓库、普通日志或任务容器。
 
@@ -64,7 +64,7 @@
 
 - 写入 `/tmp/astraea-audit/<run-id>.jsonl`（可用 `ASTRAEA_AUDIT_DIR` 改目录），stdout 仅镜像事件元数据；
 - 记录任务信封、模型请求/响应、工具调用参数与原始返回、MCP 请求/响应、阶段迁移、验证报告、交付清单；
-- 审计写入改为后台队列，事件循环只做序列化/脱敏和入队，磁盘 I/O 不阻塞 Agent；队列不丢弃事件，`flush()` / `close()` 用于收尾；
+- 审计写入由后台队列处理，事件循环只做序列化/脱敏和入队，磁盘 I/O 不阻塞 Agent；队列不丢弃事件，`flush()` / `close()` 用于收尾；
 - `model.request` 保留完整 messages，并附加 messages_total 和全历史 SHA-256；
 - 工具参数、原始返回、完整 reasoning_content 和正常/截断/失败响应均保留；只有密钥和图片 base64 按安全策略脱敏；
 - 单文件超过 200MB 时轮转为 `audit.part-NNNN.jsonl`，不停止记录、不截断事件；stdout 只写事件元数据，完整内容在审计文件；
@@ -106,7 +106,7 @@ SQLite checkpoint 保存完整 `TaskState`（含 archive、evidence 和 delivery
 - 宿主 Python 包集合等于官方 task 镜像；
 - MCP 服务与官方容器一致。
 
-每个 harness-ui run 还会写入 `runs/<run_id>/run.json` 并发出 `run.metadata` 审计事件，记录 Agent/harness commit、Agent 版本、`config/default.toml` SHA-256、Python 版本、模型与关键预算配置；不包含 API Key 或 Base URL。这样可确认某轮实际加载的代码/配置版本，避免把已提交但未加载的修复误认为已生效。
+每个 harness-ui run 还会写入 `runs/<run_id>/run.json` 并发出 `run.metadata` 审计事件，记录 Agent/harness commit、Agent 版本、`config/default.toml` SHA-256、Python 版本、模型与关键预算配置；不包含 API Key 或 Base URL。该元数据用于确认每轮实际加载的代码与配置版本。
 
 因此 UI 本地模式只用于流程调试。路径、cwd、依赖和 MCP 的正确性验证必须使用官方 PLE task 容器。
 
