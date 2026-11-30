@@ -50,6 +50,17 @@ class SlowClient:
 
 
 @pytest.mark.asyncio
+async def test_reserved_budget_allows_finalization_after_soft_deadline() -> None:
+    budget = Budget(1)
+    with pytest.raises(BudgetExceeded, match="soft deadline"):
+        budget.ensure_soft_active()
+
+    budget.use_reserved_budget()
+
+    budget.ensure_soft_active()
+
+
+@pytest.mark.asyncio
 async def test_cancel_interrupts_model_stream() -> None:
     gateway = ModelGateway(Settings(), ModelProfile(), Observer(), SlowClient())
     cancel = asyncio.Event()

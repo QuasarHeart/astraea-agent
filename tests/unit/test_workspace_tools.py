@@ -5,6 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import shlex
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,7 +17,12 @@ from astraea_agent.config import Settings
 from astraea_agent.contracts import ToolCall
 from astraea_agent.mcp import MCPClient
 from astraea_agent.observability import Observer
-from astraea_agent.runtime import Budget, BudgetExceeded, WorkspaceEffectProbe
+from astraea_agent.runtime import (
+    Budget,
+    BudgetExceeded,
+    WorkspaceEffectProbe,
+    changed_nonempty_paths,
+)
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
 from astraea_agent.structured import (
@@ -48,6 +57,27 @@ class TruncatedTransport(FakeTransport):
         return await super().request(payload, timeout_sec)
 
 
+class SubprocessExecTransport:
+    async def request(self, payload: dict, timeout_sec: float | None = None) -> dict:
+        if payload.get("type") != "exec":
+            raise AssertionError("effect probe must use exec")
+        timeout = float(payload.get("timeout_sec") or timeout_sec or 30)
+        process = await asyncio.to_thread(
+            subprocess.run,
+            shlex.split(str(payload.get("command", ""))),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return {
+            "exit_code": process.returncode,
+            "output": process.stdout + process.stderr,
+            "truncated": False,
+            "timed_out": False,
+        }
+
+
 def _context() -> ToolContext:
     transport = FakeTransport()
     observer = Observer()
@@ -68,6 +98,35 @@ def _context() -> ToolContext:
         exec_timeout_sec=600,
         max_output_bytes=100_000,
     )
+
+
+@pytest.mark.asyncio
+async def test_workspace_effect_probe_detects_real_delivery_change(tmp_path: Path) -> None:
+    workdir = tmp_path / "app"
+    extra_root = tmp_path / "extra"
+    artifact = workdir / "files" / "task" / "submission" / "model.ifc"
+    helper = extra_root / "helper.txt"
+    artifact.parent.mkdir(parents=True)
+    extra_root.mkdir()
+    artifact.write_bytes(b"baseline")
+    helper.write_text("unchanged", encoding="utf-8")
+    ctx = SimpleNamespace(
+        transport=SubprocessExecTransport(),
+        budget=Budget(30),
+    )
+    probe = WorkspaceEffectProbe()
+
+    before = await probe.fingerprint(ctx, str(workdir), [str(extra_root)])
+
+    assert before is not None
+    assert str(artifact) in before
+    assert str(helper) in before
+
+    artifact.write_bytes(b"updated baseline")
+    after = await probe.fingerprint(ctx, str(workdir), [str(extra_root)])
+
+    assert after is not None
+    assert changed_nonempty_paths(before, after) == [str(artifact)]
 
 
 @pytest.mark.asyncio

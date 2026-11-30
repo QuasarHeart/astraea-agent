@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from astraea_agent.agent.loop_helpers import MAX_TOOL_CALLS_PER_TURN
 from astraea_agent.config import Settings, load_settings
 from astraea_agent.ple import parse_task_message
 
@@ -91,6 +92,8 @@ def test_default_reasoning_caps() -> None:
     assert settings.reasoning_time_cap_sec == 1800
     assert settings.reasoning_char_cap == 360_000
     assert settings.max_output_tokens == 393_216
+    assert settings.max_stream_tool_calls == 10
+    assert MAX_TOOL_CALLS_PER_TURN == 10
     assert settings.max_transport_timeouts == 2
     assert settings.planning_phase_timeout_sec == 1800
     assert settings.planning_read_rounds_before_force == 2

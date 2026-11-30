@@ -18,7 +18,7 @@
 两层确定性检查在模型审查之前运行：
 
 1. `DeterministicVerifier`：在进程内检查 graded artifacts 是否存在、是不是空壳、交付状态是否合法等；supporting files 不产生硬错误；
-2. `ContainerDeterministicGate`：在任务容器内跑物理检查脚本，覆盖存在性、非空、zip 结构、Excel 公式错误、IFC/DXF 头实体、IFC schema validation、schema 对齐、逐字 guard 等；所有相对路径先按 `state.workdir` 归一化为绝对路径。
+2. `ContainerDeterministicGate`：在任务容器内跑物理检查脚本，覆盖存在性、非空、zip 结构、Excel 公式错误、IFC/DXF 头实体、IFC schema validation、schema 对齐、逐字 guard 等；相对契约路径优先匹配已解析的 graded delivery 候选，避免把 `/app/files/<task>/submission/model.ifc` 误判为 `/app/submission/model.ifc` 缺失。IFC `IfcGloballyUniqueId` / GUID 格式问题降级为 warning，与官方 verifier 的评分规则保持一致；其它 schema error 仍为 error。
 
 检查结果统一成 `ValidationIssue(severity, ...)`。判定规则：
 

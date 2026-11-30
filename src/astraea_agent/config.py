@@ -22,7 +22,7 @@ PHASE_REASONING_EFFORT_FIELDS = {
 class Settings:
     max_model_calls: int = 400
     max_tool_calls: int = 1200
-    max_stream_tool_calls: int = 20
+    max_stream_tool_calls: int = 10
     parallel_tool_calls: bool = True
     max_repair_rounds: int = 2
     max_no_progress_turns: int = 12

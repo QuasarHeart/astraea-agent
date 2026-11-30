@@ -1,4 +1,5 @@
 """Workspace effect probing and shell-command classification for action gates."""
+
 from __future__ import annotations
 
 import json
@@ -48,9 +49,9 @@ _REDIRECTS = {">", ">>", "1>", "2>", "2>>", "&>", "|&"}
 
 _PROBE_SCRIPT = r"""
 import hashlib, json, os
-roots = list(dict.fromkeys([{extra_roots!r}, {workdir!r}]))
-skip = {{".git", "__pycache__", "node_modules", ".astraea_snapshots"}}
-out = {{}}
+roots = list(dict.fromkeys([*{extra_roots!r}, {workdir!r}]))
+skip = {".git", "__pycache__", "node_modules", ".astraea_snapshots"}
+out = {}
 count = 0
 for root in roots:
     if not os.path.isdir(root):
@@ -78,7 +79,7 @@ for root in roots:
                     digest = h.hexdigest()
                 except OSError:
                     digest = "unreadable"
-            out[path] = f"{{stat.st_size}}:{{stat.st_mtime_ns}}:{{digest}}"
+            out[path] = f"{stat.st_size}:{stat.st_mtime_ns}:{digest}"
 print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
 """
 
@@ -159,6 +160,13 @@ class WorkspaceEffectProbe:
     async def fingerprint(
         self, ctx: Any, workdir: str, extra_roots: list[str] | None = None
     ) -> dict[str, str] | None:
+        def failed(reason: str, **details: Any) -> dict[str, str] | None:
+            if self.observer is not None:
+                self.observer.audit_event(
+                    "workspace_effect.probe_failed", reason=reason, **details
+                )
+            return None
+
         roots = list(dict.fromkeys(["/tmp/astraea_work", *(extra_roots or [])]))
         script = _PROBE_SCRIPT.replace("{workdir!r}", repr(workdir)).replace(
             "{extra_roots!r}", repr(roots)
@@ -170,20 +178,23 @@ class WorkspaceEffectProbe:
                 timeout_sec=ctx.budget.clipped_timeout(35),
             )
         except Exception as exc:
-            if self.observer is not None:
-                self.observer.audit_event(
-                    "workspace_effect.probe_failed", error=f"{type(exc).__name__}: {exc}"
-                )
-            return None
+            return failed(
+                "transport_error",
+                error=f"{type(exc).__name__}: {exc}",
+            )
         if result.get("exit_code") != 0:
-            return None
+            return failed(
+                "non_zero_exit",
+                exit_code=result.get("exit_code"),
+                output_tail=str(result.get("output", ""))[-500:],
+            )
         output = str(result.get("output", "")).strip()
         if not output:
-            return None
+            return failed("empty_output")
         try:
             payload = json.loads(output.splitlines()[-1])
         except (json.JSONDecodeError, IndexError):
-            return None
+            return failed("invalid_json", output_tail=output[-500:])
         if not isinstance(payload, dict):
-            return None
+            return failed("invalid_payload", payload_type=type(payload).__name__)
         return {str(path): str(value) for path, value in payload.items()}

@@ -7,7 +7,7 @@ import pytest
 from astraea_agent.config import Settings
 from astraea_agent.mcp import MCPClient
 from astraea_agent.observability import Observer
-from astraea_agent.runtime import Budget
+from astraea_agent.runtime import Budget, WorkspaceSnapshot
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import TaskContract, TaskState
 from astraea_agent.tools import ToolContext
@@ -113,3 +113,37 @@ async def test_container_gate_normalizes_relative_deliverables() -> None:
     assert "deliverables = ['/app/submission/model.ifc']" in command
     assert "ifcopenshell.validate" in command
     assert "gate_ifc_schema" in command
+    assert "gate_ifc_schema_warning" in command
+    assert "IfcGloballyUniqueId" in command
+
+
+@pytest.mark.asyncio
+async def test_container_gate_uses_resolved_contract_alias() -> None:
+    state = _state()
+    state.contract.deliverables = ["submission/model.ifc"]
+    resolved = "/app/files/task/submission/model.ifc"
+    state.mark_delivery(resolved, status="verified", graded=True)
+    snapshot = WorkspaceSnapshot(
+        workdir="/app",
+        real_workdir="/app",
+        tree_lines=[f"{resolved}\t10", "/app/files/task/Task.md\t10"],
+    )
+    transport = FakeTransport()
+    observer = Observer()
+    context = ToolContext(
+        transport=transport,
+        state=state,
+        budget=Budget(60),
+        settings=Settings(),
+        observer=observer,
+        mcp=MCPClient(transport, observer),
+        path_policy=RemotePathPolicy("/app"),
+        exec_timeout_sec=60,
+        max_output_bytes=10000,
+    )
+
+    await ContainerDeterministicGate(observer).check(state, context, snapshot)
+
+    command = transport.requests[-1]["command"]
+    assert f"deliverables = ['{resolved}']" in command
+    assert "/app/submission/model.ifc" not in command

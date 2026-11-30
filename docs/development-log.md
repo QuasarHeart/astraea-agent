@@ -837,3 +837,49 @@ run `9f00f124b25a` 暴露出三个相互放大的通用问题：
 - 新增沙箱回归：三个世界别名共享同一文件、Exec cwd 为 `/app`、Python 源码虚拟路径可读写、stage_sandbox 只维护一份 world、官方导出使用同一映射；
 - 新增 reasoning 回归：返回与回传、不支持 provider 剥离、provider 400 后降级且不修改 archive、StepFun/DeepSeek 能力标记、Contract→Plan 端到端回传；
 - Prompt surface fixture 同步更新。全量测试与静态检查结果见本次提交记录。
+
+## 33. Baseline workspace effect 探针失效修复
+
+### 33.1 实验证据
+
+run `ee7e2d3d8508` 的 `run_command` 已成功写出 11,170 字节的 `submission/model.ifc`，`ifcopenshell` 也可解析，但 Baseline 始终记录 `no non-empty declared deliverable change`。还原 turn 11 后确认工具回执 `exit_code=0`，文件确实变化，拒绝来自 runtime 的 workspace effect 判定。
+
+### 33.2 根因
+
+`WorkspaceEffectProbe` 生成的 Python 脚本混用了字符串替换与 `.format()` 的花括号转义，并错误嵌套额外根目录列表：
+
+1. `extra_roots` 被作为单个列表元素放入 `dict.fromkeys()`，触发 `TypeError: unhashable type: 'list'`；
+2. `skip` 与 `out` 使用 `{{...}}`，生成非法集合/字典；
+3. 指纹 f-string 使用 `{{...}}`，即使脚本执行也只会输出字面量占位符。
+
+探针因此以非零退出码结束，`fingerprint()` 返回 `None`，Baseline 得到空变化列表。原有 Baseline 测试 mock 了 `fingerprint()`，没有执行真实探针脚本，因此未覆盖该缺陷。
+
+### 33.3 修复与验证
+
+- 修正根目录展开、集合/字典字面量和指纹 f-string，探针现在输出真实的 `size:mtime_ns:sha256`；
+- 探针失败统一记录 `workspace_effect.probe_failed`，区分 transport error、非零退出、空输出、非法 JSON 和非法 payload，不再静默返回空差分；
+- 新增真实子进程回归测试，覆盖 workdir、额外根目录、未变辅助文件和非空交付物变化；
+- 在当前 run 的沙箱上直接复测，探针可返回 9 个文件指纹，并正确包含 `model.ifc`。
+
+## 34. 官方 1.0 工件 run 的评分链与验证闭环修复
+
+### 34.1 实验证据
+
+run `39993de4b58a` 在 UI 中显示 Agent completed、grader failed。审计确认最终 `model.ifc` 已由官方 verifier 实际评分 `1.0`；UI 失败发生在 evaluator 启动前：grader 日志被写进 `--out` 目录，导致官方 runner 以 “--out is not an empty folder” 退出。
+
+同一 run 还暴露三个 Agent 侧问题：6 小时软预算耗尽后跳过 Verify/Repair；Package gate 把已解析的 `/app/files/<task>/submission/model.ifc` 与未解析契约路径 `/app/submission/model.ifc` 同时检查，产生假 missing；通用 IFC GUID schema error 阻断了官方实际可评分工件。
+
+### 34.2 P0/P1 修复
+
+- harness-ui grader 日志改写 staging 根目录 `grader.log`，评分结束后镜像到 `grading/official/grader.log`，不再提前创建或污染 evaluator `--out`；
+- evaluator 非零退出且缺少 results 时，错误信息直接包含退出码与原始 log tail，不再只报 “results.json 不存在”；
+- `AgentRunner` 新增 `outcome`，区分 completed、blocked、budget_exceeded、cancelled、error；harness-ui 按真实终态回传 API/SSE，不再把预算耗尽或 Package blocker 报成 completed；
+- `ContainerDeterministicGate` 接收 Bootstrap snapshot，相对契约路径先匹配已解析 graded delivery 候选，命中后不再重复检查未解析路径；
+- IFC `IfcGloballyUniqueId` / GUID 格式问题降级为 warning，其它 IFC schema error 仍为 error；
+- Verify/Repair/Package 可启用 `Budget` 硬预算 reserve；Execute 仍只使用软预算，避免把收尾验证时间全部耗尽。
+
+### 34.3 P2 与验证
+
+- 按用户要求仅将单轮工具调用生成/执行上限从 20 降为 10：`max_stream_tool_calls=10`、`MAX_TOOL_CALLS_PER_TURN=10`；并行工具开关和六路读并发保持不变；
+- 新增回归：evaluator 启动前 `--out` 不存在、非零退出暴露 log、Agent 非成功终态映射、resolved contract alias 不产生假 missing、GUID warning、reserve budget、10 调用熔断与执行上限；
+- 配置、工具系统、运行时流程、验证修复文档与 harness-ui README 同步更新。

@@ -91,7 +91,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - Baseline 阶段时间门禁默认关闭（`baseline_deadline_enabled=false`）：不设置首次行动、首次恢复或首次工件 deadline，也不会用这些 deadline 压缩当前模型请求。`execute_baseline_timeout_sec`、`first_action_timeout_sec`、`first_action_recovery_sec`、`first_artifact_timeout_sec` 仅作为可选配置保留。
 - 关闭阶段门禁后，模型仍受任务总预算、`model_call_timeout_sec`、stream idle、reasoning 时间/字符上限、最大模型/工具轮次和无进展检测约束；Baseline 不再因 1200/600/1800 秒阶段上限主动打断思考。
-- 每轮只执行前 20 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。模型请求默认允许并行工具调用，读操作由 `max_read_concurrency=6` 限制为最多 6 路同时执行；流式生成超过 `max_stream_tool_calls=20` 时提前取消，但保留前 20 个完整调用执行，避免“停止批量生成”变成“整轮无法行动”。
+- 每轮只执行前 10 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出的用失败回执补齐，保证每次 `assistant(tool_calls)` 都能配平 `tool` 消息。模型请求默认允许并行工具调用，读操作由 `max_read_concurrency=6` 限制为最多 6 路同时执行；流式生成超过 `max_stream_tool_calls=10` 时提前取消，但保留前 10 个完整调用执行，避免“停止批量生成”变成“整轮无法行动”。
 - 工具结果完整追加到 `state.archive`，不再做 12,000 字符 head/tail 截断；视觉块延迟到整批工具消息之后，避免破坏严格 provider 的连续性。对于声明支持 reasoning passback 的 provider，assistant 工具调用消息同时保留 `reasoning_content` 并在下一轮回传，避免模型重新推导已有结论；不支持的 provider 只剥离请求字段，不修改权威 archive。每个主执行工具轮次完成后保存 durable checkpoint。
 - `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 是有界恢复：注入 runtime notice，要求下一轮立即调用一个有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。
@@ -108,9 +108,10 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 
 ## 6. Verify / Repair 闭环
 
-主执行结束后，运行时检查剩余软预算：
+主执行结束后，运行时检查剩余硬预算：
 
-- 若剩余时间 `> 30s` 且 `verification_enabled=true`：进入独立验证；
+- `Budget` 已为收尾预留 5%–600 秒的硬预算 reserve；Execute 只使用软预算，避免把验证和修复时间全部耗尽；
+- 若剩余硬预算 `> 30s` 且 `verification_enabled=true`：启用 reserve，进入独立验证；Verify/Repair/Package 可使用该预留时间；
 - 否则跳过模型验证，只记一条“预算不足，跳过独立验证”到 `verifier_summary`。
 
 验证闭环：

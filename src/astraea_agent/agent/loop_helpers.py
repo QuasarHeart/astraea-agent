@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from ..tools.executor import ToolExecutor
     from ..tools.registry import ToolContext, ToolRegistry
 
-MAX_TOOL_CALLS_PER_TURN = 20
+MAX_TOOL_CALLS_PER_TURN = 10
 
 
 def _archive_tool_content(content: str) -> str:

@@ -44,6 +44,10 @@ class Budget:
         if self.soft_remaining_sec is not None and self.soft_remaining_sec <= 0:
             raise BudgetExceeded("Task soft deadline reached")
 
+    def use_reserved_budget(self) -> None:
+        """Allow Verify/Repair/Package to consume the hard-deadline reserve."""
+        self._soft_deadline = None
+
     def clipped_timeout(self, requested: float, reserve: float = 2.0) -> float:
         remaining = self.remaining_sec
         if remaining is None:

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..deliverables import delivery_spec_parts
+from ..deliverables import delivery_path_candidates, delivery_spec_parts
 from ..parsing.units import unit_spec
 from ..state import TaskState
 
@@ -279,7 +279,13 @@ for path in deliverables:
                     for statement in validation_logger.statements:
                         if statement.get("level") == "error":
                             message = str(statement.get("message", "IFC schema error"))[:500]
-                            err("gate_ifc_schema", message, path)
+                            if (
+                                "IfcGloballyUniqueId" in message
+                                or "Guid first character" in message
+                            ):
+                                warn("gate_ifc_schema_warning", message, path)
+                            else:
+                                err("gate_ifc_schema", message, path)
                 except ImportError:
                     pass
                 except Exception as e:
@@ -401,16 +407,30 @@ class ContainerDeterministicGate:
     def __init__(self, observer: Any | None = None) -> None:
         self.observer = observer
 
-    async def check(self, state: TaskState, ctx: ToolContext) -> list[ValidationIssue]:
-        paths: set[str] = set()
+    async def check(
+        self,
+        state: TaskState,
+        ctx: ToolContext,
+        snapshot: Any | None = None,
+    ) -> list[ValidationIssue]:
+        resolved_paths: set[str] = set()
         for item in state.graded_deliveries():
             try:
-                paths.add(ctx.path_policy.normalize(item.path))
+                resolved_paths.add(ctx.path_policy.normalize(item.path))
             except ValueError:
                 continue
+        paths = set(resolved_paths)
         for raw in state.contract.deliverables:
             path, _ = delivery_spec_parts(raw)
             if not path:
+                continue
+            candidates = delivery_path_candidates(
+                path,
+                workdir=state.workdir,
+                snapshot=snapshot,
+                normalize=ctx.path_policy.normalize,
+            )
+            if any(candidate in resolved_paths for candidate in candidates):
                 continue
             try:
                 paths.add(ctx.path_policy.normalize(path))

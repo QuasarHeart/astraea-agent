@@ -181,6 +181,7 @@ class AgentRunner:
         )
         self.model_calls = 0
         self.tool_calls = 0
+        self.outcome = "running"
         self.brief_store: TaskBriefStore | None = None
         self.last_issues: list[ValidationIssue] = []
         self.model_needs_repair = False
@@ -1010,7 +1011,7 @@ class AgentRunner:
         await self._transition(Phase.VERIFY)
         await self._snapshots.backup(self.state, self.tool_context)
         self.last_issues = DeterministicVerifier().run(self.state)
-        container_issues = await self._gate.check(self.state, self.tool_context)
+        container_issues = await self._gate.check(self.state, self.tool_context, self.snapshot)
         self.last_issues = [*self.last_issues, *container_issues]
         self.observer.audit_event(
             "verification.deterministic",
@@ -1128,7 +1129,7 @@ class AgentRunner:
             validate_resolved(resolved_path, metadata)
 
         state_issues = DeterministicVerifier().run(self.state, final=True)
-        container_issues = await self._gate.check(self.state, self.tool_context)
+        container_issues = await self._gate.check(self.state, self.tool_context, self.snapshot)
         self.last_issues = [*state_issues, *container_issues]
         for issue in self.last_issues:
             if issue.severity == "error" and not issue.code.startswith("constraint_"):
@@ -1234,9 +1235,10 @@ class AgentRunner:
 
             await self._transition(Phase.EXECUTE)
             execution_summary = await self._execute_loop()
-            remaining = self.budget.soft_remaining_sec
+            remaining = self.budget.remaining_sec
             can_verify = remaining is None or remaining > 30
             if self.settings.verification_enabled and can_verify:
+                self.budget.use_reserved_budget()
                 await self._verify()
                 for _ in range(self.settings.max_repair_rounds):
                     if not self._needs_repair():
@@ -1272,16 +1274,19 @@ class AgentRunner:
                 self.observer.audit_event(
                     "task.package_blocked", blockers=package_blockers
                 )
+                self.outcome = "blocked"
                 return summary
             await self._transition(Phase.FINALIZE)
             summary = self._final_summary(execution_summary)
             self.state.final_summary = summary
             self.observer.audit_event("task.final_summary", summary=summary)
             await self._transition(Phase.DONE)
+            self.outcome = "completed"
             return summary
         except TaskCancelled:
             self.observer.audit_event("task.cancelled", reason=self.transport.cancel_reason)
             await self._transition(Phase.CANCELLED)
+            self.outcome = "cancelled"
             return self._fallback_summary("Cancelled by evaluator")
         except BudgetExceeded as exc:
             self.observer.audit_event("task.budget_exceeded", error=str(exc))
@@ -1296,6 +1301,7 @@ class AgentRunner:
                     await self._package()
                 except Exception:
                     pass
+            self.outcome = "budget_exceeded"
             return self._fallback_summary("Time or call budget exhausted")
         except Exception as exc:
             self.observer.audit_event(
@@ -1309,6 +1315,7 @@ class AgentRunner:
                     await self._package()
                 except Exception:
                     pass
+            self.outcome = "error"
             return self._fallback_summary(f"Host error {type(exc).__name__}")
         finally:
             if self.brief_store is not None:

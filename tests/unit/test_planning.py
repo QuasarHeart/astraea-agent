@@ -200,7 +200,7 @@ async def test_planning_defers_state_update_until_after_inspection_results() -> 
 async def test_planning_executes_salvaged_prefix_after_stream_cap() -> None:
     transport = FakeTransport()
     observer = Observer()
-    settings = Settings(max_stream_tool_calls=20)
+    settings = Settings(max_stream_tool_calls=10)
     state = TaskState(
         session="s-stream-cap",
         workdir="/app",
@@ -209,7 +209,7 @@ async def test_planning_executes_salvaged_prefix_after_stream_cap() -> None:
     )
     read_calls = [
         ToolCall(id=f"read-{index}", name="read_file", arguments={"path": "/app/input.txt"})
-        for index in range(21)
+        for index in range(11)
     ]
     client = ScriptedModelClient(
         [
@@ -259,7 +259,7 @@ async def test_planning_executes_salvaged_prefix_after_stream_cap() -> None:
     assert sum(
         event.name == "tool.started" and event.data.get("tool") == "read_file"
         for event in observer.events()
-    ) == 20
+    ) == 10
     assert state.contract.deliverables == ["report.md"]
 
 

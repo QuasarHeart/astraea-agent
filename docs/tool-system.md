@@ -45,6 +45,7 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 - `read_file` 默认使用 PLE 协议允许的最大 10 MB；本地 transport 与 Agent 使用同一上限，不再用 4 MB、12k/50k/200k、400k 归档文本或 500 个归档条目等内部阈值截断。只有任务声明的 `max_bytes` / `max_lines` 或 evaluator 的协议上限能形成分页边界。
 - **没有 provider-hosted code execution**：`run_python` 和 `solve_constraints` 都通过 PLE `write_file` + `exec` 在任务容器执行，不使用模型供应商的托管代码工具。
 - `run_python` 的临时脚本固定在 `/tmp/astraea_compute/`；该目录本身不算 Baseline 工件，脚本必须额外产生至少一个非空契约交付物变化才能打开 Baseline。probe 文件、辅助脚本和临时输出不能替代正式交付物。
+- `run_command` / `run_python` 的 Baseline 差分由真实 workspace effect 探针完成：扫描 workdir 与额外可写根目录，记录 `size:mtime_ns:sha256`，只接受非空且命中显式契约路径的变化。探针脚本有真实子进程回归测试；执行失败会记录 `workspace_effect.probe_failed`，不会把探针故障伪装成“确实没有文件变化”。
 - `run_python` 返回最后一个单行 JSON 作为 `result`，原始输出保留在 `compute.execution` 审计事件；模型上下文只接收紧凑回执。
 - `solve_constraints` 不伪造分数：任务容器缺少求解器时返回 `status=unavailable` 和所需模块；候选、证据与 Pareto ID 只追加，不删除历史候选。
 - 幂等重放只覆盖非 append 的 `write_file` 覆盖写。相同 tool name + canonical arguments 的连续重复调用返回 `idempotent_replay=true`，不再次产生远端写副作用；append、`run_command`、`run_python`、`solve_constraints`、状态更新、MCP 写操作和任何穿插的 mutation 都会清掉旧回执，不能把通用命令误当作幂等操作。
@@ -265,4 +266,4 @@ mcp_search → mcp_describe → 暂存 pending → 下一轮注册为 mcp__...
 
 - 工具结果统一带 `[tool failed]` 前缀（失败时）和 `[tool_metadata]` 段（成功时）。
 - 视觉块（`view_image`）先从 tool 消息里抽出来，等整批工具消息写完再以独立 user 消息追加。这样 `assistant(tool_calls) -> tool*` 的配对保持连续，严格 provider 不会抱怨。
-- 每个 assistant 轮次最多执行 20 个工具调用；被跳过的用失败回执补齐，保证不会出现“有 call 没 result”的断裂历史。请求默认允许并行工具调用，读操作最多 6 路同时执行；流式生成超过 20 个不同 tool-call index 时提前停止接收，但保留前 20 个完整调用执行，避免 provider 继续生成无法执行的大批次。
+- 每个 assistant 轮次最多执行 10 个工具调用；被跳过的用失败回执补齐，保证不会出现“有 call 没 result”的断裂历史。请求默认允许并行工具调用，读操作最多 6 路同时执行；流式生成超过 10 个不同 tool-call index 时提前停止接收，但保留前 10 个完整调用执行，避免 provider 继续生成无法执行的大批次。
