@@ -48,6 +48,7 @@
 | `max_stream_tool_calls` | 10 | 单个模型响应在流式生成阶段允许的最大工具调用数；超出即取消流，保留前 10 个完整调用执行 |
 | `parallel_tool_calls` | true | 发送给 OpenAI-compatible 接口的并行工具调用开关；默认允许，读操作仍由 `max_read_concurrency=6` 限制同时并发数；provider 不支持时自动省略该参数 |
 | `max_repair_rounds` | 2 | repair 轮次上限 |
+| `max_optimize_turns` | 3 | 单次 Execute/Repair 循环进入 Optimize 后允许的最大模型轮次；达到后直接收尾，0 表示跳过 Optimize |
 | `max_no_progress_turns` | 12 | 有效 TaskState 无进展检测阈值 |
 | `max_consecutive_output_recoveries` | 3 | 连续 reasoning/length 恢复上限 |
 | `max_transport_timeouts` | 2 | Planning/Execute/Verify 连续传输超时上限；达到后强制行动或兜底 |

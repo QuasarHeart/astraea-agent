@@ -72,6 +72,10 @@ _LENGTH_NOTICE = (
     "via run_python or run_command, or (2) write/edit files incrementally with "
     "write_file/edit_file."
 )
+_FOCUSED_RECOVERY_NOTICE = (
+    "[Focused recovery] The previous two turns hit the output limit without a tool call. "
+    "Do not repeat broad analysis. Use the current task state and emit one useful tool call now."
+)
 _REASONING_NOTICE = (
     "[Runtime Notice] Your previous turn spent too long on hidden reasoning. Keep the "
     "configured reasoning intensity unchanged, stop deliberating, and emit the next useful "
@@ -491,6 +495,9 @@ class AgentRunner:
         self._output_recoveries = 0
         transport_timeouts = 0
         no_progress_turns = 0
+        optimize_turns = 0
+        zero_tool_length_turns = 0
+        focused_recovery_pending = False
         last_snapshot: str | None = None
         execute_started_at = asyncio.get_running_loop().time()
         baseline_deadlines_enabled = self.settings.baseline_deadline_enabled
@@ -634,10 +641,39 @@ class AgentRunner:
                     if tool.get("function", {}).get("name") in _BASELINE_ACTION_TOOLS
                 ]
                 request_prompt = f"{prompt}\n\n{_BASELINE_ACTION_NOTICE}"
+            if execute_mode == "optimize":
+                if optimize_turns >= self.settings.max_optimize_turns:
+                    self.observer.audit_event(
+                        "execute.optimize_budget_reached",
+                        turns=optimize_turns,
+                        max_turns=self.settings.max_optimize_turns,
+                    )
+                    return last_text or (
+                        "Optimize turn budget reached; stop and organize existing results"
+                    )
+                optimize_turns += 1
             try:
-                messages = self.context_builder.build(
-                    self.state, self.budget, request_prompt, tools=tools
-                )
+                if focused_recovery_pending:
+                    messages = [
+                        {
+                            "role": "system",
+                            "content": self.context_builder.system_prompt(tools),
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                f"{_FOCUSED_RECOVERY_NOTICE}\n\n"
+                                f"Current phase instruction:\n{request_prompt}\n\n"
+                                f"Original task:\n{self.state.instruction}\n\n"
+                                f"Current task state:\n{self.state.prompt_summary()}"
+                            ),
+                        },
+                    ]
+                    focused_recovery_pending = False
+                else:
+                    messages = self.context_builder.build(
+                        self.state, self.budget, request_prompt, tools=tools
+                    )
             except ContextBudgetExceeded as exc:
                 self.observer.audit_event(
                     "context.budget_exceeded",
@@ -678,6 +714,19 @@ class AgentRunner:
             self.model_calls += 1
             self.context_builder.note_usage(turn.usage.input_tokens)
             await self._report_usage(turn)
+            zero_tool_length = (
+                turn.finish_reason in {"length", "max_tokens"} and not turn.tool_calls
+            )
+            if zero_tool_length:
+                zero_tool_length_turns += 1
+            else:
+                zero_tool_length_turns = 0
+            if zero_tool_length_turns >= 2:
+                focused_recovery_pending = True
+                zero_tool_length_turns = 0
+                self.observer.audit_event(
+                    "execute.focused_recovery_scheduled", turn=self.model_calls
+                )
             if turn.finish_reason in {"length", "max_tokens"}:
                 # Do not persist potentially unpaired tool calls from a truncated
                 # assistant response. Preserve any complete visible text only.

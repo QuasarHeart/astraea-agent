@@ -94,6 +94,7 @@ def test_default_reasoning_caps() -> None:
     assert settings.max_output_tokens == 393_216
     assert settings.max_stream_tool_calls == 10
     assert MAX_TOOL_CALLS_PER_TURN == 10
+    assert settings.max_optimize_turns == 3
     assert settings.max_transport_timeouts == 2
     assert settings.planning_phase_timeout_sec == 1800
     assert settings.planning_read_rounds_before_force == 2

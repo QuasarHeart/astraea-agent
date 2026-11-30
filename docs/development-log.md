@@ -883,3 +883,22 @@ run `39993de4b58a` 在 UI 中显示 Agent completed、grader failed。审计确�
 - 按用户要求仅将单轮工具调用生成/执行上限从 20 降为 10：`max_stream_tool_calls=10`、`MAX_TOOL_CALLS_PER_TURN=10`；并行工具开关和六路读并发保持不变；
 - 新增回归：evaluator 启动前 `--out` 不存在、非零退出暴露 log、Agent 非成功终态映射、resolved contract alias 不产生假 missing、GUID warning、reserve budget、10 调用熔断与执行上限；
 - 配置、工具系统、运行时流程、验证修复文档与 harness-ui README 同步更新。
+
+## 35. 最小执行成本治理：Optimize 轮数闸门与聚焦恢复
+
+### 35.1 实验证据
+
+run `39993de4b58a` 在 Feasibility 已完成并最终官方评分 1.0 后，仍执行 40 分 49 秒 Optimize；另有 4 个零工具 `length` 轮次合计 83 分钟。run `d1bf256cee6e` 又在 Repair/Baseline 长时间 reasoning，运行约 113 分钟后由用户要求停止，日志与沙箱保留。
+
+### 35.2 最小改动
+
+- Execute prompt 将“是否继续优化”交给 runtime：只有 runtime optimization budget 仍存在时才继续，否则在首个可行解停止；
+- 新增 `max_optimize_turns=3`，每个 Execute/Repair 循环进入 Optimize 后最多 3 个模型轮次，达到后记录 `execute.optimize_budget_reached` 并收尾；
+- 连续两轮 `length` / `max_tokens` 且零工具调用时，下一次请求使用仅含阶段指令、原始任务和 TaskState 摘要的 compact focused recovery；完整 archive 不删除、不改写；
+- 不新增统一 action 时间/输出硬上限，不引入模型路由，也不改评分分类逻辑。
+
+### 35.3 验证
+
+- 新增 Optimize 三轮后停止的回归；
+- 新增两次零工具 length 后第三次请求为 compact 两消息结构的回归；
+- Prompt surface fixture、配置文档、运行时流程和开发日志同步更新。

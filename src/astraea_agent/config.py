@@ -25,6 +25,7 @@ class Settings:
     max_stream_tool_calls: int = 10
     parallel_tool_calls: bool = True
     max_repair_rounds: int = 2
+    max_optimize_turns: int = 3
     max_no_progress_turns: int = 12
     max_consecutive_output_recoveries: int = 3
     max_transport_timeouts: int = 2
@@ -118,6 +119,8 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("max_consecutive_output_recoveries must be at least 1")
     if merged["max_transport_timeouts"] < 1:
         raise ValueError("max_transport_timeouts must be at least 1")
+    if merged["max_optimize_turns"] < 0:
+        raise ValueError("max_optimize_turns must be non-negative")
     if merged["max_stream_tool_calls"] < 1:
         raise ValueError("max_stream_tool_calls must be positive")
     if merged["planning_phase_timeout_sec"] < 1:

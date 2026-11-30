@@ -698,6 +698,102 @@ async def test_has_changed_artifact_ignores_non_contract_files() -> None:
 
 
 @pytest.mark.asyncio
+async def test_execute_stops_after_optimize_turn_budget() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(
+        max_model_calls=10,
+        max_optimize_turns=3,
+        checkpoint_enabled=False,
+    )
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id=f"read-{index}",
+                        name="read_file",
+                        arguments={"path": "/app/input.txt"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            )
+            for index in range(4)
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-optimize-budget",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.txt"]
+    runner.state.mark_delivery(
+        "/app/report.txt", status="written", size=5, sha256="changed", graded=True
+    )
+
+    summary = await runner._execute_loop()
+
+    assert len(client.calls) == 3
+    assert "Optimize turn budget reached" in summary
+
+
+@pytest.mark.asyncio
+async def test_execute_uses_compact_request_after_two_zero_tool_length_turns() -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(
+        max_model_calls=5,
+        max_optimize_turns=3,
+        max_consecutive_output_recoveries=5,
+        checkpoint_enabled=False,
+    )
+    observer = Observer()
+    client = ScriptedModelClient(
+        [
+            ModelTurn(finish_reason="length"),
+            ModelTurn(finish_reason="length"),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="read-after-recovery",
+                        name="read_file",
+                        arguments={"path": "/app/input.txt"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-focused-recovery",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.txt"]
+    runner.state.mark_delivery(
+        "/app/report.txt", status="written", size=5, sha256="changed", graded=True
+    )
+
+    await runner._execute_loop()
+
+    assert len(client.calls) == 3
+    assert len(client.calls[0]["messages"]) > 2
+    assert len(client.calls[2]["messages"]) == 2
+    assert "Focused recovery" in client.calls[2]["messages"][1]["content"]
+
+
+@pytest.mark.asyncio
 async def test_repair_loop_uses_repair_reasoning_effort() -> None:
     from astraea_agent.agent.loop import AgentRunner
 
