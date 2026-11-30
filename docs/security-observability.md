@@ -54,7 +54,7 @@
 `Observer` 是 metadata-first 的事件总线：
 
 - 运行时事件（phase 变化、tool 开始/完成、verification、package、task lifecycle）经 `emit()` 记录；
-- 可靠性事件包括 `tool.read_cache_hit`、`tool.idempotent_replay`、`model.reasoning_cap`、`model.transport_timeout`、`model.stream_idle_timeout`、`model.call_timeout`、`execute.mode_changed`、`execute.baseline_action_required`、`execute.baseline_action_rejected`、`execute.baseline_created`、`execute.baseline_timeout`、`execute.first_artifact_timeout`、`workspace_effect.probe_failed`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`task.checkpoint_saved`、`task.checkpoint_failed`、`task.checkpoint_close_failed`、`package.preflight_failed`、`task.package_blocked`、`execute.feasibility_completed`、`execute.solver_stop_blocked`、`constraint.verifier_updated`、`constraint.ledger_updated`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repair_failed` 和 `skill_review.*`；
+- 可靠性事件包括 `tool.read_cache_hit`、`tool.idempotent_replay`、`model.reasoning_cap`、`model.transport_timeout`、`model.stream_idle_timeout`、`model.call_timeout`、`execute.mode_changed`、`execute.baseline_action_required`、`execute.baseline_action_rejected`、`execute.baseline_created`、`execute.baseline_timeout`、`execute.first_artifact_timeout`、`workspace_effect.probe_failed`、`execute.reasoning_cap_recovery`、`execute.transport_timeout`、`planning.read_round_without_state`、`planning.transport_timeout`、`planning.phase_timeout`、`planning.state_written`、`planning.output_recovery_limit`、`task_state.updated`、`task.checkpoint_saved`、`task.checkpoint_failed`、`task.checkpoint_close_failed`、`package.preflight_failed`、`task.package_blocked`、`execute.feasibility_completed`、`execute.feasibility_evidence_blocked`、`execute.solver_stop_blocked`、`constraint.verifier_updated`、`constraint.ledger_updated`、`model.strict_fallback`、`model.response_format_fallback`、`verification.transport_timeout`、`verification.verdict_repair_failed`、`run.metadata` 和 `skill_review.*`；
 - `Observer` 容量上限 50,000 事件；
 - sink 抛错会被吞掉，绝不影响 Agent 主循环。
 
@@ -89,20 +89,24 @@ SQLite checkpoint 保存完整 `TaskState`（含 archive、evidence 和 delivery
 
 ### 5.5 本地 harness-ui 边界
 
-`harness-ui` 使用复制后的任务世界和宿主 Python 环境，不用硬链接，并过滤沙箱子进程中的凭据类环境变量。它仍运行在宿主用户权限下，不是安全隔离边界。
+`harness-ui` 使用复制后的任务世界和宿主 Python 环境，不用硬链接，并过滤沙箱子进程中的凭据类环境变量（包括模型 endpoint 与常见 provider 前缀）。它仍运行在宿主用户权限下，不是安全隔离边界。
 
-`LocalSandboxTransport` 当前只保证：
+`LocalSandboxTransport` 当前保证：
 
-- `read_file` / `write_file` 的虚拟根映射；
-- shell 命令字符串中出现的虚拟根替换；
-- 输出中的宿主路径回显为虚拟路径。
+- `read_file` / `write_file` 的虚拟根映射，并拒绝解析后逃逸 sandbox 的符号链接；
+- shell 命令字符串中的虚拟根替换；
+- Python 脚本源码、stdin/heredoc、导入模块、`python -c` / `python -m` 和通过 `sys.executable` 启动的嵌套子进程统一翻译虚拟路径；
+- Exec 默认 cwd 为 `/app`，输出中的宿主路径回显为虚拟路径；
+- 命令超时按进程组终止，避免子进程在超时后继续写文件；
+- API Key、Token、模型 endpoint 等敏感环境变量不进入沙箱子进程。
 
 它**不保证**：
 
-- `run_python` 脚本内部的 `/app`、`/workspace` 等路径映射；
-- 子进程 cwd 等于 PLE `workdir`；
+- 宿主权限级的安全隔离；
 - 宿主 Python 包集合等于官方 task 镜像；
 - MCP 服务与官方容器一致。
+
+每个 harness-ui run 还会写入 `runs/<run_id>/run.json` 并发出 `run.metadata` 审计事件，记录 Agent/harness commit、Agent 版本、`config/default.toml` SHA-256、Python 版本、模型与关键预算配置；不包含 API Key 或 Base URL。这样可确认某轮实际加载的代码/配置版本，避免把已提交但未加载的修复误认为已生效。
 
 因此 UI 本地模式只用于流程调试。路径、cwd、依赖和 MCP 的正确性验证必须使用官方 PLE task 容器。
 

@@ -524,12 +524,16 @@ class TaskState:
     ) -> DeliveryItem:
         for evidence_item in self.evidence.values():
             if evidence_item.kind == "file" and evidence_item.source == path:
-                if not sha256 or evidence_item.sha256 != sha256:
+                if evidence_item.sha256 and sha256 and evidence_item.sha256 != sha256:
                     evidence_item.metadata.pop("excerpt", None)
                     evidence_item.metadata["excerpt_complete"] = False
                     evidence_item.metadata["stale_after_write"] = True
-                    if sha256:
-                        evidence_item.sha256 = sha256
+                    evidence_item.sha256 = sha256
+                elif sha256 and not evidence_item.sha256:
+                    # Model-created file evidence often has no content hash. Bind
+                    # it to the first authoritative fingerprint instead of marking
+                    # it stale immediately; later hash changes still invalidate it.
+                    evidence_item.sha256 = sha256
         item = DeliveryItem(
             path=path,
             status=status,

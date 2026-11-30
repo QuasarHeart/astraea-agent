@@ -15,7 +15,7 @@ from ..parsing import ArtifactParsingService
 from ..parsing.text import decode_text
 from ..security import CommandPolicy
 from ..structured import StructuredOutputError
-from .registry import CachedRead, ToolContext
+from .registry import CachedRead, ToolContext, ToolExecutionError
 
 _CHUNK_BYTES = 8 * 1024 * 1024
 _PARSING = ArtifactParsingService()
@@ -796,16 +796,21 @@ async def run_command(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict
     output = str(result.get("output", ""))
     if result.get("truncated"):
         output += "\n...[command output truncated by evaluator]"
-    # Non-zero exits are normal engineering feedback, not host failures.
     exit_code = result.get("exit_code")
-    if exit_code != 0 or result.get("timed_out"):
-        header = f"[command exit_code={exit_code} timed_out={result.get('timed_out', False)}]\n"
-        output = header + output
-    return output, {
+    timed_out = bool(result.get("timed_out"))
+    metadata = {
         "exit_code": exit_code,
-        "timed_out": result.get("timed_out", False),
-        "truncated": result.get("truncated", False),
+        "timed_out": timed_out,
+        "truncated": bool(result.get("truncated")),
     }
+    if exit_code != 0 or timed_out or result.get("ok") is False:
+        header = f"[command exit_code={exit_code} timed_out={timed_out}]\n"
+        raise ToolExecutionError(
+            header + output,
+            metadata=metadata,
+            error_name="COMMAND_FAILED",
+        )
+    return output, metadata
 
 
 def _state_update_from_operations(update: dict[str, Any]) -> dict[str, Any]:
@@ -1102,8 +1107,16 @@ _STATE_OPERATION_FIELDS: dict[str, dict[str, Any]] = {
     "id": {"type": "string"},
     "statement": {"type": "string", "minLength": 1},
     "source": {"type": "string"},
+    "revision": {"type": "string"},
+    "supersedes": {"type": "string"},
     "acceptance": {"type": "string"},
+    "acceptance_test": {"type": "string"},
     "hard": {"type": "boolean"},
+    "hard_constraint": {"type": "boolean"},
+    "confidence": {
+        "type": "string",
+        "enum": ["explicit", "inferred", "unknown"],
+    },
     "status": {"type": "string"},
     "evidence_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
     "note": {"type": "string"},
@@ -1111,8 +1124,14 @@ _STATE_OPERATION_FIELDS: dict[str, dict[str, Any]] = {
     "verification": {"type": "string"},
     "text": {"type": "string", "minLength": 1},
     "summary": {"type": "string"},
+    "kind": {
+        "type": "string",
+        "enum": ["instruction", "file", "derived", "model_assertion"],
+    },
     "code": {"type": "string"},
+    "edition": {"type": "string"},
     "clause": {"type": "string"},
+    "applicability": {"type": "string"},
     "formula": {"type": "string"},
     "value": {"type": "number"},
     "unit": {"type": "string"},
@@ -1122,9 +1141,14 @@ _STATE_OPERATION_FIELDS: dict[str, dict[str, Any]] = {
         "minItems": 7,
         "maxItems": 7,
     },
+    "source_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+    "symbol": {"type": "string"},
     "trigger": {"type": "string"},
+    "failure": {"type": "string"},
+    "root_cause": {"type": "string"},
     "fix": {"type": "string", "minLength": 1},
     "validation": {"type": "string"},
+    "scope": {"type": "string"},
     "path": {"type": "string"},
 }
 

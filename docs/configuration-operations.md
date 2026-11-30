@@ -61,7 +61,7 @@
 | `first_artifact_timeout_sec` | 1800 | 可选首次工件 deadline；默认不生效 |
 | `checkpoint_enabled` | true | 保存 SQLite TaskState checkpoint |
 | `idempotency_enabled` | true | 非 append `write_file` 的连续重复回执重放 |
-| `solver_loop_enabled` | true | Baseline 后进入 Feasibility，hard constraints 解决后才 Optimize |
+| `solver_loop_enabled` | true | Baseline 后进入 Feasibility；hard constraints、非陈旧 evidence、交付物复核和确定性门禁通过后才 Optimize；无 soft objectives 时直接 Verify |
 | `max_state_payload_chars` | 20000 | 单次 `update_task_state` JSON 字符上限 |
 | `model_call_timeout_sec` | 2700 | 模型调用总超时；为 30 分钟 reasoning 预留输出和工具调用余量 |
 | `stream_idle_timeout_sec` | 300 | 流 idle 超时 |
@@ -163,7 +163,7 @@ uv run python eval/run.py ../astraea-agent \
 - `scripts/audit_view.py`：浏览审计日志；
 - `../astraea-harness-ui/README.md`：三栏 UI 和本地沙箱说明。
 
-harness-ui 的 `LocalSandboxTransport` 只用于快速调试：文件 API 会映射虚拟路径，但 shell/Python 仍在宿主执行，且不设置官方 cwd。凡涉及 `/app`、`/filesystem`、任务依赖或 MCP 的结论，都必须用官方 Docker 评测复核。
+harness-ui 的 `LocalSandboxTransport` 只用于快速调试：文件 API、shell、Python 脚本/stdin/导入模块/`-c`/`-m` 和嵌套子进程都会映射虚拟路径，Exec cwd 为 `/app`，超时按进程组终止；但它仍以宿主权限运行，宿主 Python 包、MCP 和完整隔离语义不等同于官方环境。凡涉及依赖、MCP 或隔离正确性的结论，都必须用官方 Docker 评测复核。
 
 ## 6. 变更节奏建议
 

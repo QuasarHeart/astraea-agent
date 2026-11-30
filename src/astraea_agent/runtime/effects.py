@@ -48,7 +48,7 @@ _MUTATING_COMMANDS = {
 _REDIRECTS = {">", ">>", "1>", "2>", "2>>", "&>", "|&"}
 
 _PROBE_SCRIPT = r"""
-import hashlib, json, os
+import hashlib, json, os, stat
 roots = list(dict.fromkeys([*{extra_roots!r}, {workdir!r}]))
 skip = {".git", "__pycache__", "node_modules", ".astraea_snapshots"}
 out = {}
@@ -63,14 +63,14 @@ for root in roots:
                 break
             path = os.path.join(current, name)
             try:
-                stat = os.stat(path)
-                if not os.path.isfile(path):
+                stat_result = os.lstat(path)
+                if not stat.S_ISREG(stat_result.st_mode):
                     continue
             except OSError:
                 continue
             count += 1
             digest = ""
-            if stat.st_size <= 20 * 1024 * 1024:
+            if stat_result.st_size <= 20 * 1024 * 1024:
                 try:
                     h = hashlib.sha256()
                     with open(path, "rb") as handle:
@@ -79,7 +79,7 @@ for root in roots:
                     digest = h.hexdigest()
                 except OSError:
                     digest = "unreadable"
-            out[path] = f"{stat.st_size}:{stat.st_mtime_ns}:{digest}"
+            out[path] = f"{stat_result.st_size}:{stat_result.st_mtime_ns}:{digest}"
 print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
 """
 

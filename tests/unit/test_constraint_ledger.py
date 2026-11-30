@@ -55,6 +55,39 @@ def test_requirement_verification_requires_real_evidence() -> None:
     assert ledger.blockers() == []
 
 
+def test_stale_evidence_cannot_satisfy_a_requirement() -> None:
+    state = _state()
+    evidence = state.add_evidence("file", "/app/output.txt", "Output exists")
+    state.set_requirement_verification("R1", "satisfied", [evidence.id], "checked")
+    assert ConstraintLedger(state).all_resolved()
+
+    evidence.metadata["stale_after_write"] = True
+
+    assert not ConstraintLedger(state).all_resolved()
+    assert ConstraintLedger(state).blockers()
+    assert any(
+        issue.code == "constraint_evidence_missing"
+        for issue in DeterministicVerifier().run(state, final=True)
+    )
+
+
+def test_unhashed_file_evidence_binds_once_then_invalidates_on_change() -> None:
+    state = _state()
+    evidence = state.add_evidence("file", "/app/output.txt", "Output exists")
+    state.set_requirement_verification("R1", "satisfied", [evidence.id], "checked")
+
+    state.mark_delivery("/app/output.txt", size=1, sha256="first")
+
+    assert evidence.sha256 == "first"
+    assert not evidence.metadata.get("stale_after_write")
+    assert ConstraintLedger(state).all_resolved()
+
+    state.mark_delivery("/app/output.txt", size=1, sha256="second")
+
+    assert evidence.metadata["stale_after_write"] is True
+    assert not ConstraintLedger(state).all_resolved()
+
+
 def test_violated_requirement_blocks_package() -> None:
     state = _state()
     evidence = state.add_evidence("file", "/app/output.txt", "Output is invalid")

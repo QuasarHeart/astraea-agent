@@ -17,7 +17,7 @@ from ..observability import Observer
 from ..ple import TaskCancelled
 from ..runtime import BudgetExceeded
 from ..structured import StructuredOutputError, normalize_optional_nulls, schema_error_details
-from .registry import ToolContext, ToolDefinition, ToolRegistry
+from .registry import ToolContext, ToolDefinition, ToolExecutionError, ToolRegistry
 
 _STATE_OPERATION_HINTS = {
     name: (
@@ -201,6 +201,10 @@ class ToolExecutor:
                 "retryable": True,
             }
             error_name = exc.category
+        except ToolExecutionError as exc:
+            content = exc.content
+            metadata = exc.metadata
+            error_name = exc.error_name
         except MCPToolCallError as exc:
             content = f"Tool execution failed: {type(exc).__name__}: {exc}"
             error_name = type(exc).__name__

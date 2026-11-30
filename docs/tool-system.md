@@ -28,8 +28,8 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 | `write_file` | write | 在任务容器内写入或原子替换文件 |
 | `edit_file` | write | 精确多块文本替换，不重写整文件 |
 | `search_workspace` | read | 在工作区内搜索文本/代码，支持 PDF 和 Office 文档 |
-| `run_command` | write | 在任务容器内跑 shell 命令 |
-| `run_python` | write | 在任务容器内写临时 Python 脚本并执行，返回紧凑 JSON；完整脚本与原始输出进审计 |
+| `run_command` | write | 在任务容器内跑 shell 命令；非零退出、超时或 transport failure 返回 `ok=false`，保留输出与 `exit_code`/`timed_out` |
+| `run_python` | write | 在任务容器内写临时 Python 脚本并执行，返回紧凑 JSON；执行失败同样返回 `ok=false`，完整脚本与原始输出进审计 |
 | `solve_constraints` | write | 将变量、硬约束和目标编译为任务容器内的 OR-Tools/SciPy 求解脚本，候选追加到 TaskState |
 | `update_task_state` | state | 通过扁平 `operations` 数组更新需求、标准、约束、证据、计算、计划、决策、lessons、交付清单 |
 | `task_skill_index` | read | 列出本任务已蒸馏出的技能索引 |
@@ -45,13 +45,14 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 - `read_file` 默认使用 PLE 协议允许的最大 10 MB；本地 transport 与 Agent 使用同一上限，不再用 4 MB、12k/50k/200k、400k 归档文本或 500 个归档条目等内部阈值截断。只有任务声明的 `max_bytes` / `max_lines` 或 evaluator 的协议上限能形成分页边界。
 - **没有 provider-hosted code execution**：`run_python` 和 `solve_constraints` 都通过 PLE `write_file` + `exec` 在任务容器执行，不使用模型供应商的托管代码工具。
 - `run_python` 的临时脚本固定在 `/tmp/astraea_compute/`；该目录本身不算 Baseline 工件，脚本必须额外产生至少一个非空契约交付物变化才能打开 Baseline。probe 文件、辅助脚本和临时输出不能替代正式交付物。
-- `run_command` / `run_python` 的 Baseline 差分由真实 workspace effect 探针完成：扫描 workdir 与额外可写根目录，记录 `size:mtime_ns:sha256`，只接受非空且命中显式契约路径的变化。探针脚本有真实子进程回归测试；执行失败会记录 `workspace_effect.probe_failed`，不会把探针故障伪装成“确实没有文件变化”。
+- `run_command` / `run_python` 的 Baseline 差分由真实 workspace effect 探针完成：扫描 workdir 与额外可写根目录，记录 `size:mtime_ns:sha256`，只接受非空且命中显式契约路径的变化。探针脚本有真实子进程回归测试；执行失败会记录 `workspace_effect.probe_failed`，不会把探针故障伪装成“确实没有文件变化”。命令 Baseline 被接受后，运行时重新读取并登记交付物 metadata，确保 `TaskState.deliveries` 与磁盘一致。
+- `run_command` / `run_python` 的非零退出、超时或 transport failure 统一映射为 `ToolResult.ok=false`；输出、JSON 回执、`exit_code` 和 `timed_out` 仍完整保留，Baseline 门禁、循环检测和 UI 不再把失败命令当作成功。
 - `run_python` 返回最后一个单行 JSON 作为 `result`，原始输出保留在 `compute.execution` 审计事件；模型上下文只接收紧凑回执。
 - `solve_constraints` 不伪造分数：任务容器缺少求解器时返回 `status=unavailable` 和所需模块；候选、证据与 Pareto ID 只追加，不删除历史候选。
 - 幂等重放只覆盖非 append 的 `write_file` 覆盖写。相同 tool name + canonical arguments 的连续重复调用返回 `idempotent_replay=true`，不再次产生远端写副作用；append、`run_command`、`run_python`、`solve_constraints`、状态更新、MCP 写操作和任何穿插的 mutation 都会清掉旧回执，不能把通用命令误当作幂等操作。
 - 工具参数先做 JSON 解析，再做 JSON Schema 和业务语义校验。Strict 工具调用会把可选字段变成 required + nullable；本地校验前会递归把这些可选 `null` 归一化为省略，必填 `null` 仍保留并拒绝。Schema 失败返回 `INVALID_TOOL_ARGUMENTS`，metadata 包含 `error_category`、`schema_path`、`expected`、`received` 和 `retryable`，模型可据此精确修正。
 - `set_contract.deliverables` 接受路径字符串或 `{path, description}`；运行时把描述与路径分离，契约只保存路径。`DeliveryItem.graded` 区分正式交付物与辅助脚本，确定性门禁只检查 graded artifacts 和契约路径。Baseline 使用更严格的显式契约路径匹配，空 contract 不放宽为任意文件，并支持 Bootstrap 挂载别名。
-- `set_requirement_status` 只更新验证状态和证据，不改变 requirement 的 active/superseded 生命周期；satisfied/inferred 必须关联真实存在的 evidence ID。
+- `set_requirement_status` 只更新验证状态和证据，不改变 requirement 的 active/superseded 生命周期；satisfied/inferred 必须关联真实存在且未标记 `stale_after_write` 的 evidence ID。模型创建的无哈希文件证据会在首次权威复核时绑定当前 SHA-256；后续哈希变化才会标记陈旧，避免“复核一次就立即失效”的死循环。
 - 单次最多 8 个 operations；JSON 超过 `max_state_payload_chars=20000` 返回 `PAYLOAD_TOO_LARGE` 并要求拆分。工具 metadata 记录 `payload_chars`，审计记录 `task_state.updated`。
 - Constraint Ledger 在 Package 阶段要求 hard requirements 有 satisfied/inferred 状态和有效 evidence；violated/unknown/无证据都会阻断。
 - `view_image` 返回的 base64 不进入普通文本日志，归档里只放投影和 `tool_metadata` 摘要。
@@ -76,16 +77,16 @@ ToolContext（状态、预算、MCP、路径策略、工具预算、读缓存、
 |---|---|---|
 | `set_goal` | `goal` | — |
 | `set_contract` | 无 | `deliverables`、`hard_constraints`、`soft_objectives`、`assumptions`、`acceptance_criteria` |
-| `upsert_requirement` | `statement` | `id`、`source`、`acceptance`、`hard` |
+| `upsert_requirement` | `statement` | `id`、`title`、`source`、`revision`、`supersedes`、`acceptance`、`acceptance_test`、`hard`、`hard_constraint`、`confidence`、`status` |
 | `set_requirement_status` | `id`、`status` | `evidence_ids`、`note` |
-| `upsert_plan` | `title` | `id`、`verification`、`status` |
-| `add_constraint` | `text` | — |
-| `add_evidence` | `source`、`summary` | — |
-| `add_standard` | `code` | `source`、`clause` |
-| `add_calculation` | `formula`、`value`、`unit`、`dimension` | `title` |
+| `upsert_plan` | `title` | `id`、`verification`、`status`、`note` |
+| `add_constraint` | `text` | `source`、`status`、`note` |
+| `add_evidence` | `source`、`summary` | `kind` |
+| `add_standard` | `code` | `id`、`title`、`edition`、`clause`、`source`、`applicability`、`status` |
+| `add_calculation` | `formula`、`value`、`unit`、`dimension` | `id`、`title`、`source_refs`、`symbol`、`status` |
 | `add_decision` | `text` | — |
 | `add_open_question` | `text` | — |
-| `add_lesson` | `fix` | `trigger`、`validation` |
+| `add_lesson` | `fix` | `trigger`、`failure`、`root_cause`、`validation`、`scope`、`confidence` |
 | `register_delivery` | `path` | `note` |
 
 ### 2.2 完整调用示例

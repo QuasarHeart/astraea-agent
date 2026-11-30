@@ -39,7 +39,12 @@ class ConstraintLedger:
         ]
 
     def valid_evidence_ids(self, requirement: Requirement) -> list[str]:
-        return [item for item in requirement.evidence_ids if item in self.state.evidence]
+        return [
+            item
+            for item in requirement.evidence_ids
+            if item in self.state.evidence
+            and not self.state.evidence[item].metadata.get("stale_after_write")
+        ]
 
     def is_resolved(self, requirement: Requirement) -> bool:
         return (

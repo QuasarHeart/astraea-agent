@@ -543,6 +543,7 @@ async def test_baseline_accepts_command_with_workspace_delta(
     )
     runner = AgentRunner(envelope, transport, settings, observer, gateway)
     runner.state.contract.deliverables = ["/app/report.txt"]
+    transport.files["/app/report.txt"] = b"report"
     snapshots = iter(
         [{"/app/build.py": "8:1:before"}, {"/app/report.txt": "8:2:after"}]
     )
@@ -558,6 +559,9 @@ async def test_baseline_accepts_command_with_workspace_delta(
 
     assert "[Baseline accepted]" in json.dumps(runner.state.archive, ensure_ascii=False)
     assert len(client.calls) == 2
+    delivery = runner.state.deliveries["/app/report.txt"]
+    assert delivery.size == len(b"report")
+    assert delivery.sha256 == hashlib.sha256(b"report").hexdigest()
 
 
 @pytest.mark.asyncio
@@ -1338,11 +1342,143 @@ async def test_solver_blocks_stop_until_constraint_evidence(
 
     summary = await runner._execute_loop()
 
-    assert summary == "done after evidence"
+    assert summary == "Feasibility complete; hard constraints and deliverables verified"
     events = audit_events
     assert "execute.solver_stop_blocked" in events
     assert "execute.feasibility_completed" in events
     assert runner.state.requirements["R1"].verification_status == "satisfied"
+    assert len(client.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_feasibility_blocks_completion_when_delivery_evidence_is_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(max_model_calls=1, checkpoint_enabled=False)
+    observer = Observer()
+    audit_events: list[str] = []
+    original_audit = observer.audit_event
+
+    def record_audit(name: str, **data: Any) -> None:
+        audit_events.append(name)
+        original_audit(name, **data)
+
+    monkeypatch.setattr(observer, "audit_event", record_audit)
+    client = ScriptedModelClient([ModelTurn(text="stop", finish_reason="stop")])
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-feasibility-evidence",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.md"]
+    runner.state.mark_delivery(
+        "/app/report.md", status="written", size=5, sha256="changed", graded=True
+    )
+    runner.state.add_requirement(
+        "Report",
+        "Report must exist",
+        "/app/task.md",
+        item_id="R1",
+        acceptance_test="File exists",
+    )
+    evidence = runner.state.add_evidence("file", "/app/report.md", "Report exists")
+    runner.state.set_requirement_verification("R1", "satisfied", [evidence.id], "checked")
+
+    await runner._execute_loop()
+
+    assert "execute.feasibility_evidence_blocked" in audit_events
+    assert "execute.feasibility_completed" not in audit_events
+    request_text = json.dumps(client.calls[0]["messages"], ensure_ascii=False)
+    assert "could not be re-read" in request_text
+
+
+@pytest.mark.asyncio
+async def test_feasibility_enters_optimize_when_soft_objectives_exist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astraea_agent.agent.loop import AgentRunner
+
+    transport = FakeTransport()
+    settings = Settings(max_model_calls=4, checkpoint_enabled=False)
+    observer = Observer()
+    audit_events: list[str] = []
+    original_audit = observer.audit_event
+
+    def record_audit(name: str, **data: Any) -> None:
+        audit_events.append(name)
+        original_audit(name, **data)
+
+    monkeypatch.setattr(observer, "audit_event", record_audit)
+    client = ScriptedModelClient(
+        [
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="write",
+                        name="write_file",
+                        arguments={"path": "/app/report.md", "content": "report"},
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="ledger",
+                        name="update_task_state",
+                        arguments={
+                            "operations": [
+                                {
+                                    "op": "add_evidence",
+                                    "source": "/app/report.md",
+                                    "summary": "Report exists.",
+                                },
+                                {
+                                    "op": "set_requirement_status",
+                                    "id": "R1",
+                                    "status": "satisfied",
+                                    "evidence_ids": ["e1"],
+                                },
+                            ]
+                        },
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            ModelTurn(text="optimized", finish_reason="stop"),
+        ]
+    )
+    gateway = ModelGateway(settings, ModelProfile(), observer, client)
+    envelope = TaskEnvelope(
+        session="s-feasibility-optimize",
+        instruction="test",
+        workdir="/app",
+        limits={"agent_timeout_sec": 3600, "exec_timeout_sec": 600},
+        mcp_servers=[],
+    )
+    runner = AgentRunner(envelope, transport, settings, observer, gateway)
+    runner.state.contract.deliverables = ["/app/report.md"]
+    runner.state.contract.soft_objectives = ["minimize cost"]
+    runner.state.add_requirement(
+        "Report",
+        "Report must exist",
+        "/app/task.md",
+        item_id="R1",
+        acceptance_test="File exists",
+    )
+
+    summary = await runner._execute_loop()
+
+    assert summary == "optimized"
+    assert "execute.feasibility_completed" in audit_events
+    assert len(client.calls) == 3
 
 
 @pytest.mark.asyncio

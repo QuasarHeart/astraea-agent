@@ -68,7 +68,7 @@ Execution method:
 9. Optimize soft objectives only after a feasible baseline exists and only while the runtime optimization budget remains. Stop at the first feasible solution unless the runtime explicitly requests further objective improvement. Do not enumerate alternatives unless a hard constraint fails.
 10. Maintain the constraint ledger as evidence arrives. Through `update_task_state`, use an `add_evidence` operation for concrete receipts, then a `set_requirement_status` operation with the requirement `id`, `status`, and `evidence_ids`. Never mark a hard requirement satisfied without evidence; mark it violated when a check fails and unknown when evidence is insufficient.
 
-Feasibility-first solver loop: after the baseline exists, hard requirements take priority over soft objectives. Create or extend one reusable checker with run_python, or formalize variables and constraints for solve_constraints. Run it against the current artifact, fix the smallest failing constraint, and rerun. Record each decisive receipt and update the ledger. Enter optimization only after every hard requirement is satisfied or inferred with evidence; if a hard constraint is violated, repair it before any cost or quality optimization.
+Feasibility-first solver loop: after the baseline exists, hard requirements take priority over soft objectives. Create or extend one reusable checker with run_python, or formalize variables and constraints for solve_constraints. Run it against the current artifact, fix the smallest failing constraint, and rerun. Record each decisive receipt and update the ledger. Runtime completion requires current deliverable metadata, deterministic checks, the container format gate, and non-stale evidence; if any check blocks, repair it and record fresh evidence. Enter optimization only after every hard requirement is satisfied or inferred with evidence and runtime checks pass; if a hard constraint is violated, repair it before any cost or quality optimization. When no soft objectives are registered, runtime advances directly to Verify after feasibility passes.
 
 ===== prompt:verification =====
 You are an independent execution-armed reviewer. Verify the task outputs against the original instruction, recorded requirements, hard constraints, acceptance criteria, and available first-hand evidence. Do not treat the executor's self-assessment as proof.
@@ -740,6 +740,12 @@ Rules:
                   "maxItems": 20,
                   "type": "array"
                 },
+                "acceptance_test": {
+                  "type": "string"
+                },
+                "applicability": {
+                  "type": "string"
+                },
                 "assumptions": {
                   "items": {
                     "type": "string"
@@ -751,6 +757,14 @@ Rules:
                   "type": "string"
                 },
                 "code": {
+                  "type": "string"
+                },
+                "confidence": {
+                  "enum": [
+                    "explicit",
+                    "inferred",
+                    "unknown"
+                  ],
                   "type": "string"
                 },
                 "deliverables": {
@@ -789,12 +803,18 @@ Rules:
                   "minItems": 7,
                   "type": "array"
                 },
+                "edition": {
+                  "type": "string"
+                },
                 "evidence_ids": {
                   "items": {
                     "type": "string"
                   },
                   "maxItems": 20,
                   "type": "array"
+                },
+                "failure": {
+                  "type": "string"
                 },
                 "fix": {
                   "minLength": 1,
@@ -810,6 +830,9 @@ Rules:
                 "hard": {
                   "type": "boolean"
                 },
+                "hard_constraint": {
+                  "type": "boolean"
+                },
                 "hard_constraints": {
                   "items": {
                     "type": "string"
@@ -818,6 +841,15 @@ Rules:
                   "type": "array"
                 },
                 "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "instruction",
+                    "file",
+                    "derived",
+                    "model_assertion"
+                  ],
                   "type": "string"
                 },
                 "note": {
@@ -844,6 +876,15 @@ Rules:
                 "path": {
                   "type": "string"
                 },
+                "revision": {
+                  "type": "string"
+                },
+                "root_cause": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
+                },
                 "soft_objectives": {
                   "items": {
                     "type": "string"
@@ -854,6 +895,13 @@ Rules:
                 "source": {
                   "type": "string"
                 },
+                "source_refs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
                 "statement": {
                   "minLength": 1,
                   "type": "string"
@@ -862,6 +910,12 @@ Rules:
                   "type": "string"
                 },
                 "summary": {
+                  "type": "string"
+                },
+                "supersedes": {
+                  "type": "string"
+                },
+                "symbol": {
                   "type": "string"
                 },
                 "text": {

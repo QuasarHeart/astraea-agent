@@ -58,6 +58,17 @@ class TruncatedTransport(FakeTransport):
         return await super().request(payload, timeout_sec)
 
 
+class FailureExecTransport(FakeTransport):
+    def __init__(self, result: dict) -> None:
+        super().__init__()
+        self.result = result
+
+    async def request(self, payload: dict, timeout_sec: float | None = None) -> dict:
+        if payload.get("type") == "exec":
+            return self.result
+        return await super().request(payload, timeout_sec)
+
+
 class SubprocessExecTransport:
     async def request(self, payload: dict, timeout_sec: float | None = None) -> dict:
         if payload.get("type") != "exec":
@@ -324,6 +335,64 @@ async def test_run_command_policy_blocks_background_process() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exec_result",
+    [
+        {"ok": False, "exit_code": 2, "output": "syntax error", "timed_out": False},
+        {"ok": False, "exit_code": None, "output": "partial", "timed_out": True},
+    ],
+)
+async def test_run_command_failure_is_not_reported_as_tool_success(exec_result: dict) -> None:
+    ctx = _context()
+    ctx.transport = FailureExecTransport(exec_result)
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+
+    result = await executor.execute(
+        ToolCall(id="failed-command", name="run_command", arguments={"command": "false"}),
+        ctx,
+    )
+
+    assert result.ok is False
+    assert result.metadata["exit_code"] == exec_result["exit_code"]
+    assert result.metadata["timed_out"] is exec_result["timed_out"]
+    assert "command exit_code=" in result.content
+    assert exec_result["output"] in result.content
+
+
+@pytest.mark.asyncio
+async def test_state_schema_accepts_all_lesson_fields() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+
+    result = await executor.execute(
+        ToolCall(
+            id="lesson",
+            name="update_task_state",
+            arguments={
+                "operations": [
+                    {
+                        "op": "add_lesson",
+                        "trigger": "Parser rejected the draft",
+                        "failure": "Schema mismatch",
+                        "root_cause": "Missing required field",
+                        "fix": "Validate before writing",
+                        "validation": "Parser exits zero",
+                        "scope": "current_task",
+                        "confidence": "explicit",
+                    }
+                ]
+            },
+        ),
+        ctx,
+    )
+
+    assert result.ok is True
+    assert ctx.state.lessons[0].scope == "current_task"
+    assert ctx.state.lessons[0].failure == "Schema mismatch"
+    assert ctx.state.lessons[0].root_cause == "Missing required field"
+
+
+@pytest.mark.asyncio
 async def test_tool_executor_returns_typed_errors() -> None:
     ctx = _context()
     executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
@@ -449,6 +518,33 @@ def test_state_schema_uses_flat_operations() -> None:
     }
     assert {"op", "statement", "source", "acceptance", "hard"} <= set(
         item["properties"]
+    )
+    assert {
+        "revision",
+        "supersedes",
+        "acceptance_test",
+        "hard_constraint",
+        "confidence",
+        "kind",
+        "edition",
+        "applicability",
+        "source_refs",
+        "symbol",
+        "failure",
+        "root_cause",
+        "scope",
+    } <= set(item["properties"])
+    validate_structured(
+        {
+            "operations": [
+                {
+                    "op": "add_lesson",
+                    "fix": "Validate before writing",
+                    "scope": "current_task",
+                }
+            ]
+        },
+        STATE_SCHEMA,
     )
 
 

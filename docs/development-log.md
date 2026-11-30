@@ -916,3 +916,26 @@ run `aaab0edf2505` 的 Plan 阶段连续 5 次因 `add_calculation` 缺少 `valu
 - handler 保留同一份规则作为语义兜底；
 - Plan Prompt 不再要求只记公式，而是禁止本阶段调用 `add_calculation`，公式放入 milestone verification 或 requirement acceptance，数值记录在 Execute 计算后写入；
 - 更新 Schema、工具错误分类和 Prompt surface 回归测试。
+
+## 37. run aaab0edf2505 复盘后的可靠性补强
+
+### 37.1 实验证据
+
+run `aaab0edf2505` 暴露三类问题：Plan 的 `add_calculation` 契约不一致与 `add_lesson.scope` Schema 缺字段；本地 Python 复合命令/嵌套子进程路径翻译缺陷；Feasibility 在模型长时间隐藏推理后仍未完成。复盘还确认 `run_command` / `run_python` 非零退出仍被包装成 `ToolResult.ok=true`，命令 Baseline 接受后也没有把交付物 metadata 写回权威 TaskState。
+
+### 37.2 通用修复
+
+- 补齐 `update_task_state` 的模型可见字段，覆盖 requirement 版本/替代关系/验收条件、standard edition/applicability、calculation source/symbol，以及 lesson 的 `failure`、`root_cause`、`scope`、`confidence`，避免代码支持但 Schema 拒绝。
+- 新增 `ToolExecutionError`：`run_command` / `run_python` 的非零退出、超时或 transport failure 统一返回 `ToolResult.ok=false`，保留完整输出/JSON 回执和 `exit_code`、`timed_out` metadata。
+- 命令 Baseline 接受后重新读取并登记交付物的大小、SHA-256 和解析 metadata，确保局部 mode 切换与 `TaskState.deliveries` 一致。
+- Feasibility 在 ledger 已解决后继续执行运行时证据门禁：重新读取 graded deliveries、运行 `DeterministicVerifier(final=True)` 与容器格式门禁，并拒绝陈旧 evidence。无 soft objectives 时直接进入 Verify；有 soft objectives 时才进入 Optimize。
+- 文件 evidence 没有已知 SHA-256 时，在首次权威复核中绑定当前哈希；只有后续已知哈希变化才标记 `stale_after_write`，避免复核一次就立即失效的死循环。
+- 本地 transport 增加进程组超时清理、敏感模型环境变量过滤、Python stdin/heredoc 与编码声明支持；workspace effect 探针使用 `lstat` 跳过符号链接，文件工具继续拒绝逃逸 sandbox 的符号链接。
+- harness-ui 新增 `run.json` 与 `run.metadata` 审计事件，记录 Agent/harness commit、Agent 版本、配置 SHA-256、Python 版本、模型与关键预算，不记录 API Key 或 Base URL；task_id 增加路径穿越校验。
+
+### 37.3 验证
+
+- Agent 全量回归：`301 passed`；harness-ui 全量回归：`34 passed`。
+- `ruff check` 两个仓库全部通过；`mypy` 检查 69 个 Agent 源文件通过。
+- 新增回归覆盖：非零退出/超时工具回执、完整 lesson Schema、命令 Baseline 交付登记、Feasibility 证据门禁与 Optimize 分流、无哈希 evidence 绑定与后续失效、Python stdin 路径翻译、超时子进程组清理、符号链接逃逸、task_id 穿越和 run metadata 脱敏。
+- Prompt surface、工具系统、运行时流程、安全可观测性、配置运维、harness-ui README 与本地测试手册同步更新。

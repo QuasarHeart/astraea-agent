@@ -20,7 +20,7 @@
 
 - **官方 PLE**：harness 通过 WebSocket 接收任务，`exec` / `read_file` / `write_file` / MCP 请求由 evaluator 在真实 task 容器执行。`workdir`、虚拟根和任务依赖都由容器提供。
 - **本地 Docker 评测**：`ple/eval/run.py` 复用同一协议和官方 task 镜像，是路径、cwd、依赖和 MCP 的正确性基准。
-- **harness-ui 本地调试**：`LocalSandboxTransport` 用宿主目录和子进程模拟协议；它只翻译文件 API 与 shell 命令字符串，不隔离 Python 脚本内部的虚拟路径，也不设置容器 cwd。
+- **harness-ui 本地调试**：`LocalSandboxTransport` 用宿主目录和子进程模拟协议；文件 API、shell、Python 脚本/stdin/导入模块/`-c`/`-m` 和嵌套子进程统一映射虚拟路径，Exec cwd 为 `/app`，超时按进程组终止。它仍不是安全隔离边界，宿主 Python 包、MCP 和完整容器语义以官方 PLE 为准。
 
 Plan→Execute 只切换阶段状态和工具权限，不更换 transport、workdir 或任务世界。如果同一路径在 Plan 可读而 Execute 的 `run_python` 不可读，应首先检查执行环境，而不是怀疑阶段切换移动了文件。
 
@@ -86,8 +86,8 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 
 主执行循环是单连续时间线，不做子代理交接。关键机制：
 
-- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command` / `run_python`，强制产生最小可运行**契约交付物**；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 的路径必须匹配显式 contract deliverable（含工作区挂载别名），成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` / `run_python` 要求退出码为 0，并且执行前后指纹中至少有一个**契约交付物**非空新建或修改。`/tmp/astraea_compute/`、probe 文件、辅助脚本和临时输出不算工件；空 contract 也不再被当作任意文件都可通过的通配符。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
-- Baseline 成功后，若存在未解决的 hard requirements，进入 **Feasibility mode**：运行时注入 pending/violated 约束提示，要求用 `run_python` 构建/复用 checker，或用 `solve_constraints` 形式化变量、硬约束和目标；此时模型尝试无工具停止会被拦截。所有 hard requirements 变为 satisfied/inferred 且有有效 evidence 后才切 Optimize；`solver_loop_enabled=false` 可关闭该中间阶段。
+- Execute 先进入 Baseline mode：只暴露 `write_file` / `run_command` / `run_python`，强制产生最小可运行**契约交付物**；Prompt 明确禁止在首次工具调用前求解或优化整个任务，也禁止列举替代方案。`survey_repository`、重复读取和状态更新会被拒绝为 baseline action。`write_file` 的路径必须匹配显式 contract deliverable（含工作区挂载别名），成功后重新读取真实文件，要求非空、可解析且 SHA-256 相对 Bootstrap 基线发生变化；`run_command` / `run_python` 要求工具回执成功、退出码为 0，并且执行前后指纹中至少有一个**契约交付物**非空新建或修改。命令 Baseline 接受后还会重新读取并登记该交付物的大小、SHA-256 和解析 metadata，避免只切换局部 mode 却没有权威 DeliveryItem。`/tmp/astraea_compute/`、probe 文件、辅助脚本和临时输出不算工件；空 contract 也不再被当作任意文件都可通过的通配符。只读命令、空文件、未变化空壳和单纯 touch 都不能打开 Optimize mode。
+- Baseline 成功后，若存在 hard requirements，进入 **Feasibility mode**：运行时注入 pending/violated 约束提示，要求用 `run_python` 构建/复用 checker，或用 `solve_constraints` 形式化变量、硬约束和目标；此时模型尝试无工具停止会被拦截。所有 hard requirements 变为 satisfied/inferred 且有有效、非陈旧 evidence 后，运行时还会重新读取全部 graded deliveries，并运行 `DeterministicVerifier(final=True)` 与 `ContainerDeterministicGate`。任一交付物缺失、不可解析、证据因写后变化而陈旧或确定性检查失败，都会记录 `execute.feasibility_evidence_blocked` 并继续要求修复。门禁全部通过后，有 soft objectives 才切 Optimize；没有 soft objectives 则直接返回执行阶段并进入 Verify。`solver_loop_enabled=false` 可关闭该中间阶段。
 - Execute 使用 `execute_reasoning_effort`，Repair 使用 `repair_reasoning_effort`，Verify 使用 `verify_reasoning_effort`；阶段值为空时继承全局回退。
 - Baseline 阶段时间门禁默认关闭（`baseline_deadline_enabled=false`）：不设置首次行动、首次恢复或首次工件 deadline，也不会用这些 deadline 压缩当前模型请求。`execute_baseline_timeout_sec`、`first_action_timeout_sec`、`first_action_recovery_sec`、`first_artifact_timeout_sec` 仅作为可选配置保留。
 - 关闭阶段门禁后，模型仍受任务总预算、`model_call_timeout_sec`、stream idle、reasoning 时间/字符上限、最大模型/工具轮次和无进展检测约束；Baseline 不再因 1200/600/1800 秒阶段上限主动打断思考。
@@ -96,6 +96,7 @@ Planning 与主执行一样，对 `length` / `max_tokens` / `reasoning_cap` / `t
 - `length` / `max_tokens` / `reasoning_cap` / `tool_call_limit` 是有界恢复：注入 runtime notice，要求下一轮立即调用一个有用工具；阶段请求不再发送 `tool_choice=required`。连续达到 `max_consecutive_output_recoveries=3` 后停止扩张并整理已有结果。恢复不改变 `reasoning_effort`，也不会缩小 `max_output_tokens`。连续两轮 `length` / `max_tokens` 且没有工具调用时，下一次请求切换为仅含阶段指令、原始任务和 TaskState 摘要的 compact focused recovery，完整 archive 仍保留。
 - `transport_timeout` 同样进入有界恢复：第一次强制立即行动，连续达到 `max_transport_timeouts=2` 后整理已有结果；传输重试计入阶段无进展。持续 reasoning 达到 1800 秒时返回 `reasoning_cap`，总调用超时为 2700 秒，避免误报网络超时。
 - 模型无工具调用时，先过**预完成门禁**（最多 3 次拦截）：缺交付物、空壳文件、确定性 error 都会被拦下并要求继续工作。
+- `run_command` / `run_python` 的非零退出、超时或 transport failure 统一返回 `ToolResult.ok=false`，完整输出/JSON 回执与 `exit_code`、`timed_out` metadata 保留；Baseline、循环检测和 UI 不再把失败命令误判为成功。
 - 第 35 个模型调用后，如果还没有任何交付物落盘，只发一次早期基线提醒。
 - 精确重复失败会触发循环检测；无进展指纹由 `TaskState.prompt_summary()`、交付物路径/状态/大小/SHA-256、证据来源/哈希/完整性标记共同计算，不再把模型调用次数或成功读取次数当作进展。默认连续 12 轮无有效状态变化会停止扩张并整理已有结果。
 - 每 10 个主执行工具轮次，调度一次异步技能审查；审查只读深拷贝，失败不影响主循环。

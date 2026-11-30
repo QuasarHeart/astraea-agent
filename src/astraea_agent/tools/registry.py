@@ -23,6 +23,22 @@ ToolHandler = Callable[[dict[str, Any], "ToolContext"], Awaitable[tuple[str, dic
 ToolMode = Literal["read", "write", "state"]
 
 
+class ToolExecutionError(RuntimeError):
+    """A tool ran but reported a domain failure with a preservable receipt."""
+
+    def __init__(
+        self,
+        content: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+        error_name: str = "TOOL_EXECUTION_FAILED",
+    ) -> None:
+        super().__init__(content)
+        self.content = content
+        self.metadata = metadata or {}
+        self.error_name = error_name
+
+
 @dataclass(slots=True)
 class ToolBudget:
     max_calls: int

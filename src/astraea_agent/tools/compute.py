@@ -8,7 +8,7 @@ import uuid
 from typing import Any
 
 from ..security import CommandPolicy
-from .registry import ToolContext
+from .registry import ToolContext, ToolExecutionError
 
 COMPUTE_ROOT = "/tmp/astraea_compute"
 _DEFAULT_OUTPUT_CHARS = 20_000
@@ -126,7 +126,14 @@ async def execute_python_script(
         raw_output=raw_output,
         metadata=metadata,
     )
-    return json.dumps(envelope, ensure_ascii=False, separators=(",", ":")), metadata
+    content = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+    if not envelope["ok"]:
+        raise ToolExecutionError(
+            content,
+            metadata=metadata,
+            error_name="PYTHON_EXECUTION_FAILED",
+        )
+    return content, metadata
 
 
 async def run_python(args: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:

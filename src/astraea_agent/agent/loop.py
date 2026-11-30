@@ -127,6 +127,12 @@ _FEASIBILITY_REPAIR_NOTICE = (
     "part, rerun the checker, and update the constraint ledger with new evidence. "
     "Violated requirements: {violated}"
 )
+_FEASIBILITY_EVIDENCE_NOTICE = (
+    "[Feasibility evidence gate] Hard requirements are marked resolved, but runtime "
+    "checks still block completion:\n{blockers}\n"
+    "Repair the deliverables or rerun the checker, record fresh evidence, and update "
+    "the constraint ledger. Do not start soft-objective optimization yet."
+)
 _BACKGROUND_SKILL_TASKS: set[asyncio.Task[None]] = set()
 
 
@@ -424,7 +430,9 @@ class AgentRunner:
         if not self.settings.solver_loop_enabled:
             return False
         ledger = ConstraintLedger(self.state)
-        return bool(ledger.hard_requirements()) and not ledger.all_resolved()
+        # Feasibility remains active until runtime evidence passes, even when the
+        # model has already marked every hard requirement satisfied.
+        return bool(ledger.hard_requirements())
 
     def _solver_notice(self) -> str:
         ledger = ConstraintLedger(self.state)
@@ -438,6 +446,38 @@ class AgentRunner:
             f"{item.id}: {item.acceptance_test or item.statement}" for item in pending
         )
         return _FEASIBILITY_NOTICE.format(pending=details)
+
+    async def _feasibility_evidence_blockers(self) -> list[str]:
+        """Re-read deliveries and require current deterministic evidence."""
+        blockers: list[str] = []
+        for item in list(self.state.graded_deliveries()):
+            try:
+                await refresh_delivery_metadata(item.path, self.tool_context)
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                blockers.append(
+                    f"Delivery {item.path} could not be re-read ({type(exc).__name__})"
+                )
+        if blockers:
+            return blockers
+        if not self._has_changed_artifact():
+            blockers.append("No non-empty declared deliverable has been verified")
+        ledger = ConstraintLedger(self.state)
+        if not ledger.all_resolved():
+            blockers.extend(
+                ledger.blockers()
+                or ["Hard requirement evidence is stale or incomplete"]
+            )
+        issues = DeterministicVerifier().run(self.state, final=True)
+        errors = [issue for issue in issues if issue.severity == "error"]
+        if errors:
+            blockers.append("Deterministic errors: " + format_issues(errors)[:1200])
+        container_issues = await self._gate.check(self.state, self.tool_context, self.snapshot)
+        container_errors = [issue for issue in container_issues if issue.severity == "error"]
+        if container_errors:
+            blockers.append("Container gate errors: " + format_issues(container_errors)[:1200])
+        return list(dict.fromkeys(blockers))
 
     async def _verify_baseline_write(
         self, call: ToolCall, result: ToolResult
@@ -622,15 +662,37 @@ class AgentRunner:
             if execute_mode == "feasibility":
                 ledger = ConstraintLedger(self.state)
                 if ledger.all_resolved():
-                    execute_mode = "optimize"
-                    self.observer.audit_event(
-                        "execute.feasibility_completed",
-                        summary=jsonable(ledger.summary()),
+                    blockers = await self._feasibility_evidence_blockers()
+                    if not blockers:
+                        self.observer.audit_event(
+                            "execute.feasibility_completed",
+                            summary=jsonable(ledger.summary()),
+                            runtime_evidence="passed",
+                        )
+                        if self.state.contract.soft_objectives:
+                            execute_mode = "optimize"
+                            self.observer.audit_event(
+                                "execute.mode_changed",
+                                mode=execute_mode,
+                                baseline_created=True,
+                            )
+                        else:
+                            self.observer.audit_event(
+                                "execute.mode_changed",
+                                mode="verify",
+                                baseline_created=True,
+                                next_stage="verify",
+                            )
+                            return (
+                                "Feasibility complete; hard constraints and deliverables verified"
+                            )
+                    request_prompt = (
+                        f"{request_prompt}\n\n"
+                        + _FEASIBILITY_EVIDENCE_NOTICE.format(blockers="\n- ".join(blockers))
                     )
                     self.observer.audit_event(
-                        "execute.mode_changed",
-                        mode=execute_mode,
-                        baseline_created=True,
+                        "execute.feasibility_evidence_blocked",
+                        blockers=blockers,
                     )
                 else:
                     request_prompt = f"{request_prompt}\n\n{self._solver_notice()}"
@@ -824,26 +886,12 @@ class AgentRunner:
                     continue
                 if execute_mode == "feasibility":
                     ledger = ConstraintLedger(self.state)
-                    if ledger.all_resolved():
-                        execute_mode = "optimize"
-                        self.observer.audit_event(
-                            "execute.feasibility_completed",
-                            summary=jsonable(ledger.summary()),
-                        )
-                        self.observer.audit_event(
-                            "execute.mode_changed",
-                            mode=execute_mode,
-                            baseline_created=True,
-                        )
-                    else:
-                        notice = self._solver_notice()
-                        self.state.archive.append({"role": "user", "content": notice})
-                        self.observer.audit_event(
-                            "execute.solver_stop_blocked",
-                            pending=[item.id for item in ledger.pending()],
-                            violated=[item.id for item in ledger.violated()],
-                        )
-                        continue
+                    self.observer.audit_event(
+                        "execute.solver_stop_blocked",
+                        pending=[item.id for item in ledger.pending()],
+                        violated=[item.id for item in ledger.violated()],
+                    )
+                    continue
                 # Hook 3: pre-completion gate (stop with no tools).
                 reason = await self._pre_completion_check()
                 if reason is not None and self._gate_interceptions < 3:
@@ -938,8 +986,26 @@ class AgentRunner:
                         if not result.ok or result.metadata.get("exit_code") != 0:
                             reason = "command failed or returned non-zero exit code"
                         elif baseline_changed_paths:
-                            accepted = (call, result)
-                            result.metadata["path"] = baseline_changed_paths[0]
+                            for path in baseline_changed_paths:
+                                try:
+                                    metadata = await refresh_delivery_metadata(
+                                        path, self.tool_context
+                                    )
+                                except TaskCancelled:
+                                    raise
+                                except Exception:
+                                    continue
+                                artifact = metadata.get("artifact") or {}
+                                if int(metadata.get("size") or 0) <= 0:
+                                    continue
+                                if artifact.get("status") == "failed":
+                                    continue
+                                accepted = (call, result)
+                                result.metadata.update(metadata)
+                                result.metadata["path"] = path
+                                break
+                            if accepted is None:
+                                reason = "changed deliverable could not be re-read or parsed"
                         else:
                             command_effect = (
                                 "python_script"

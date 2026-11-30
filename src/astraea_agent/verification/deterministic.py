@@ -127,7 +127,9 @@ class DeterministicVerifier:
             if not requirement.hard_constraint:
                 continue
             has_evidence = any(
-                evidence_id in state.evidence for evidence_id in requirement.evidence_ids
+                evidence_id in state.evidence
+                and not state.evidence[evidence_id].metadata.get("stale_after_write")
+                for evidence_id in requirement.evidence_ids
             )
             if requirement.verification_status == "violated":
                 issues.append(

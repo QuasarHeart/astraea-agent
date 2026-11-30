@@ -12,7 +12,7 @@ import pytest
 
 from astraea_agent.agent.loop import AgentRunner
 from astraea_agent.config import Settings
-from astraea_agent.contracts import ModelTurn, TaskEnvelope
+from astraea_agent.contracts import ModelTurn, TaskEnvelope, ToolCall
 from astraea_agent.mcp import MCPClient
 from astraea_agent.models import ModelProfile
 from astraea_agent.observability import Observer
@@ -22,7 +22,7 @@ from astraea_agent.runtime.solver import problem_from_payload
 from astraea_agent.security import RemotePathPolicy
 from astraea_agent.state import SolverCandidate, TaskContract, TaskState
 from astraea_agent.structured import strictify_tool_schema
-from astraea_agent.tools import ToolContext
+from astraea_agent.tools import ToolContext, ToolExecutor
 from astraea_agent.tools.catalog import build_registry
 from astraea_agent.tools.compute import RUN_PYTHON_SCHEMA, run_python
 from astraea_agent.tools.solver import SOLVE_CONSTRAINTS_SCHEMA, solve_constraints
@@ -172,6 +172,27 @@ async def test_run_python_timeout_is_clamped_and_read_cache_is_invalidated() -> 
 
     assert ctx.transport.exec_timeouts == [2]
     assert ctx.read_cache.get("read") is None
+
+
+@pytest.mark.asyncio
+async def test_run_python_failure_is_not_reported_as_tool_success() -> None:
+    ctx = _context()
+    executor = ToolExecutor(build_registry(), Settings(), ctx.observer)
+
+    result = await executor.execute(
+        ToolCall(
+            id="failed-python",
+            name="run_python",
+            arguments={"script": "raise RuntimeError('boom')"},
+        ),
+        ctx,
+    )
+
+    assert result.ok is False
+    assert result.metadata["exit_code"] != 0
+    envelope = json.loads(result.content)
+    assert envelope["ok"] is False
+    assert "boom" in envelope["output_tail"]
 
 
 @pytest.mark.asyncio
