@@ -420,6 +420,15 @@ class TaskState:
     current_phase: str = "received"
     phase_status: dict[str, str] = field(default_factory=dict)
     context_generation: int = 0
+    context_summary: str = ""
+    context_summary_anchors: str = ""
+    context_summary_user_messages: str = ""
+    context_summary_covered_messages: int = 0
+    context_summary_fingerprint: str = ""
+    context_summary_generation: int = 0
+    context_summary_updated_at: float | None = None
+    context_summary_retry_after: float = 0.0
+    context_summary_failures: int = 0
     created_at: float = field(default_factory=time.time)
 
     @classmethod

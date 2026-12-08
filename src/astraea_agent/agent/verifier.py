@@ -137,7 +137,13 @@ class Verifier:
         )
         self.executor = ToolExecutor(self.registry, settings, observer)
         self.prompt = load_prompt("verification")
-        self.context_builder = ContextBuilder(settings, gateway.profile)
+        self.context_builder = ContextBuilder(
+            settings,
+            gateway.profile,
+            summary_gateway=gateway,
+            summary_usage_callback=usage_callback,
+            summary_observer=observer,
+        )
         self.completed = False
 
     async def run(self, issues: list[ValidationIssue]) -> str:
@@ -168,6 +174,13 @@ class Verifier:
             tools = self.registry.schemas() if round_index < 10 else []
             messages[0]["content"] = self.context_builder.system_prompt(tools)
             try:
+                await self.context_builder.prepare(
+                    self.context.state,
+                    self.context.budget,
+                    messages,
+                    tools=tools,
+                    cancel_event=self.context.transport.cancelled,
+                )
                 messages = self.context_builder.compact(self.context.state, messages, tools=tools)
                 turn = await self.gateway.call(
                     messages,

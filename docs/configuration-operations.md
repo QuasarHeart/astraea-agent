@@ -19,6 +19,8 @@
 
 - `0 < context_soft_ratio < context_emergency_ratio <= 1`；
 - `0 < context_target_ratio < context_soft_ratio`；
+- `context_protect_recent_rounds >= 1`；
+- `context_summary_timeout_sec`、`context_summary_input_max_chars`、`context_summary_max_chars` 必须为正数；
 - `max_inflight_requests <= 8`；
 - `reasoning_char_cap >= 0`，0 表示禁用隐藏推理字符上限；
 - `reasoning_time_cap_sec >= 0`，0 表示禁用推理耗时上限；
@@ -71,7 +73,11 @@
 | `max_output_tokens` | 393216 | 全局输出预算默认值；DeepSeek 使用 provider 上限，其他模型受各自 ceiling 限制 |
 | `reasoning_char_cap` | 360000 | 单次模型流的隐藏推理字符上限；0 禁用 |
 | `read_cache_max_entries` / `read_cache_max_chars` | 64 / 32000000 | 任务本地读取缓存上限 |
-| `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
+| `context_soft_ratio` / `context_target_ratio` | 0.50 / 0.20 | 压缩触发/整个请求目标 |
+| `context_summary_enabled` | true | 启用模型生成的旧过程 handoff summary |
+| `context_protect_recent_rounds` | 20 | 结构化保护的最近 assistant-led 交互轮数 |
+| `context_summary_timeout_sec` | 600 | 单次摘要模型调用超时 |
+| `context_summary_input_max_chars` / `context_summary_max_chars` | 160000 / 40000 | 摘要输入/输出字符上限 |
 | `max_read_concurrency` | 6 | 读工具并发 |
 | `max_compute_output_chars` | 20000 | `run_python` / `solve_constraints` 返回给模型的紧凑输出上限；完整输出仍进审计 |
 | `solver_time_limit_sec` | 120 | 任务容器内求解器的最大计算时间 |

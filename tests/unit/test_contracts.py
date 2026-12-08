@@ -114,6 +114,13 @@ def test_default_reasoning_caps() -> None:
     assert settings.execute_reasoning_effort == ""
     assert settings.verify_reasoning_effort == ""
     assert settings.repair_reasoning_effort == ""
+    assert settings.context_soft_ratio == 0.50
+    assert settings.context_target_ratio == 0.20
+    assert settings.context_summary_enabled is True
+    assert settings.context_protect_recent_rounds == 20
+    assert settings.context_summary_timeout_sec == 600
+    assert settings.context_summary_input_max_chars == 160_000
+    assert settings.context_summary_max_chars == 40_000
     assert settings.audit_raw_stream_interval_sec == 0.5
 
 

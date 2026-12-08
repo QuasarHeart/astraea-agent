@@ -165,7 +165,13 @@ class AgentRunner:
         )
         self.profile = gateway.profile if gateway is not None else profile_for(model_name, settings)
         self.gateway = gateway or ModelGateway(settings, self.profile, observer)
-        self.context_builder = ContextBuilder(settings, self.profile)
+        self.context_builder = ContextBuilder(
+            settings,
+            self.profile,
+            summary_gateway=self.gateway,
+            summary_usage_callback=self._report_usage,
+            summary_observer=observer,
+        )
         self.mcp = MCPClient(transport, observer)
         self.registry = build_registry()
         self.executor = ToolExecutor(self.registry, settings, observer)
@@ -742,8 +748,12 @@ class AgentRunner:
                     ]
                     focused_recovery_pending = False
                 else:
-                    messages = self.context_builder.build(
-                        self.state, self.budget, request_prompt, tools=tools
+                    messages = await self.context_builder.build_async(
+                        self.state,
+                        self.budget,
+                        request_prompt,
+                        tools=tools,
+                        cancel_event=self.transport.cancelled,
                     )
             except ContextBudgetExceeded as exc:
                 self.observer.audit_event(
@@ -1350,6 +1360,7 @@ class AgentRunner:
                 self.observer,
                 self._report_stage_usage,
                 self.budget.ensure_soft_active,
+                self._report_usage,
             )
             await planner.build_contract()
             if self.brief_store is not None:

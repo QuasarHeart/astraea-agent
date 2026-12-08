@@ -68,19 +68,22 @@ system（policy.md + 本轮真实工具动态指南）
 
 | 名称 | 比例 | 含义 |
 |---|---|---|
-| soft | 0.78 | 超过后开始压缩处理叙述 |
-| target | 0.45 | 压缩后希望落到的目标 |
-| hard | 上下文 - 输出预留 | 超过则拒绝发出超大请求 |
+| soft | 0.50 | 超过后准备或更新旧过程摘要，并压缩请求投影 |
+| target | 0.20 | 压缩后希望整个请求落到的目标；不是 hard limit |
+| hard | 上下文 - 输出预留 | 超过则先降级受保护轮次内容，仍超限则拒绝发出超大请求 |
 
 压缩只作用于**单次模型请求的投影**，不回写权威 archive：
 
-1. 先折叠历史工具参数和普通文本；
-2. 图片载荷从请求投影中移除并保留引用；
-3. 请求投影仍超限时，用当前任务状态生成任务本地 checkpoint，替换投影中的旧轮次；
-4. 保留最近完整交互组，并从最旧完整组开始收缩投影；
-5. `read_file` 工具结果不在请求压缩中截断；
-6. provider 原生 reasoning 字段计入 token 估算；支持回传时按原样保留，不支持时只在请求投影中剥离；
-7. 不可变内容本身超窗时抛 `ContextBudgetExceeded`，不发出超大请求。
+1. 请求超过 50% 后，先确定最近 `context_protect_recent_rounds=20` 个 assistant-led 交互轮；一轮包含 assistant、其全部 tool results 和紧随的视觉消息；
+2. 更早的 archive 由一次无工具模型调用生成 task-local handoff summary；已有摘要时只把新进入摘要区的记录与 previous summary 一起迭代更新，不重复总结全部历史；
+3. 摘要输入先脱敏、压缩旧工具结果并按 `context_summary_input_max_chars=160000` 采样；模型输出受 `context_summary_max_chars=40000` 限制；
+4. 代码额外提取 exact anchors（路径、错误、hash、URL）和非 synthetic 用户指令，避免模型改写精确标识符；
+5. 请求投影由 system、原始任务、当前 TaskState、模型摘要、exact anchors、保留用户指令、最近 20 轮和动态 reminder 组成；
+6. 最近 20 轮优先保持完整结构；超出 target 时从旧到新逐轮使用 `(1800,1800)/(600,600)/(200,240)/(80,96)` 档位，超过 hard 时先把轮内大结果降级为恢复指针，仍放不下才从最旧完整轮开始移除；
+7. `read_file` 结果在普通压缩中不截断；只有 hard pressure 才在请求投影中替换为 `TaskState.source_notes` 恢复指针，权威 archive 和 source notes 不变；
+8. 摘要失败进入 60/300/900 秒 cooldown，请求回退到现有代码生成的 TaskState checkpoint，不删除 archive；成功后清空失败状态；
+9. provider 原生 reasoning 字段计入 token 估算；支持回传时按原样保留，不支持时只在请求投影中剥离；
+10. 不可变内容本身超窗时抛 `ContextBudgetExceeded`，不发出超大请求。
 
 不变量：
 
@@ -93,6 +96,8 @@ system（policy.md + 本轮真实工具动态指南）
 ### 3.3 归档持久化
 
 `ContextBuilder.build()` 使用 `persist_task_archive=False`。单次请求的 compact 结果只用于本次模型调用，不会覆盖 `state.archive`。完整对话由工具执行链路持续追加，阶段切换、请求压缩和 checkpoint 都不删除历史工具结果。
+
+模型 handoff 的缓存边界和失败状态属于上下文压缩元数据，保存在 `TaskState.context_summary*` 字段并随 SQLite checkpoint round-trip；它们不进入 `prompt_summary()`，避免摘要递归引用自身。摘要调用仍受任务时间预算约束并上报 PLE usage，但不消耗主循环 `max_model_calls`。`ContextBuilder.build_async()` 在 Planning、Execute 和 Verify 请求前按需准备摘要；同步 `build()` / `compact()` 仍可用于无模型摘要的确定性投影和测试。
 
 `update_task_state` 回执只返回 `source_note_index`，模型需要正文时从 `source_notes` 获取完整内容；后续 partial read 也不会覆盖已有的 complete evidence。
 

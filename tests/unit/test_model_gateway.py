@@ -12,6 +12,7 @@ import pytest
 
 from astraea_agent.agent.loop_helpers import append_assistant_turn
 from astraea_agent.config import Settings
+from astraea_agent.context import estimate_request_tokens
 from astraea_agent.contracts import ModelTurn, ToolCall
 from astraea_agent.models import IncompleteStream, ModelGateway, ModelProfile, profile_for
 from astraea_agent.observability import Observer
@@ -1086,4 +1087,4 @@ async def test_context_overflow_triggers_one_shrunk_retry() -> None:
     result = await gateway.call(messages, [], Budget(60))
     assert result.text == "recovered"
     assert len(requests) == 2
-    assert len(requests[1]) < len(requests[0])
+    assert estimate_request_tokens(requests[1]) < estimate_request_tokens(requests[0])

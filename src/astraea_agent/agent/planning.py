@@ -58,6 +58,7 @@ class PlanningAgent:
         observer: Observer,
         usage_callback: UsageCallback,
         budget_check: BudgetCheck | None = None,
+        summary_usage_callback: UsageCallback | None = None,
     ) -> None:
         self.state = state
         self.gateway = gateway
@@ -66,7 +67,13 @@ class PlanningAgent:
         self.observer = observer
         self.usage_callback = usage_callback
         self.budget_check = budget_check
-        self.context_builder = ContextBuilder(settings, gateway.profile)
+        self.context_builder = ContextBuilder(
+            settings,
+            gateway.profile,
+            summary_gateway=gateway,
+            summary_usage_callback=summary_usage_callback or usage_callback,
+            summary_observer=observer,
+        )
         self.policy = self.context_builder.policy
         self._phase_transport_timeouts = 0
         self._phase_started_at = 0.0
@@ -134,6 +141,13 @@ class PlanningAgent:
                         *copy.deepcopy(history),
                         *messages[2:],
                     ]
+                await self.context_builder.prepare(
+                    self.state,
+                    self.context.budget,
+                    request_messages,
+                    tools=tools,
+                    cancel_event=self.context.transport.cancelled,
+                )
                 request_messages = self.context_builder.compact(
                     self.state, request_messages, tools=tools
                 )

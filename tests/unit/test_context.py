@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
@@ -13,8 +14,11 @@ from astraea_agent.context import (
     estimate_request_tokens,
     estimate_tokens,
 )
+from astraea_agent.contracts import ModelTurn
 from astraea_agent.models import ModelProfile
+from astraea_agent.observability import Observer
 from astraea_agent.runtime import Budget
+from astraea_agent.runtime.checkpoint import state_from_dict, state_to_dict
 from astraea_agent.state import TaskContract, TaskState
 
 
@@ -27,6 +31,37 @@ def _state() -> TaskState:
     )
     state.archive.append({"role": "user", "content": "原始指令必须保留"})
     return state
+
+
+def _round(call_id: str, content: str) -> list[dict]:
+    return [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": "run_command", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": call_id, "name": "run_command", "content": content},
+    ]
+
+
+class SummaryGateway:
+    """Minimal gateway double for the tool-free context handoff call."""
+
+    def __init__(self, turns: list[ModelTurn]) -> None:
+        self.turns = list(turns)
+        self.requests: list[list[dict]] = []
+        self.observer = Observer()
+        self.profile = ModelProfile(max_context_tokens=50_000, max_output_tokens=1000)
+
+    async def call(self, messages, tools, budget, **kwargs):  # type: ignore[no-untyped-def]
+        self.requests.append(messages)
+        return self.turns.pop(0)
 
 
 def test_estimate_tokens_is_positive() -> None:
@@ -105,7 +140,7 @@ def test_request_estimate_includes_tool_schemas_and_image_allowance() -> None:
     assert with_tools > plain
 
 
-def test_compaction_checkpoint_is_task_local_and_tool_pairs_remain_complete() -> None:
+def test_compaction_preserves_recent_rounds_under_hard_pressure() -> None:
     settings = Settings(
         context_soft_ratio=0.1,
         context_emergency_ratio=0.9,
@@ -137,8 +172,9 @@ def test_compaction_checkpoint_is_task_local_and_tool_pairs_remain_complete() ->
         )
     compacted = builder.compact(state, messages, persist_task_archive=True)
     assert compacted[1]["content"] == "原始指令必须保留"
-    assert any("task-a" not in str(message) for message in compacted)
-    assert any("Task state:" in str(message.get("content")) for message in compacted)
+    rendered = json.dumps(compacted, ensure_ascii=False)
+    assert "task-a-11" in rendered
+    assert not any("Task state:" in str(message.get("content")) for message in compacted)
     call_ids = {call["id"] for message in compacted for call in message.get("tool_calls", [])}
     result_ids = {message["tool_call_id"] for message in compacted if message.get("role") == "tool"}
     assert call_ids == result_ids
@@ -180,11 +216,119 @@ async def test_build_does_not_replace_full_task_archive() -> None:
 
 
 def test_prompt_summary_preserves_early_hard_constraints() -> None:
-    import json
-
     state = _state()
     for index in range(60):
         state.contract.hard_constraints.append(f"hard-{index}")
     summary = json.loads(state.prompt_summary())
     assert summary["contract"]["hard_constraints"][0] == "hard-0"
     assert len(summary["contract"]["hard_constraints"]) == 60
+
+
+def test_compaction_protects_twenty_recent_interaction_rounds() -> None:
+    settings = Settings(
+        context_soft_ratio=0.1,
+        context_emergency_ratio=0.9,
+        context_target_ratio=0.05,
+        context_protect_recent_rounds=20,
+    )
+    builder = ContextBuilder(settings, ModelProfile(max_context_tokens=100_000))
+    state = _state()
+    messages = [{"role": "system", "content": "policy"}, *state.archive]
+    for index in range(25):
+        messages.extend(_round(f"round-{index}", "result " * 400))
+
+    compacted = builder.compact(state, messages)
+    rendered = json.dumps(compacted, ensure_ascii=False)
+
+    assert "round-4" not in rendered
+    for index in range(5, 25):
+        assert f"round-{index}" in rendered
+    assert any("Task state:" in str(message.get("content")) for message in compacted)
+    call_ids = {call["id"] for message in compacted for call in message.get("tool_calls", [])}
+    result_ids = {message["tool_call_id"] for message in compacted if message.get("role") == "tool"}
+    assert call_ids == result_ids
+
+
+@pytest.mark.asyncio
+async def test_model_handoff_is_cached_and_updated_incrementally() -> None:
+    settings = Settings(
+        context_soft_ratio=0.01,
+        context_emergency_ratio=0.9,
+        context_target_ratio=0.005,
+        context_protect_recent_rounds=2,
+    )
+    state = _state()
+    for index in range(5):
+        state.archive.extend(_round(f"round-{index}", "result " * 500))
+    gateway = SummaryGateway(
+        [
+            ModelTurn(text="## Objective\nContinue the task.", finish_reason="stop"),
+            ModelTurn(text="## Objective\nContinue with round five.", finish_reason="stop"),
+        ]
+    )
+    builder = ContextBuilder(settings, gateway.profile, summary_gateway=gateway)
+    budget = Budget(None)
+
+    first = await builder.build_async(state, budget, "Execute", tools=[])
+    assert len(gateway.requests) == 1
+    assert state.context_summary == "## Objective\nContinue the task."
+    assert state.context_summary_covered_messages > 1
+    assert "Model handoff summary" in json.dumps(first, ensure_ascii=False)
+    assert "round-0" not in json.dumps(first, ensure_ascii=False)
+    assert "round-3" in json.dumps(first, ensure_ascii=False)
+    assert "round-4" in json.dumps(first, ensure_ascii=False)
+
+    await builder.build_async(state, budget, "Execute", tools=[])
+    assert len(gateway.requests) == 1
+
+    state.archive.extend(_round("round-5", "result " * 500))
+    await builder.build_async(state, budget, "Execute", tools=[])
+    assert len(gateway.requests) == 2
+    assert "Previous handoff summary" in gateway.requests[1][1]["content"]
+    assert state.context_summary_generation == 2
+
+
+@pytest.mark.asyncio
+async def test_model_handoff_failure_uses_state_checkpoint_and_cooldown() -> None:
+    settings = Settings(
+        context_soft_ratio=0.01,
+        context_emergency_ratio=0.9,
+        context_target_ratio=0.005,
+        context_protect_recent_rounds=2,
+    )
+    state = _state()
+    for index in range(5):
+        state.archive.extend(_round(f"round-{index}", "result " * 500))
+    gateway = SummaryGateway([ModelTurn(finish_reason="transport_timeout")])
+    builder = ContextBuilder(settings, gateway.profile, summary_gateway=gateway)
+    budget = Budget(None)
+
+    compacted = await builder.build_async(state, budget, "Execute", tools=[])
+    rendered = json.dumps(compacted, ensure_ascii=False)
+    assert "Task state:" in rendered
+    assert "Model handoff summary" not in rendered
+    assert state.context_summary == ""
+    assert state.context_summary_failures == 1
+    assert state.context_summary_retry_after > 0
+
+    await builder.build_async(state, budget, "Execute", tools=[])
+    assert len(gateway.requests) == 1
+
+
+def test_context_summary_state_round_trips_through_checkpoint() -> None:
+    state = _state()
+    state.context_summary = "handoff"
+    state.context_summary_anchors = "anchors"
+    state.context_summary_user_messages = "users"
+    state.context_summary_covered_messages = 7
+    state.context_summary_fingerprint = "fingerprint"
+    state.context_summary_generation = 3
+
+    restored = state_from_dict(state_to_dict(state))
+
+    assert restored.context_summary == "handoff"
+    assert restored.context_summary_anchors == "anchors"
+    assert restored.context_summary_user_messages == "users"
+    assert restored.context_summary_covered_messages == 7
+    assert restored.context_summary_fingerprint == "fingerprint"
+    assert restored.context_summary_generation == 3

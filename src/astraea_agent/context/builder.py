@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import time
+from collections.abc import Awaitable, Callable
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
 from ..config import Settings
 
 if TYPE_CHECKING:
+    from ..models import ModelGateway
     from ..models.profiles import ModelProfile
 from ..runtime import Budget
 from ..state import TaskState
+from .summary import ContextSummarizer, extract_anchors, extract_user_messages
 
 try:
     import tiktoken  # type: ignore[import-not-found]
@@ -224,10 +229,21 @@ def _truncate_text(text: str, limit: int, role: str) -> str:
     return f"{label}\n{text[:head]}{suffix}{text[-tail:] if tail else ''}"
 
 
-def _compact_message(message: dict[str, Any], arg_limit: int, text_limit: int) -> None:
+def _compact_message(
+    message: dict[str, Any], arg_limit: int, text_limit: int, *, pressure: bool = False
+) -> None:
     if message.get("role") == "tool" and message.get("name") == "read_file":
-        # File evidence is already retained in TaskState.source_notes. Never
-        # truncate the paired read result itself.
+        if not pressure:
+            # File evidence is already retained in TaskState.source_notes. Never
+            # truncate the paired read result during ordinary request compaction.
+            return
+        # Hard-budget pressure keeps the interaction structure but replaces the
+        # bulky body with a task-local recovery pointer. The authoritative
+        # archive and source notes remain unchanged.
+        message["content"] = (
+            "[read_file result omitted from this request projection; full evidence "
+            "remains in TaskState.source_notes and the task archive]"
+        )
         return
     _compact_tool_arguments(message, arg_limit)
     content = message.get("content")
@@ -251,9 +267,10 @@ def _is_visual_attachment(message: dict[str, Any]) -> bool:
     )
 
 
-def _history_groups(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+def _history_spans(messages: list[dict[str, Any]]) -> list[tuple[int, int, list[dict[str, Any]]]]:
     """Split history into indivisible turns and discard orphan tool messages."""
-    groups: list[list[dict[str, Any]]] = []
+
+    spans: list[tuple[int, int, list[dict[str, Any]]]] = []
     index = 0
     while index < len(messages):
         message = messages[index]
@@ -276,17 +293,42 @@ def _history_groups(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]
                 while cursor < len(messages) and _is_visual_attachment(messages[cursor]):
                     group.append(messages[cursor])
                     cursor += 1
-                groups.append(group)
+                spans.append((index, cursor, group))
             else:
                 # A truncated/legacy incomplete call group is dropped as a
                 # whole; never send an assistant tool call without its result.
                 if message.get("content"):
-                    groups.append([{"role": "assistant", "content": message["content"]}])
+                    spans.append(
+                        (
+                            index,
+                            index + 1,
+                            [{"role": "assistant", "content": message["content"]}],
+                        )
+                    )
             index = cursor
             continue
-        groups.append([message])
+        spans.append((index, index + 1, [message]))
         index += 1
-    return groups
+    return spans
+
+
+def _history_groups(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Return only the messages of each indivisible history group."""
+
+    return [group for _, _, group in _history_spans(messages)]
+
+
+def _assistant_round_start(groups: list[list[dict[str, Any]]], protect_rounds: int) -> int:
+    """Return the first group index needed to retain the newest assistant-led rounds."""
+
+    round_indexes = [
+        index
+        for index, group in enumerate(groups)
+        if group and group[0].get("role") == "assistant"
+    ]
+    if len(round_indexes) <= protect_rounds:
+        return 0
+    return round_indexes[-protect_rounds]
 
 
 def _flatten(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -302,7 +344,14 @@ def _quantized_time_note(budget: Budget) -> str:
 
 
 class ContextBuilder:
-    def __init__(self, settings: Settings, profile: ModelProfile) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        profile: ModelProfile,
+        summary_gateway: ModelGateway | None = None,
+        summary_usage_callback: Callable[[Any], Awaitable[None]] | None = None,
+        summary_observer: Any | None = None,
+    ) -> None:
         self.settings = settings
         self.profile = profile
         self.policy = load_prompt("policy")
@@ -312,6 +361,21 @@ class ContextBuilder:
         self._usage_scale = 1.0
         self._last_built_estimate: int | None = None
         self._task_state: TaskState | None = None
+        summary_observer = summary_observer or getattr(summary_gateway, "observer", None)
+        if summary_observer is None and summary_gateway is not None:
+            from ..observability import Observer
+
+            summary_observer = Observer()
+        self._summarizer = (
+            ContextSummarizer(
+                settings,
+                summary_gateway,
+                summary_observer,
+                summary_usage_callback,
+            )
+            if settings.context_summary_enabled and summary_gateway is not None
+            else None
+        )
 
     def system_prompt(self, tools: list[dict[str, Any]] | None = None) -> str:
         if not tools:
@@ -348,22 +412,26 @@ class ContextBuilder:
         estimated = estimate_request_tokens(messages, tools)
         return max(1, int(estimated * self._usage_scale))
 
-    def build(
+    def _reset_task(self, state: TaskState) -> None:
+        if self._task_state is state:
+            return
+        # A builder normally belongs to one runner. Reset defensively if it
+        # is ever reused, so frozen summaries/usage calibration cannot cross tasks.
+        self._task_state = state
+        self._frozen_phase = None
+        self._frozen_summary = None
+        self._turns_since_refresh = REFRESH_EVERY
+        self._usage_scale = 1.0
+        self._last_built_estimate = None
+
+    def _assemble(
         self,
         state: TaskState,
         budget: Budget,
         phase_instruction: str,
         tools: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        if self._task_state is not state:
-            # A builder normally belongs to one runner. Reset defensively if it
-            # is ever reused, so frozen summaries/usage calibration cannot cross tasks.
-            self._task_state = state
-            self._frozen_phase = None
-            self._frozen_summary = None
-            self._turns_since_refresh = REFRESH_EVERY
-            self._usage_scale = 1.0
-            self._last_built_estimate = None
+        self._reset_task(state)
         self._turns_since_refresh += 1
         needs_refresh = (
             self._frozen_summary is None
@@ -387,11 +455,36 @@ class ContextBuilder:
                 _quantized_time_note(budget),
             ]
         )
-        messages = [
+        return [
             {"role": "system", "content": self.system_prompt(tools)},
             *copy.deepcopy(state.archive),
             {"role": "user", "content": reminder},
         ]
+
+    def build(
+        self,
+        state: TaskState,
+        budget: Budget,
+        phase_instruction: str,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        messages = self._assemble(state, budget, phase_instruction, tools)
+        result = self.compact(state, messages, tools=tools, persist_task_archive=False)
+        self._last_built_estimate = estimate_request_tokens(result, tools)
+        return result
+
+    async def build_async(
+        self,
+        state: TaskState,
+        budget: Budget,
+        phase_instruction: str,
+        tools: list[dict[str, Any]] | None = None,
+        cancel_event: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """Assemble a request after ensuring the model handoff covers older history."""
+
+        messages = self._assemble(state, budget, phase_instruction, tools)
+        await self.prepare(state, budget, messages, tools=tools, cancel_event=cancel_event)
         result = self.compact(state, messages, tools=tools, persist_task_archive=False)
         self._last_built_estimate = estimate_request_tokens(result, tools)
         return result
@@ -408,6 +501,180 @@ class ContextBuilder:
         target = max(1, min(soft, int(context * self.settings.context_target_ratio)))
         return soft, target, hard_input
 
+    @staticmethod
+    def _summary_body_start(state: TaskState) -> int:
+        if state.archive and state.archive[0].get("role") == "user":
+            return 1
+        return 0
+
+    def _summary_boundary(self, state: TaskState) -> int:
+        """Archive index covered by the handoff while protecting recent rounds."""
+
+        body_start = self._summary_body_start(state)
+        spans = _history_spans(state.archive[body_start:])
+        rounds = [span for span in spans if span[2] and span[2][0].get("role") == "assistant"]
+        if len(rounds) <= self.settings.context_protect_recent_rounds:
+            return body_start
+        return body_start + rounds[-self.settings.context_protect_recent_rounds][0]
+
+    @staticmethod
+    def _summary_fingerprint(messages: list[dict[str, Any]]) -> str:
+        raw = json.dumps(messages, ensure_ascii=False, sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _reset_summary(state: TaskState) -> None:
+        state.context_summary = ""
+        state.context_summary_anchors = ""
+        state.context_summary_user_messages = ""
+        state.context_summary_covered_messages = 0
+        state.context_summary_fingerprint = ""
+        state.context_summary_generation = 0
+        state.context_summary_updated_at = None
+        state.context_summary_retry_after = 0.0
+        state.context_summary_failures = 0
+
+    async def prepare(
+        self,
+        state: TaskState,
+        budget: Budget,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        cancel_event: Any | None = None,
+    ) -> None:
+        """Ensure one cached model handoff covers history older than the protected rounds."""
+
+        if self._summarizer is None:
+            return
+        soft_limit, _, _ = self._limits()
+        if self._anchored_tokens(messages, tools) <= soft_limit:
+            return
+        body_start = self._summary_body_start(state)
+        boundary = self._summary_boundary(state)
+        if boundary <= body_start:
+            return
+        covered = state.archive[body_start:boundary]
+        fingerprint = self._summary_fingerprint(covered)
+        previous_boundary = state.context_summary_covered_messages
+        previous_fingerprint = (
+            self._summary_fingerprint(state.archive[body_start:previous_boundary])
+            if previous_boundary > body_start
+            else ""
+        )
+        if previous_boundary > boundary or (
+            state.context_summary_fingerprint
+            and state.context_summary_fingerprint != previous_fingerprint
+        ):
+            self._reset_summary(state)
+            previous_boundary = 0
+        if (
+            state.context_summary
+            and previous_boundary == boundary
+            and state.context_summary_fingerprint == fingerprint
+        ):
+            return
+        now = time.time()
+        if state.context_summary_retry_after > now:
+            self._summarizer.observer.audit_event(
+                "context.summary_cooldown",
+                retry_after=state.context_summary_retry_after,
+            )
+            return
+        new_messages = state.archive[max(body_start, previous_boundary) : boundary]
+        outcome = await self._summarizer.summarize(
+            state,
+            state.context_summary,
+            new_messages,
+            covered,
+            budget,
+            cancel_event=cancel_event,
+        )
+        if not outcome.ok:
+            state.context_summary_failures += 1
+            ladder = (60, 300, 900)
+            delay = ladder[min(state.context_summary_failures, len(ladder)) - 1]
+            state.context_summary_retry_after = time.time() + delay
+            self._summarizer.observer.audit_event(
+                "context.summary_failed",
+                reason=outcome.reason,
+                failures=state.context_summary_failures,
+                retry_sec=delay,
+            )
+            return
+        state.context_summary = outcome.text
+        state.context_summary_anchors = extract_anchors(covered)
+        state.context_summary_user_messages = extract_user_messages(covered)
+        state.context_summary_covered_messages = boundary
+        state.context_summary_fingerprint = fingerprint
+        state.context_summary_generation += 1
+        state.context_summary_updated_at = time.time()
+        state.context_summary_retry_after = 0.0
+        state.context_summary_failures = 0
+        self._summarizer.observer.audit_event(
+            "context.summary_committed",
+            covered_messages=boundary - body_start,
+            generation=state.context_summary_generation,
+            summary_chars=len(state.context_summary),
+        )
+
+    @staticmethod
+    def _checkpoint_message(state: TaskState) -> dict[str, Any]:
+        sections = [
+            CHECKPOINT_PREFIX,
+            "[Historical process compacted] This handoff belongs to this task only. "
+            "Older conversation detail was removed from this request projection; use the "
+            "authoritative task state and re-read current-task evidence when needed.",
+            "Task state:\n" + json.dumps(_state_snapshot(state), ensure_ascii=False, indent=2),
+        ]
+        if state.context_summary:
+            sections.append(
+                "Model handoff summary (reference only; current task state and latest "
+                "messages remain authoritative):\n" + state.context_summary
+            )
+        if state.context_summary_anchors:
+            sections.append("Exact anchors:\n" + state.context_summary_anchors)
+        if state.context_summary_user_messages:
+            sections.append(
+                "Preserved historical user instructions (do not override the current "
+                "phase instruction):\n" + state.context_summary_user_messages
+            )
+        return {"role": "user", "content": "\n\n".join(sections)}
+
+    def _split_projection(
+        self, messages: list[dict[str, Any]], persist_task_archive: bool
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        if persist_task_archive and len(messages) >= 3 and messages[-1].get("role") == "user":
+            return messages[:2], messages[2:-1], [messages[-1]]
+        prefix: list[dict[str, Any]] = []
+        first_user_index: int | None = None
+        for index, message in enumerate(messages):
+            if message.get("role") == "system":
+                prefix.append(message)
+            elif message.get("role") == "user":
+                first_user_index = index
+                break
+            elif prefix:
+                break
+        if first_user_index is not None:
+            prefix.append(messages[first_user_index])
+        prefix_ids = {id(message) for message in prefix}
+        last_user_index = next(
+            (
+                index
+                for index in range(len(messages) - 1, -1, -1)
+                if messages[index].get("role") == "user" and id(messages[index]) not in prefix_ids
+            ),
+            None,
+        )
+        tail = [messages[last_user_index]] if last_user_index is not None else []
+        tail_ids = {id(message) for message in tail}
+        middle = [
+            message
+            for message in messages
+            if id(message) not in prefix_ids and id(message) not in tail_ids
+        ]
+        return prefix, middle, tail
+
     def compact(
         self,
         state: TaskState,
@@ -417,146 +684,72 @@ class ContextBuilder:
         persist_task_archive: bool = False,
     ) -> list[dict[str, Any]]:
         soft_limit, target_limit, hard_limit = self._limits()
-        anchored_tokens = self._anchored_tokens(messages, tools)
-        if anchored_tokens <= soft_limit:
+        if self._anchored_tokens(messages, tools) <= soft_limit:
             self._last_built_estimate = estimate_request_tokens(messages, tools)
             return messages
 
         compacted = copy.deepcopy(messages)
-        prefix: list[dict[str, Any]]
-        if (
-            persist_task_archive
-            and len(compacted) >= 3
-            and compacted[-1].get("role") == "user"
-        ):
-            prefix = compacted[:2]  # system + this task's original brief
-            tail = [compacted[-1]]  # volatile phase/state reminder
-            middle = compacted[2:-1]
-        else:
-            # Keep system policy and the first user brief immutable, but do not
-            # accidentally pin a large assistant response/tool call as a brief.
-            prefix = []
-            first_user_index: int | None = None
-            for index, message in enumerate(compacted):
-                if message.get("role") == "system":
-                    prefix.append(message)
-                elif message.get("role") == "user":
-                    first_user_index = index
-                    break
-                elif prefix:
-                    break
-            if first_user_index is not None:
-                prefix.append(compacted[first_user_index])
-            prefix_indices = {id(message) for message in prefix}
-            last_user_index = next(
-                (
-                    index
-                    for index in range(len(compacted) - 1, -1, -1)
-                    if compacted[index].get("role") == "user"
-                    and id(compacted[index]) not in prefix_indices
-                ),
-                None,
+        prefix, middle, tail = self._split_projection(compacted, persist_task_archive)
+        groups = [
+            group
+            for group in _history_groups(middle)
+            if not any(
+                isinstance(message.get("content"), str)
+                and CHECKPOINT_PREFIX in message["content"]
+                for message in group
             )
-            tail = [compacted[last_user_index]] if last_user_index is not None else []
-            tail_ids = {id(message) for message in tail}
-            middle = [
-                message
-                for message in compacted
-                if id(message) not in prefix_indices and id(message) not in tail_ids
-            ]
+        ]
+        protected_start = _assistant_round_start(
+            groups, self.settings.context_protect_recent_rounds
+        )
+        protected = copy.deepcopy(groups[protected_start:])
+        checkpoint_count = 1 if protected_start else 0
+        fixed_prefix = [*prefix, *([self._checkpoint_message(state)] if checkpoint_count else [])]
+        if checkpoint_count and self._anchored_tokens([*fixed_prefix, *tail], tools) > hard_limit:
+            raise ContextBudgetExceeded(
+                "Immutable task prompt, task handoff, tool schemas, and output reserve "
+                "exceed this model's context window; refusing to send an oversized request."
+            )
 
-        groups = _history_groups(middle)
-        # Low-risk pass over older observations. Keep the newest three groups
-        # intact until a structured task-local checkpoint is required.
-        compacted_groups = copy.deepcopy(groups)
-        for group in compacted_groups[:-3]:
-            for message in group:
-                _compact_message(message, 1800, 1800)
-        candidate = [*prefix, *_flatten(compacted_groups), *tail]
-        if self._anchored_tokens(candidate, tools) <= target_limit:
-            result = candidate
-        else:
-            # No cross-task memory: this checkpoint is rendered only from this
-            # TaskState and replaces only this task's older conversation turns.
-            checkpoint = {
-                "role": "user",
-                "content": (
-                    f"{CHECKPOINT_PREFIX}\n"
-                    "[Historical process compacted] This snapshot belongs to this task only. "
-                    "Earlier details were compacted; use task-local state and source references "
-                    "below, and re-read current-task evidence when needed.\n\n"
-                    "Task state:\n"
-                    + json.dumps(_state_snapshot(state), ensure_ascii=False, indent=2)
-                ),
-            }
-            selected: list[list[dict[str, Any]]] = []
-            # Replace prior checkpoints instead of recursively embedding them.
-            source_groups = [
-                group
-                for group in compacted_groups
-                if not any(
-                    isinstance(message.get("content"), str)
-                    and CHECKPOINT_PREFIX in message["content"]
-                    for message in group
-                )
-            ]
-            base = [*prefix, checkpoint, *tail]
-            if self._anchored_tokens(base, tools) > hard_limit:
-                raise ContextBudgetExceeded(
-                    "Immutable task prompt, task-local state, tool schemas, and output reserve "
-                    "exceed this model's context window; refusing to send an oversized request."
-                )
-            # Carry over the most recent complete interaction groups first.
-            for original_group in reversed(source_groups):
-                group = copy.deepcopy(original_group)
-                accepted: list[dict[str, Any]] | None = None
-                for arg_limit, text_limit in ((1800, 1800), (600, 600), (200, 240), (80, 96)):
-                    trial_group = copy.deepcopy(group)
-                    for message in trial_group:
-                        _compact_message(message, arg_limit, text_limit)
-                    trial = [*prefix, checkpoint, *_flatten([*selected, trial_group]), *tail]
-                    if self._anchored_tokens(trial, tools) <= target_limit:
-                        accepted = trial_group
-                        break
-                if accepted is None:
-                    # Older groups have lower priority; if the newest complete
-                    # group cannot fit, the structured checkpoint remains.
-                    if selected:
-                        break
-                    continue
-                selected.insert(0, accepted)
-            result = [*prefix, checkpoint, *_flatten(selected), *tail]
+        selected: list[list[dict[str, Any]]] = []
+        for original_group in reversed(protected):
+            accepted: list[dict[str, Any]] | None = None
+            for arg_limit, text_limit in ((1800, 1800), (600, 600), (200, 240), (80, 96)):
+                trial_group = copy.deepcopy(original_group)
+                for message in trial_group:
+                    _compact_message(message, arg_limit, text_limit)
+                trial = [*fixed_prefix, *_flatten([*selected, trial_group]), *tail]
+                if self._anchored_tokens(trial, tools) <= target_limit:
+                    accepted = trial_group
+                    break
+            if accepted is None:
+                # The protected round keeps its complete structure. Older protected
+                # rounds receive the strongest bounded projection rather than being
+                # silently dropped from the request.
+                accepted = copy.deepcopy(original_group)
+                for message in accepted:
+                    _compact_message(message, 80, 96)
+            selected.insert(0, accepted)
 
-        result_tokens = self._anchored_tokens(result, tools)
-        # Hard safety pass: remove oldest complete groups until the input fits.
-        if result_tokens > hard_limit:
-            checkpoint_messages = [
-                message
-                for message in result
-                if str(message.get("content", "")).startswith(CHECKPOINT_PREFIX)
-            ]
-            if checkpoint_messages:
-                fixed_prefix = [*prefix, *checkpoint_messages]
-                retained_groups = _history_groups(
-                    [
-                        message
-                        for message in result
-                        if message not in prefix
-                        and message not in tail
-                        and message not in checkpoint_messages
-                    ]
-                )
-                while retained_groups and self._anchored_tokens(
-                    [*fixed_prefix, *_flatten(retained_groups), *tail], tools
-                ) > hard_limit:
-                    retained_groups.pop(0)
-                result = [*fixed_prefix, *_flatten(retained_groups), *tail]
-                result_tokens = self._anchored_tokens(result, tools)
-            if result_tokens > hard_limit:
-                raise ContextBudgetExceeded(
-                    "Task-local context remains above the hard input budget after compaction; "
-                    "refusing to send an oversized request."
-                )
+        result = [*fixed_prefix, *_flatten(selected), *tail]
+        if self._anchored_tokens(result, tools) > hard_limit:
+            pressure = copy.deepcopy(selected)
+            for group in pressure:
+                for message in group:
+                    _compact_message(message, 80, 96, pressure=True)
+            # Hermes-style hard pressure: first demote bulky bodies inside the
+            # protected rounds, then surrender only the oldest complete rounds
+            # when their structure alone cannot fit the provider input budget.
+            while pressure and self._anchored_tokens(
+                [*fixed_prefix, *_flatten(pressure), *tail], tools
+            ) > hard_limit:
+                pressure.pop(0)
+            result = [*fixed_prefix, *_flatten(pressure), *tail]
+        if self._anchored_tokens(result, tools) > hard_limit:
+            raise ContextBudgetExceeded(
+                "Task-local context remains above the hard input budget after preserving "
+                "the protected interaction rounds; refusing to send an oversized request."
+            )
 
         state.context_generation += 1
         self._last_built_estimate = estimate_request_tokens(result, tools)

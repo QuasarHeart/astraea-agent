@@ -260,8 +260,8 @@ class ModelGateway:
         )
         return any(marker in text for marker in markers)
 
-    @staticmethod
     def _shrink_for_overflow(
+        self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         max_input_tokens: int | None = None,
@@ -315,7 +315,7 @@ class ModelGateway:
                 "from a context-window error."
             ),
         }
-        recent = copy.deepcopy(groups[-3:])
+        recent = copy.deepcopy(groups[-self.settings.context_protect_recent_rounds :])
         result = [*prefix, checkpoint, *_flatten(recent), *tail]
         if max_input_tokens is None:
             return result
@@ -323,6 +323,14 @@ class ModelGateway:
         def fits(candidate: list[dict[str, Any]]) -> bool:
             return estimate_request_tokens(candidate, tools) <= max_input_tokens
 
+        if not fits(result):
+            # Provider-proven overflow is the last emergency boundary. Demote
+            # bulky bodies inside every protected round before surrendering the
+            # oldest complete rounds.
+            for group in recent:
+                for message in group:
+                    _compact_message(message, 80, 96, pressure=True)
+            result = [*prefix, checkpoint, *_flatten(recent), *tail]
         while recent and not fits(result):
             recent.pop(0)
             result = [*prefix, checkpoint, *_flatten(recent), *tail]
@@ -347,11 +355,13 @@ class ModelGateway:
         response_format: dict[str, Any] | None = None,
         retry_timeouts: bool = True,
         timeout_override: float | None = None,
+        count_towards_budget: bool = True,
     ) -> ModelTurn:
         budget.ensure_active()
-        self._model_calls += 1
-        if self._model_calls > self.settings.max_model_calls:
-            raise BudgetExceeded("Model-call budget exhausted")
+        if count_towards_budget:
+            self._model_calls += 1
+            if self._model_calls > self.settings.max_model_calls:
+                raise BudgetExceeded("Model-call budget exhausted")
 
         requested_timeout: float = self.settings.model_call_timeout_sec
         if timeout_override is not None:

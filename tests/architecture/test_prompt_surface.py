@@ -45,6 +45,7 @@ PROMPT_NAMES = [
     "verification",
     "repair",
     "skill_review",
+    "context_summary",
 ]
 
 

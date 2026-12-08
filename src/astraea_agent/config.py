@@ -47,9 +47,14 @@ class Settings:
     skill_review_timeout_sec: int = 180
     max_output_tokens: int = 393_216
     reasoning_char_cap: int = 360_000
-    context_soft_ratio: float = 0.78
+    context_soft_ratio: float = 0.50
     context_emergency_ratio: float = 0.85
-    context_target_ratio: float = 0.45
+    context_target_ratio: float = 0.20
+    context_summary_enabled: bool = True
+    context_protect_recent_rounds: int = 20
+    context_summary_timeout_sec: int = 600
+    context_summary_input_max_chars: int = 160_000
+    context_summary_max_chars: int = 40_000
     max_inflight_requests: int = 6
     max_read_concurrency: int = 6
     read_cache_max_entries: int = 64
@@ -109,6 +114,14 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         raise ValueError("Compaction thresholds must satisfy 0 < soft < emergency <= 1")
     if not 0 < merged["context_target_ratio"] < merged["context_soft_ratio"]:
         raise ValueError("Compaction target must be below the soft threshold")
+    if merged["context_protect_recent_rounds"] < 1:
+        raise ValueError("context_protect_recent_rounds must be at least 1")
+    if merged["context_summary_timeout_sec"] < 1:
+        raise ValueError("context_summary_timeout_sec must be positive")
+    if merged["context_summary_input_max_chars"] < 1000:
+        raise ValueError("context_summary_input_max_chars must be at least 1000")
+    if merged["context_summary_max_chars"] < 1000:
+        raise ValueError("context_summary_max_chars must be at least 1000")
     if merged["max_inflight_requests"] > 8:
         raise ValueError("PLE in-flight requests must not exceed 8")
     if merged["reasoning_char_cap"] < 0:

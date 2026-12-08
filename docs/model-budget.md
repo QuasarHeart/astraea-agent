@@ -96,7 +96,9 @@ soft deadline  = hard deadline - reserve
 | `skill_review_timeout_sec` | 180 | 异步 Skill Review 总上限；主任务 soft budget 不足时进一步缩短 |
 | `max_read_concurrency` | 6 | 读工具并发 |
 | `max_final_message_chars` | 131072 | 最终消息上限 |
-| `context_soft_ratio` / `context_target_ratio` | 0.78 / 0.45 | 压缩触发/目标 |
+| `context_soft_ratio` / `context_target_ratio` | 0.50 / 0.20 | 压缩触发/整个请求目标 |
+| `context_summary_enabled` | true | 启用模型生成的旧过程 handoff summary |
+| `context_protect_recent_rounds` | 20 | 结构化保护的最近 assistant-led 交互轮数 |
 | `max_inflight_requests` | 6（上限 8） | PLE 并发请求上限 |
 | `audit_raw_stream_interval_sec` | 0.5 | raw stream reasoning/content 合并审计间隔 |
 
